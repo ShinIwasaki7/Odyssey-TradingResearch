@@ -14,15 +14,18 @@
 from __future__ import annotations
 
 import dataclasses
+import itertools
 import typing
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
+import yaml
 
 from odyssey_fx.backtest.trace.result import RunStatus
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.money import CurrencyCode, Money, decimal_from_str
-from odyssey_fx.evaluation.domain.metrics import MetricId
+from odyssey_fx.evaluation.domain.metrics import MetricId, MetricUnavailableReason
 from odyssey_fx.evaluation.domain.path import (
     PathEnd,
     PathTradeTotals,
@@ -678,3 +681,107 @@ def test_a_breach_with_a_failed_neighbour_below_the_minimum_total_is_not_judged(
     assert SufficiencyShortfallKind.FLOOR_BREACHED_TOTAL_TRADES_BELOW in {
         item.kind for item in outcome.shortfalls
     }
+
+
+# --- 床の条件が値なしのときの収益性・リスクの軸（D09 §7.3、D24 §3.6）---------------------------
+
+_NO_VALUE = MetricUnavailableReason.NO_OBSERVATIONS
+_POLICIES = Path(__file__).resolve().parents[3] / "configs/policies/research"
+
+
+@pytest.mark.parametrize("place", ["fold", "neighbor"])
+def test_an_uncomputable_floor_leaves_the_profitability_axis_not_judged(place: str) -> None:
+    """fold か近傍の床を確かめられていないのに、軸を `MET`・保留の印を `True` にしない。"""
+    folds = (
+        _folds(v5_standard(), validations={0: {DRAWDOWN: _NO_VALUE}})  # type: ignore[dict-item]
+        if place == "fold"
+        else _folds(v5_standard(), trains=_trains(t0={DRAWDOWN: _NO_VALUE}))  # type: ignore[dict-item]
+    )
+    outcome = _judge_v5(folds)
+    assert outcome.verdict is SearchVerdict.INSUFFICIENT_EVIDENCE
+    assert outcome.profitability is ProfitabilityAxis.NOT_JUDGED
+    assert outcome.hold is None
+
+
+def test_a_broken_floor_beside_an_uncomputable_one_keeps_the_axis_not_met() -> None:
+    """値なしの床があっても、割った条件が 1 つでもあれば軸は `NOT_MET` のまま。"""
+    outcome = _judge_v5(
+        _folds(
+            v5_standard(),
+            validations={0: {DRAWDOWN: _NO_VALUE}, 1: {DRAWDOWN: _D("0.9")}},  # type: ignore[dict-item]
+        )
+    )
+    assert outcome.verdict is SearchVerdict.BELOW_STANDARD
+    assert outcome.profitability is ProfitabilityAxis.NOT_MET
+
+
+def _axis_before(outcome: VariantOutcome) -> ProfitabilityAxis:
+    """直す前の軸の決め方（値なしを、経路の条件だけで見る）。"""
+    path_scopes = {
+        ConditionScope.PATH_FLOOR,
+        ConditionScope.PATH_AGGREGATE,
+        ConditionScope.LOSS_CONCENTRATION,
+        ConditionScope.DEFLATED_DOWNSIDE_RATIO,
+    }
+    results = outcome.condition_results
+    if outcome.verdict is SearchVerdict.INCOMPLETE:
+        return ProfitabilityAxis.NOT_JUDGED
+    if any(
+        item.scope in path_scopes and item.outcome is ConditionOutcome.UNCOMPUTABLE
+        for item in results
+    ):
+        return ProfitabilityAxis.NOT_JUDGED
+    if any(item.outcome is ConditionOutcome.NOT_MET for item in results):
+        return ProfitabilityAxis.NOT_MET
+    return ProfitabilityAxis.MET
+
+
+def test_the_axis_is_unchanged_whenever_every_floor_has_a_value() -> None:
+    """床の値がそろう組（今の研究ポリシーのすべての組）では、軸は直す前と 1 つも変わらない。"""
+    seen: set[tuple[SearchVerdict, ProfitabilityAxis]] = set()
+    no_loss = loss_side(path_returns=tuple(_D("0.001") for _ in range(50)))
+    for fold, fold_net, neighbor, trades, side, final in itertools.product(
+        ("0.1", "0.9"),
+        ("0.1", "-0.5"),
+        ("0.1", "0.9"),
+        (10, 1),
+        (loss_side(), no_loss),
+        ("1100000", "900000"),
+    ):
+        outcome = _judge_v5(
+            _folds(
+                v5_standard(),
+                trains=_trains(t0={DRAWDOWN: _D(neighbor)}),
+                validations={
+                    0: {
+                        DRAWDOWN: _D(fold),
+                        CLOSED_OUT: _D(fold_net),
+                        MetricId.TRADE_COUNT: trades,
+                    },
+                    1: {MetricId.TRADE_COUNT: trades},
+                },
+            ),
+            path=v5_path(2, final=final),
+            side=side,
+        )
+        assert outcome.profitability is _axis_before(outcome)
+        seen.add((outcome.verdict, outcome.profitability))
+    assert {verdict for verdict, _ in seen} >= {
+        SearchVerdict.MEETS_STANDARD,
+        SearchVerdict.BELOW_STANDARD,
+        SearchVerdict.INSUFFICIENT_EVIDENCE,
+    }
+    assert {axis for _, axis in seen} == set(ProfitabilityAxis)
+
+
+@pytest.mark.parametrize("version", [3, 4, 5, 6, 7])
+def test_the_floors_of_the_registered_policies_always_have_a_value(version: int) -> None:
+    """登録済みの評価基準の床の指標は、完走した run で必ず値を持つ 2 つだけ（率で最大の下落の最大
+    ドローダウン率と、区間末の評価を含む純収益率。値なしになるのは資産の点が無いときと初期残高が 0
+    のときだけ）。上のテストと合わせて、今の版の軸・保留の印・合否は 1 つも変わらない。"""
+    text = (_POLICIES / f"research_policy_v{version}.yaml").read_text(encoding="utf-8")
+    rule = yaml.safe_load(text)["evaluation_standard"]["validation"]
+    floors = [*rule["fold_floors"], *rule.get("neighbor_floors", {}).get("floors", [])]
+    assert floors
+    metrics = {MetricId(item["metric"]) for item in floors}
+    assert metrics <= {DRAWDOWN, CLOSED_OUT}

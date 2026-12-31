@@ -14,6 +14,7 @@ PR 1-1。幅の表を使う run の 1 本は D50 の実装 PR 3）。比べる�
 
 ## 更新の記録
 
+- 2026-12-31（最終検証の記録に、抜けていた予測と読む並びを足す PR。D09 第9.10.5節）: `records/final_validation/final_evaluation.json` だけを取り直した。違いは、項目 `predicted` と `reads` が増えたことだけ。ほかの項目の値は前と同じで、足した 2 項目は同じ場面の `permit.json` の値と同じことを、スクリプトで確かめた。
 - 2026-12-29（エージェントの定義と Voyager Research Engine の文の古い呼び名を、用語辞書 `docs/glossary.md` の語に置き換える PR。人間の決定 2026-12-29）: 探索の報告の行の名前「得意な局面の確かめ」を「得意な局面の検証」に変えたので、`search/expected/` と `search/expected_trending/` の `search_v5`・`search_v6_swap`・`search_v6_swap_mixed` の 12 ファイルと、`search/expected_both/` の `search_meets` の 2 ファイルを取り直した。違いは 2 種類だけ:
   - 報告 `*_report.md`（7 ファイル）: この行の名前（1 ファイルに 1 行ずつ。両方の組を計算する `search_meets` だけ 2 行）。
   - 保存物の一覧（`.json` の 7 ファイル）: `report.md` のダイジェスト 1 つずつ。ほかのファイルのダイジェストと試行台帳は変わっていない。

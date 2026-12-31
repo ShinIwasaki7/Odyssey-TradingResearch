@@ -457,12 +457,14 @@ class FinalRunPreparation:
     """段 2 (f) の再計算の結果と、ウォームアップの長さ（窓の採点の始まりに使う。仮置き R2-10）。
 
     `warmup_at` を渡すと、ウォームアップの長さを消費する範囲の始まりから数える（本番の run。R4b の
-    仮置き: 戦略の窓が求める足がその始まりからそろうまでの長さ）。渡さなければ `warmup` を使う。
+    仮置き: 戦略の窓が求める足がその始まりからそろうまでの長さ）。受け取るのは長さ 0 で導いた窓で、
+    その並びが指す封印の snapshot のカレンダーで数える（要決定 R4b-B の (a)）。カレンダーを決められ
+    なければ `WindowRefusal`。渡さなければ `warmup` を使う。
     """
 
     final_trials: Paired[int]
     warmup: timedelta
-    warmup_at: Callable[[UtcTime], timedelta] | None = None
+    warmup_at: Callable[[FinalWindow], timedelta | WindowRefusal] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -1614,7 +1616,8 @@ def derive_window(
     first = derive(timedelta(0))
     if isinstance(first, WindowRefusal) or first.consumption.start == WINDOW_START:
         return first
-    return derive(preparation.warmup_at(first.consumption.start))
+    warmup = preparation.warmup_at(first)
+    return warmup if isinstance(warmup, WindowRefusal) else derive(warmup)
 
 
 def sealed_facts_at_origin(log: GitHoldoutAccessLog) -> list[SealedPartitionFact] | WindowRefusal:
@@ -1940,20 +1943,8 @@ def _permit_payload(
         "consumption": {"start": str(window.consumption.start), "end": str(window.consumption.end)},
         "scoring_start": str(window.scoring_start),
         "targets": _target_names(window.targets),
-        "reads": {
-            variant.value: [
-                f"{item.snapshot_id}:{item.partition_id}" for item in window.reads.of(variant)
-            ]
-            for variant in VARIANTS
-        },
         "consumption_commit": commit,
-        "predicted": {
-            variant.value: {
-                "config_digest": permit.predicted.of(variant).config_digest,
-                "run_id": permit.predicted.of(variant).run_id,
-            }
-            for variant in VARIANTS
-        },
+        **_prediction_payload(permit),
         "purpose": permit.purpose,
         "manifest_sha256": ctx.facts.manifest_sha256,
         "outcome_sha256": ctx.facts.outcome_sha256,
@@ -1961,6 +1952,26 @@ def _permit_payload(
         "prior_final_validations": list(prior),
         **_conversion_payload(window),
         **ctx.extras,
+    }
+
+
+def _prediction_payload(permit: FinalEvaluationPermit) -> dict[str, Any]:
+    """許可の記録と最終検証の記録の、組ごとの読む並びと予測（D09 §9.10.5。検査 P4F の照合の元）。"""
+    return {
+        "reads": {
+            variant.value: [
+                f"{item.snapshot_id}:{item.partition_id}"
+                for item in permit.window.reads.of(variant)
+            ]
+            for variant in VARIANTS
+        },
+        "predicted": {
+            variant.value: {
+                "config_digest": permit.predicted.of(variant).config_digest,
+                "run_id": permit.predicted.of(variant).run_id,
+            }
+            for variant in VARIANTS
+        },
     }
 
 
@@ -2207,6 +2218,7 @@ def _record_payload(
         "scoring_start": str(window.scoring_start),
         "targets": _target_names(window.targets),
         "consumption_commit": commit,
+        **_prediction_payload(permit),
         "purpose": permit.purpose,
         "declaration_sha256": declaration_sha,
         "manifest_sha256": facts.manifest_sha256,

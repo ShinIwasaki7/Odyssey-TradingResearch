@@ -18,6 +18,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -5280,11 +5281,28 @@ def _read_marker(marker: Path) -> int:
     return number
 
 
+def _same_plain_file(current: Path, target: Path) -> bool:
+    """2 つの名前が同じ 1 つのファイルの実体を指すか（中身の文字の一致では決めない）。
+
+    `_keep_file` が退避先を作った後、元の名前を消す前に止まった形である。探索の実験の回復だけが
+    使う。シンボリックリンクはたどらない（たどると、元を指すリンクを同じ実体と読み、元を消して
+    中身を失う）。
+    """
+    try:
+        left, right = os.lstat(current), os.lstat(target)
+    except FileNotFoundError:
+        return False
+    return (
+        stat.S_ISREG(left.st_mode) and stat.S_ISREG(right.st_mode) and os.path.samestat(left, right)
+    )
+
+
 def keep_previous_search_records(directory: Path) -> None:
     """探索の実験の同じ版の再実行の退避（D09 §11.3 の Q13 の1〜5）。記録票の保存の直後に呼ぶ。
 
     「退避中」の印があれば印の `n` で前回の退避を回復し（元の場所にあるものだけを移す。元の場所と
-    退避先の両方にあれば何も動かさず印も残して止める）、印を消す。そのうえで旧い結末記録・
+    退避先の両方に別の実体があれば何も動かさず印も残して止める。同じ実体なら、退避先を作った後に
+    止まった形なので元の名前だけを消す）、印を消す。そのうえで旧い結末記録・
     レポート・探索の記録があれば、連番 `n` を決めて印を書き、3つを移してから印を消す。
     """
     directory = Path(directory)
@@ -5294,7 +5312,7 @@ def keep_previous_search_records(directory: Path) -> None:
         both = [
             current.name
             for current, target in _retreat_pairs(directory, number)
-            if _present(current) and _present(target)
+            if _present(current) and _present(target) and not _same_plain_file(current, target)
         ]
         if both:
             raise ArtifactAlreadyExists(
@@ -5302,6 +5320,9 @@ def keep_previous_search_records(directory: Path) -> None:
                 f" moved and {RETREAT_MARKER_FILE} is kept. Compare them, delete the unneeded"
                 " side, and re-run without deleting the marker (D09 §11.3 の5)"
             )
+        for current, target in _retreat_pairs(directory, number):
+            if _same_plain_file(current, target):
+                current.unlink()
         _move_generation(directory, number)
         marker.unlink()
     present = [current for current, _ in _retreat_pairs(directory, 0) if _present(current)]

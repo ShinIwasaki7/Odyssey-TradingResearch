@@ -2092,7 +2092,8 @@ class VariantOutcome:
     （D13 §4.6 の表 3）を足したもの。`hold` は保留の印で、判定が「証拠不足」でなければ `None`。
     判定が「証拠不足」のときは収益性・リスクの軸から 3 状態になる（要決定 3。2026-10-22）:
     軸が `MET` なら `True`（保留）、`NOT_MET` なら `False`（保留にしない）、`NOT_JUDGED`（経路の
-    指標が値なし）なら `None`（値なし。収益性は判定できない（観測不足））。判定の 4 値は変えない。
+    指標か、fold・近傍の床が値なし）なら `None`（値なし。収益性は判定できない（観測不足））。
+    判定の 4 値は変えない。
     """
 
     variant: Variant
@@ -3497,8 +3498,14 @@ def build_variant_outcome(
         profitability = ProfitabilityAxis.NOT_JUDGED
     elif any(item.outcome is ConditionOutcome.NOT_MET for item in all_conditions):
         profitability = ProfitabilityAxis.NOT_MET
-    else:
+    elif all(
+        item.outcome in (ConditionOutcome.MET, ConditionOutcome.NOT_APPLICABLE)
+        for item in all_conditions
+    ):
         profitability = ProfitabilityAxis.MET
+    else:
+        # fold か近傍の床を確かめられていない（値なし）。満たす側と言い切らない（D24 §3.6）。
+        profitability = ProfitabilityAxis.NOT_JUDGED
     hold = hold_mark_of(profitability) if verdict is SearchVerdict.INSUFFICIENT_EVIDENCE else None
     ordered_shortfalls = tuple(sorted(shortfalls, key=lambda item: item.key))
     return VariantOutcome(

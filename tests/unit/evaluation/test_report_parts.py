@@ -6,11 +6,12 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
 
-from odyssey_fx.evaluation.adapters import report
+from odyssey_fx.evaluation.adapters import fs_store, report
 from odyssey_fx.evaluation.adapters.fs_store import (
     EXPERIMENT_OUTCOME_FILE,
     REPORT_FILE,
@@ -70,6 +71,35 @@ def test_the_numbers_are_shared_between_outcomes_and_reports(tmp_path: Path) -> 
 
     assert (tmp_path / "experiment_outcome.2.json").read_text(encoding="utf-8") == "outcome"
     assert (tmp_path / "report.2.md").read_text(encoding="utf-8") == "report"
+
+
+def test_a_half_finished_retreat_of_a_single_run_is_handled_as_before(tmp_path: Path) -> None:
+    """単一実行の退避は、元の名前と退避先が同じ実体でも特別に扱わない（D07 §19.3・§22.1）。
+
+    自動の回復は探索の実験だけ（D09 §11.3）。次の番号へ退避し、前の退避先はそのまま残す。
+    """
+    (tmp_path / EXPERIMENT_OUTCOME_FILE).write_text("outcome", encoding="utf-8")
+    os.link(tmp_path / EXPERIMENT_OUTCOME_FILE, tmp_path / "experiment_outcome.1.json")
+
+    keep_previous_records(tmp_path)
+
+    assert sorted(path.name for path in tmp_path.iterdir()) == [
+        "experiment_outcome.1.json",
+        "experiment_outcome.2.json",
+    ]
+
+
+def test_a_kept_file_is_never_replaced_even_by_itself(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """単一実行の退避先が既にあれば、同じ実体でも止まり、元の名前を消さない（前の動きのまま）。"""
+    (tmp_path / EXPERIMENT_OUTCOME_FILE).write_text("outcome", encoding="utf-8")
+    os.link(tmp_path / EXPERIMENT_OUTCOME_FILE, tmp_path / "experiment_outcome.1.json")
+    monkeypatch.setattr(fs_store, "next_kept_number", lambda _directory: 1)
+
+    with pytest.raises(ArtifactAlreadyExists, match="already exists"):
+        keep_previous_records(tmp_path)
+    assert (tmp_path / EXPERIMENT_OUTCOME_FILE).is_file()
 
 
 def test_nothing_is_kept_when_there_is_nothing(tmp_path: Path) -> None:
