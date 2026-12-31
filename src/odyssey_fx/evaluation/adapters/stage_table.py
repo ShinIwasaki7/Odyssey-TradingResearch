@@ -51,7 +51,7 @@ from odyssey_fx.evaluation.adapters.stage_artifact import (
 )
 from odyssey_fx.evaluation.application.baseline_comparison import path_downside_ratio
 from odyssey_fx.evaluation.application.stage_execution import open_opportunities
-from odyssey_fx.evaluation.application.stage_ledger import recorded_stage_end
+from odyssey_fx.evaluation.application.stage_ledger import recorded_stage_end, stage_stopped_midway
 from odyssey_fx.evaluation.domain.baseline_comparison import ProfileValue, ValueMissing
 from odyssey_fx.evaluation.domain.experiment import ExperimentManifest, ExperimentOutcome
 from odyssey_fx.evaluation.domain.search import (
@@ -107,7 +107,7 @@ __all__ = [
     "measure_card",
     "read_stage_card",
     "version_refusal",
-    "write_stage_table",
+    "write_checked_tables",
 ]
 
 #: `v1/stages/` の下の、表の保存先の名前。
@@ -274,6 +274,39 @@ def _usable_result(
     return result, sha256
 
 
+def _require_possible_reason(
+    card: StageCard,
+    row: StageRow,
+    strategy: ContentDigest,
+    declared: str,
+    usable: UnavailableReason,
+    lines: Sequence[TrialLedgerLine],
+    label: str,
+) -> None:
+    """「出せない」理由が、結果のファイルの有無・台帳の行と食い違わないか（D45 §21.2 の 30）。
+
+    - 結果のファイルがあれば、「合う終わりの行が無い」だけ。無ければ、それは書けない。
+    - 「計算が途中で止まった」は、この段の始めの行が台帳にあり、終わりの行が無いときだけ（まだ実行
+      していない段を「出せない」にしない。D45 §7.2 の全段の決着）。
+    """
+    unrecorded = UnavailableReason.RESULT_NOT_RECORDED
+    if (usable is unrecorded) != (declared == unrecorded.value):
+        there = "ある" if usable is unrecorded else "無い"
+        raise KernelValueError(
+            f"{label} の「出せない」理由 {declared} が、結果のファイルが{there}ことと食い違う"
+        )
+    if declared == UnavailableReason.STOPPED_MIDWAY.value and not stage_stopped_midway(
+        lines,
+        card=card.manifest.experiment_id,
+        card_outcome=card.outcome_digest,
+        stage=row.name,
+        strategy=strategy,
+    ):
+        raise KernelValueError(
+            f"{label} を「計算が途中で止まった」とは書けない: 試行台帳に、始めの行だけの記録が無い"
+        )
+
+
 def _row_found(
     card: StageCard,
     variant: Variant,
@@ -292,6 +325,7 @@ def _row_found(
                 else "結果のファイルに合う終わりの行が、読んだ試行台帳に無い"
             )
             raise StagesNotSettled(f"{label} がまだ決まっていない: {missing}")
+        _require_possible_reason(card, row, strategy, declared, usable, lines, label)
         return RowFound(StageRowState.UNAVAILABLE, declared), None
     result, sha256 = usable
     if declared is not None:
@@ -410,11 +444,7 @@ def _table_path(card: StageCard, variant: Variant, number: int) -> Path:
     return card.directory / STAGES_DIRECTORY / _TABLE_DIRECTORY / name
 
 
-def write_stage_table(card: StageCard, table: StageTable) -> Path:
-    """表を新しい番号で書き、場所を返す（一番新しい表と中身が同じなら、何も書かない）。"""
-    expected = experiment_directory(card.root, card.manifest.experiment_name, 1)
-    if card.directory != expected:
-        raise KernelValueError("段の比較の表は、最初の版のディレクトリにだけ書く（D45 §4.4）")
+def _write_new_table(card: StageCard, table: StageTable) -> Path:
     latest = _latest(card, table.variant)
     payload = _payload(table)
     if latest is not None and _read_json_value(latest[0], "stage table") == payload:
@@ -531,23 +561,16 @@ def _require_same_measure(kept: CardMeasured, again: CardMeasured) -> None:
             raise KernelValueError("カードの行の値が、最初の版の計算の詳細から計算した値と違う")
 
 
-def checked_stage_table(
+def _checked_payload(
     card: StageCard,
     variant: Variant,
+    payload: object,
     *,
     lines: Sequence[TrialLedgerLine],
     calendar: TradingCalendar | None,
     sources: StageTableSources,
 ) -> CheckedStageTable:
-    """一番新しい表を読み、材料から作り直した表と照らす。
-
-    無い・読めない・一致しないときは `KernelValueError`（表を使わない）。カードの行の値のうち、
-    計算の詳細が片づけられて計算し直せない物は、表を作る時と同じに「記録に無い」にする。
-    """
-    latest = _latest(card, variant)
-    if latest is None:
-        raise KernelValueError("段の比較の表が無い")
-    payload = _read_json_value(latest[0], "stage table")
+    """表の成果物の中身 `payload` を、事前登録の記録と、材料から作り直した表に照らす。"""
     try:
         inputs = _inputs_of(payload)
     except _READ_ERRORS as exc:
@@ -564,3 +587,57 @@ def checked_stage_table(
         return CheckedStageTable(table, withheld=False)
     shown = assemble_stage_table(card, variant, replace(inputs, measured=again), lines)
     return CheckedStageTable(shown, withheld=True)
+
+
+def checked_stage_table(
+    card: StageCard,
+    variant: Variant,
+    *,
+    lines: Sequence[TrialLedgerLine],
+    calendar: TradingCalendar | None,
+    sources: StageTableSources,
+) -> CheckedStageTable:
+    """一番新しい表を読み、材料から作り直した表と照らす。
+
+    無い・読めない・一致しないときは `KernelValueError`（表を使わない）。カードの行の値のうち、
+    計算の詳細が片づけられて計算し直せない物は、表を作る時と同じに「記録に無い」にする。
+    """
+    latest = _latest(card, variant)
+    if latest is None:
+        raise KernelValueError("段の比較の表が無い")
+    return _checked_payload(
+        card,
+        variant,
+        _read_json_value(latest[0], "stage table"),
+        lines=lines,
+        calendar=calendar,
+        sources=sources,
+    )
+
+
+def write_checked_tables(
+    card: StageCard,
+    tables: Sequence[StageTable],
+    *,
+    lines: Sequence[TrialLedgerLine],
+    calendar: TradingCalendar | None,
+    sources: StageTableSources,
+) -> tuple[Path, ...]:
+    """全部の組の表を新しい番号で書き、場所を返す（一番新しい表と中身が同じ組は、何も書かない）。
+
+    **書く前に**、レポートが読む時と同じ照合を全部の組に当てる。1 つでも合わなければ例外
+    （`KernelValueError`）で、ファイルを 1 つも書かない。
+    """
+    expected = experiment_directory(card.root, card.manifest.experiment_name, 1)
+    if card.directory != expected:
+        raise KernelValueError("段の比較の表は、最初の版のディレクトリにだけ書く（D45 §4.4）")
+    for table in tables:
+        _checked_payload(
+            card,
+            table.variant,
+            _payload(table),
+            lines=lines,
+            calendar=calendar,
+            sources=sources,
+        )
+    return tuple(_write_new_table(card, table) for table in tables)

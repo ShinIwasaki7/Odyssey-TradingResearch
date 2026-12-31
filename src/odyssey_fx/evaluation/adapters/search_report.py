@@ -3980,8 +3980,8 @@ def _stage_card_notes(checked: CheckedStageTable) -> list[str]:
     notes = ["段の一覧は、結果を見る前にカードと一緒に書いた"]
     if checked.withheld:
         notes.append(
-            "カードの行の「記録に無い」は、最初の版の計算の詳細が片づけられて、計算し直して確かめ"
-            "られない値（年率化下側偏差比率か、残った取引機会の数）"
+            "カードの行の、年率化下側偏差比率か残った取引機会の数の「記録に無い」は、最初の版の"
+            "計算の詳細が片づけられて、計算し直して確かめられない値"
         )
     return notes
 
@@ -4056,8 +4056,8 @@ def _stage_lines(inputs: _Inputs, *, candidate_ran: bool) -> list[str]:
         notes.append("候補の組: 最初の版が実行していないので、段も実行していない")
     notes += _stage_card_notes(checked)
     notes.append(
-        "「1 つ前の段から足した条件」の文と「出せない」の理由（計算が失敗した段を除く）は、表を"
-        "作った時に書いた物で、レポートを作る時に照合していない"
+        "「1 つ前の段から足した条件」の文、「出せない」の理由（計算が失敗した段を除く）、作れない"
+        "理由の「事前登録と違う」は、表を作った時に書いた物で、レポートを作る時に照合していない"
     )
     notes += [
         f"並べた差の数: {table.difference_count} 個。並べる数が多いほど、偶然の差が 1 つ以上大きく"

@@ -7,7 +7,8 @@
 - 最初の版の記録・段の結果・試行台帳は 1 バイトも変えない。run も評価もしない。
 - 試行台帳は、レポートと同じ `<リポジトリ>/research/trial_ledger.jsonl` を読む。段の行がまだそこに
   無ければ、表を作らない（`StagesNotSettled`）。
-- 書いた表は、その場で読み直して、レポートと同じ照合を当てる。
+- 表を書く前に、レポートと同じ照合（事前登録の記録との照合を含む）を全部の組に当てる。合わなければ
+  1 つも書かない。
 """
 
 from __future__ import annotations
@@ -28,11 +29,10 @@ from odyssey_fx.evaluation.adapters.fs_store import (
 )
 from odyssey_fx.evaluation.adapters.stage_table import (
     assemble_stage_table,
-    checked_stage_table,
     measure_card,
     read_stage_card,
     version_refusal,
-    write_stage_table,
+    write_checked_tables,
 )
 from odyssey_fx.evaluation.application.ports import TrialLedgerReadFailure
 from odyssey_fx.evaluation.domain.stage_comparison import StageListing, StageTableInputs
@@ -85,7 +85,6 @@ def write_stage_tables(
         refusal = version_refusal(card)
         if card.outcome.search is None:  # pragma: no cover - `read_stage_card` が確かめた
             raise KernelValueError("最初の版の結末の記録に、組の結果が無い")
-        # 全部の組の表を作れると分かってから書く。
         tables = [
             assemble_stage_table(
                 card,
@@ -103,9 +102,7 @@ def write_stage_tables(
             )
             for variant, _ in card.outcome.search.variants.items()
         ]
-        paths = tuple(write_stage_table(card, table) for table in tables)
-        for table in tables:
-            checked_stage_table(
-                card, table.variant, lines=contents.lines, calendar=calendar, sources=sources
-            )
+        paths = write_checked_tables(
+            card, tables, lines=contents.lines, calendar=calendar, sources=sources
+        )
     return StageTablesWritten(paths, refusal)

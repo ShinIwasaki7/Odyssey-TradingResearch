@@ -50,7 +50,7 @@ from odyssey_fx.evaluation.domain.stage_comparison import (
     StageTable,
     UnavailableReason,
 )
-from odyssey_fx.evaluation.domain.stage_run import CARD_RERUN
+from odyssey_fx.evaluation.domain.stage_run import CARD_RERUN, StageRefusalReason
 from odyssey_fx.evaluation.domain.variant import Variant
 from tests.integration.app.test_stage_run_command import _Card, _card
 
@@ -109,6 +109,12 @@ class _Scene:
         )
         assert isinstance(found, StageTablesWritten), found
         return found
+
+    def drop_lines(self, count: int) -> None:
+        """試行台帳の終わりから `count` 行を除く（段の行は、始めと終わりの 2 行）。"""
+        ledger = self.card.workspace.ledger
+        lines = ledger.read_bytes().splitlines(keepends=True)
+        ledger.write_bytes(b"".join(lines[:-count]))
 
     def stage_card(self) -> StageCard:
         found = read_stage_card(self.card.out, self.directory)
@@ -314,8 +320,28 @@ def test_the_table_waits_until_every_stage_is_settled(scene: _Scene) -> None:
         scene.write()
     assert not stages.exists()
     stopped = ("0", UnavailableReason.STOPPED_MIDWAY.value)
+    # 終わりの行のある段を「途中で止まった」とは書けない。始めの行だけなら書ける。
+    with pytest.raises(KernelValueError, match="始めの行だけ"):
+        scene.write(stopped)
+    scene.drop_lines(1)
     scene.write(stopped)
     assert "出せない（計算が途中で止まった）" in scene.section()
+
+
+def test_a_stage_that_never_started_is_not_called_stopped(scene: _Scene) -> None:
+    """まだ実行していない段が残れば、全段の決着ではない（D45 §7.2・§21.2 の 30）。"""
+    shutil.rmtree(scene.directory / "stages")
+    scene.drop_lines(2)
+    for reason, message in (
+        (UnavailableReason.STOPPED_MIDWAY, "始めの行だけ"),
+        (UnavailableReason.RESULT_NOT_RECORDED, "結果のファイルが無いことと食い違う"),
+    ):
+        with pytest.raises(KernelValueError, match=message):
+            scene.write(("0", reason.value))
+    assert not (scene.directory / "stages").exists()
+    # 段を実行する命令が台帳に書く前に断った理由は、そのまま書ける。
+    scene.write(("0", StageRefusalReason.PROGRAM_DIFFERS.value))
+    assert "出せない（環境が違う）" in scene.section()
 
 
 def test_a_result_without_its_finished_line_is_not_used(scene: _Scene) -> None:
@@ -325,6 +351,9 @@ def test_a_result_without_its_finished_line_is_not_used(scene: _Scene) -> None:
     ledger.write_bytes(b"".join(lines[:-1]))
     with pytest.raises(StagesNotSettled, match="終わりの行が、読んだ試行台帳に無い"):
         scene.write()
+    for reason in (UnavailableReason.STOPPED_MIDWAY, StageRefusalReason.PROGRAM_DIFFERS):
+        with pytest.raises(KernelValueError, match="結果のファイルがあることと食い違う"):
+            scene.write(("0", reason.value))
     scene.write(("0", UnavailableReason.RESULT_NOT_RECORDED.value))
     assert "| 段 0「条件を減らさない段」 | 条件ア | 出せない（結果のファイルに" in scene.section()
     # 終わりの行が届いた後は、前の表をそのまま信じない。
@@ -344,9 +373,12 @@ def test_a_new_table_gets_the_next_number_and_is_the_one_shown(
     result = scene.directory / "stages/stage0"
     kept = scene.card.out / "kept"
     result.rename(kept)
+    ledger = scene.card.workspace.ledger.read_bytes()
+    scene.drop_lines(1)
     (first,) = scene.write(("0", UnavailableReason.STOPPED_MIDWAY.value)).paths
     body = first.read_bytes()
     kept.rename(result)
+    scene.card.workspace.ledger.write_bytes(ledger)
     (second,) = scene.write().paths
     assert (first.name.split(".")[2], second.name.split(".")[2]) == ("1", "2")
     assert first.read_bytes() == body
@@ -428,9 +460,53 @@ def test_a_version_that_cannot_be_compared_says_why(scene: _Scene) -> None:
     assert "- 出せない（最初の版の結末の記録と選定の記録が違うか" in scene.section()
 
 
+def _other_experiment(scene: _Scene) -> None:
+    _edit(scene.record_path, f"{scene.card.name}_stage0", "another_stage0")
+
+
+def _other_name(scene: _Scene) -> None:
+    listed = scene.card.repo / f"research/hypotheses/taken/{CARD_ID}.yaml"
+    body = json.loads(listed.read_text(encoding="utf-8"))
+    body["stages"][0]["name"] = "another"
+    listed.write_text(json.dumps(body), encoding="utf-8")
+
+
+@pytest.mark.parametrize("scene", ["standard", "both"], indirect=True)
+@pytest.mark.parametrize("alter", [_other_experiment, _other_name])
+@pytest.mark.parametrize("existing", [False, True], ids=["first", "after-a-good-table"])
+def test_nothing_is_written_when_the_registration_does_not_match(
+    scene: _Scene, alter: Callable[[_Scene], None], existing: bool
+) -> None:
+    """事前登録の記録との照合は、どの組の表を書くよりも前に終わる。正常な表があれば、それが残る。"""
+    kept = scene.record_path.read_bytes()
+    listed = scene.card.repo / f"research/hypotheses/taken/{CARD_ID}.yaml"
+    names = listed.read_bytes()
+    if existing:
+        scene.write()
+        # 前の表と中身が違う（次の番号で書こうとする）形にする。
+        for path in (scene.directory / "stages/table").iterdir():
+            text = path.read_text(encoding="utf-8")
+            path.write_text(text.replace("条件ア", "前の条件"), encoding="utf-8")
+    before = _files(scene.directory)
+    alter(scene)
+    with pytest.raises(KernelValueError, match="事前登録の記録"):
+        scene.write()
+    assert _files(scene.directory) == before
+    scene.record_path.write_bytes(kept)
+    listed.write_bytes(names)
+    if existing:
+        assert "| 段 0「条件を減らさない段」 | 前の条件 |" in scene.section()
+
+
 def test_a_table_is_written_only_for_the_first_version(scene: _Scene) -> None:
     card = scene.stage_card()
     scene.write()
     other = replace(card, directory=card.directory.with_name("v2"))
     with pytest.raises(KernelValueError, match="最初の版のディレクトリ"):
-        stage_table.write_stage_table(other, scene.table())
+        stage_table.write_checked_tables(
+            other,
+            [scene.table()],
+            lines=(),
+            calendar=None,
+            sources=stage_table_sources(scene.card.repo, card.manifest),
+        )
