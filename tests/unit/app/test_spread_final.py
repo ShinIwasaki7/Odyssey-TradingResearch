@@ -1,7 +1,8 @@
 """最終検証が幅の表の後継の版を確かめて読む口（D50 第6.3.1節の B6・B7・P13・P15。実装 PR 8）。
 
 材料は人工（値・日付・識別子は作り話）。本物の封印のデータ・表・閲覧の記録は読まない。例外は、版管理
-の指し示しのファイルと、それが指す版の記録（`manifest.json`）を確かめる 2 件だけ。
+の指し示しのファイルと、それが指す版の記録（`manifest.json`）を確かめる 2 件だけ（比べる研究期間の
+表の版は、研究ポリシー第 7 版のファイルから読む）。
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ import pytest
 
 from odyssey_fx.app import spread_final as module
 from odyssey_fx.app.config.loader import ConfigError
+from odyssey_fx.app.config.research_policy import load_research_policy, research_policy_path
 from odyssey_fx.app.config.spread_sealed import SEALED_REQUIRED_DAYS_PATH
 from odyssey_fx.app.config.spread_successor import SPREAD_SUCCESSOR_PATH, load_spread_successor
 from odyssey_fx.app.holdout_access_log import GitHoldoutAccessLog
@@ -36,6 +38,7 @@ from odyssey_fx.common.time import UtcTime
 from odyssey_fx.common.timeframe import TimeframeRef
 from odyssey_fx.common.trading_slot import TradingSlot
 from odyssey_fx.evaluation.domain.final_validation import FinalReason
+from odyssey_fx.evaluation.domain.policy_basis import PerSymbolComparisonBasisV7
 from odyssey_fx.marketdata.adapters.spread_final_store import (
     SpreadWeekKey,
     granted_spread_weeks,
@@ -73,11 +76,24 @@ POINT = Decimal("0.001")
 REPO_ROOT = Path(__file__).resolve().parents[3]
 #: 版管理の指し示しが指す後継の版（承認の記録は PR #662）。
 APPROVED_SUCCESSOR = "314a67f5f6085122dbf048fb7e6f335551ce0c8969a6561346514d5d80bf524a"
-#: 承認済みの研究期間の表の版と、その研究期間の部分のダイジェスト（研究ポリシー第 7 版の登録の
-#: PR #665 が固定する物）。登録が main に入ったら、第 7 版のファイルから読む形に直す
-#: （D50 第6.3.1節の 2026-12-29 の注記）。
-RESEARCH_VERSION = "f3ab2583ea2852df32aa9c37131d31e585221d1177e0056e4c9a43a157bca1b5"
-RESEARCH_PART_DIGEST = "17e6dd7852a88f1baf0d5d4693008a3aeb4d3d65689ae3ca7579ea547abf1175"
+
+
+def _research_table() -> SpreadTableRef:
+    """研究ポリシー第 7 版が固定する研究期間の表の版（D50 第6.3.1節の 2026-12-29 の注記）。
+
+    全通貨が同じ版を指すことは、読込の検査 E14 が確かめるので、1 通貨だけを見る。
+    """
+    policy = load_research_policy(
+        research_policy_path(REPO_ROOT, "research_policy", 7),
+        policy_id="research_policy",
+        version=7,
+    )
+    assert policy.evaluation_standard is not None
+    basis = policy.evaluation_standard.comparison_basis
+    assert isinstance(basis, PerSymbolComparisonBasisV7)
+    table = basis.spread_table_of("USDJPY")
+    assert table is not None
+    return table.ref
 
 
 def _uneven(symbol: str, moment: datetime) -> int | None:
@@ -213,10 +229,12 @@ def test_the_record_of_the_version_the_repository_points_to_is_an_approved_succe
     """
     version = load_spread_successor(REPO_ROOT / SPREAD_SUCCESSOR_PATH)
     tables = REPO_ROOT / SPREAD_TABLES_DIRECTORY
+    research = _research_table()
     read_successor_record(
-        tables, SpreadTableRef(version_id=version, research_part_digest=RESEARCH_PART_DIGEST)
+        tables,
+        SpreadTableRef(version_id=version, research_part_digest=research.research_part_digest),
     )
-    assert facts_of(tables, version)["元の表の版"] == RESEARCH_VERSION
+    assert facts_of(tables, version)["元の表の版"] == research.version_id
 
 
 # --- 記録の照らし（版管理の記録だけ）----------------------------------------------------------
