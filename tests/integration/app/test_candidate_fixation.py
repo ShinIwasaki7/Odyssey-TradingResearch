@@ -909,7 +909,7 @@ def test_item_9_refuses_a_record_that_is_not_on_main(
     outcome = _fix(ws, spread=use)
     assert outcome.exit_code == EXIT_REFUSED
     assert _reasons(outcome) == {9: (FixCheckReason.SPREAD_RECORD_NOT_CONFIRMED.value,)}
-    assert "確かめをやり直す" in _item_9(outcome)
+    assert "検査をやり直す" in _item_9(outcome)
 
 
 def test_item_9_is_not_looked_at_while_an_earlier_candidate_is_pending(

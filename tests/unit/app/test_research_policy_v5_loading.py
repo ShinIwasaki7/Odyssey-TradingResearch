@@ -1,9 +1,10 @@
 """研究ポリシーの版 5 の読込の型と読込時の検査 E6〜E12（研究ポリシー第 5 版の設計 D24 §2・§8.1、
 §10.2 の受入テスト RP5-1〜RP5-4・RP5-17。実装 PR 4-1）。
 
-- 第 5 版のファイルと登録簿の行はこの PR に入れない（決定 142、D24 の仮置き 20）。RP5-1 は試験用の
-  研究ポリシーと登録簿（テストの中のリポジトリの根。`tests/fixtures/evaluation/research_policies.py`）
-  で確かめる。値は D24 §7.1 の方針の値を写した仮の値で、研究ポリシーではない。
+- 第 5 版のファイルと登録簿の行はこの PR に入れない（決定 142、D24 の仮置き 20）。RP5-1 はテスト用の
+  研究ポリシーと登録簿（テストの中のリポジトリのルートディレクトリ。
+  `tests/fixtures/evaluation/research_policies.py`）で確かめる。値は D24 §7.1 の方針の値を写した
+  仮の値で、研究ポリシーではない。
 - 版 4 以下のファイル・ダイジェスト・登録簿の行と、版 4 を指す既存の実験設定の読込は変わらない
   （RP5-17）。
 
@@ -77,7 +78,7 @@ _COPIED: Final = (
 
 
 def _workspace(tmp_path: Path) -> Path:
-    """試験用の作業場（版 1・2 は正本の写し、版 5 は試験用。登録簿は作業場で作る）。"""
+    """テスト用の作業場（版 1・2 は正本の写し、版 5 はテスト用。登録簿は作業場で作る）。"""
     for relative in _COPIED:
         target = tmp_path / relative
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -125,7 +126,7 @@ def _v5_standard(root: Path, text: str | None = None) -> EvaluationStandardV5:
 
 
 def _group_block(group: str) -> str:
-    """試験用の版 5 の 3 群のうち 1 群の行（`validation:` の下の字下げ込み）。"""
+    """テスト用の版 5 の 3 群のうち 1 群の行（`validation:` の下の字下げ込み）。"""
     found: list[str] = []
     inside = False
     for line in TEST_VALIDATION_V5_GROUPS.split("\n"):
@@ -155,7 +156,7 @@ def _refused_experiment(path: Path, root: Path) -> str:
     return str(caught.value)
 
 
-# --- RP5-1: 試験用の版 5 を読み、試験用の登録簿のダイジェストと一致する ---
+# --- RP5-1: テスト用の版 5 を読み、テスト用の登録簿のダイジェストと一致する ---
 
 
 def test_rp5_1_a_test_v5_policy_matches_its_test_registry_line(tmp_path: Path) -> None:
@@ -531,7 +532,7 @@ def test_e12_favored_regimes_on_a_v4_search_are_refused(tmp_path: Path) -> None:
 
 
 def test_rp5_17_the_registered_v1_to_v4_digests_are_unchanged() -> None:
-    # 第 5 版は登録の PR で足した（D24 §8.2。ファイルと行の試験は
+    # 第 5 版は登録の PR で足した（D24 §8.2。ファイルと行のテストは
     # `test_research_policy_v5_file.py`）。第 6 版も登録の PR で足した（D34 §13.3。
     # `test_research_policy_v6_file.py`）。第 7 版も登録の PR で足した（D50 第11節の PR 6。
     # `test_research_policy_v7_file.py`）。版 1〜4 の行とファイルは変わらない。

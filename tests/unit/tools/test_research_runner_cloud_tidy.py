@@ -503,7 +503,7 @@ def test_an_unreachable_store_waits_and_the_mac_card_is_still_cleared(tmp_path: 
     world.runs_by_dir[str(version_dir)] = (local_id,)
     world.client.fail("list_objects_v2", times=100)
     notes = world.rig.step()
-    assert any("研究の置き場" in note for note in notes)
+    assert any("研究の保存先" in note for note in notes)
     assert world.keys(f"runs/{ids[0]}/")
     assert "deleted_places" not in world.checks()
     assert not local_run.exists()  # 手元のカードの片づけは止まらない

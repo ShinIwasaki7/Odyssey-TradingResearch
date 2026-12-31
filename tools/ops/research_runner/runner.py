@@ -909,7 +909,7 @@ class Runner:
             try:
                 stage(ctx)
             except ToolFailure as exc:
-                ctx.notes.append(f"道具の失敗（次の 1 歩でやり直す）: {exc}")
+                ctx.notes.append(f"ツールの失敗（次の 1 歩でやり直す）: {exc}")
             finally:
                 for card in ctx.cards.values():
                     self.store.save_card(card)
@@ -2692,7 +2692,7 @@ class Runner:
     def _tool_failure(self, ctx: _Context, card: CardState, detail: str) -> None:
         """`TOOL_FAILURE`: 1 回目は同じ状態のまま次の 1 歩でやり直す（T4）。"""
         if self._retry_or_stop(ctx, card, "TOOL_FAILURE"):
-            ctx.notes.append(f"{card.card_id}: 道具の失敗（やり直す）: {detail}")
+            ctx.notes.append(f"{card.card_id}: ツールの失敗（やり直す）: {detail}")
 
     def _reject(self, ctx: _Context, card: CardState, identifier: str, *, source: str) -> None:
         """棄却の型（T3・T23・T25）: カードを done/ に移す定型 PR を作り、次のカードへ。
@@ -3514,7 +3514,7 @@ class Runner:
         except StoreUnavailable as exc:
             # 届かない: 写しは最後に取ってきたまま（画面は取ってきた時刻を出す）。次の 1 歩で
             # やり直す。6 時間を超えたときの止め方は外の仕事と一緒に実装 PR 6（D37 §5.3.5）。
-            ctx.notes.append(f"研究の置き場に届かない（次の 1 歩でやり直す）: {exc}")
+            ctx.notes.append(f"研究の保存先に届かない（次の 1 歩でやり直す）: {exc}")
 
     # --- Mac の結果の写しの層 2 と正本の切り替え（D40 §4、実装 PR 4） --------------------------
     #
@@ -4480,7 +4480,7 @@ class Runner:
         self.events.add(ctx.now, "gate_prereg_missing", card=card.card_id, versions=empty)
         shown = "・".join(str(version) for version in empty)
         ctx.notes.append(
-            f"{card.card_id}: 関門の不合格の原因: 事前登録のコミットの控えが空（版 {shown}）"
+            f"{card.card_id}: 関門の不合格の原因: 事前登録のコミットの記録が空（版 {shown}）"
         )
 
     def _c9_verify(self, ctx: _Context, card: CardState) -> None:
@@ -5543,7 +5543,7 @@ class Runner:
             _note_unasked(ctx, card, exc)
             return
         if again:
-            ctx.notes.append(f"{card.card_id}: 道具の失敗（やり直す）: {text}")
+            ctx.notes.append(f"{card.card_id}: ツールの失敗（やり直す）: {text}")
         else:
             card.reservations.remove("reproduce")
 
@@ -7399,7 +7399,7 @@ class Runner:
         """封印の閲覧の判定待ちの記録に、最終検証を止める物が無いか（D25 §6.5 の 2026-12-28 の注記、
         D50 §5.5）。止まる状態がある・記録が無い・読めないなら、予約を外してカードを止めて問う。
 
-        やり直しや待ちはしない（自動では外れない）。人間の答え「確かめをやり直す」の後も、起動の
+        やり直しや待ちはしない（自動では外れない）。人間の答え「検査をやり直す」の後も、起動の
         たびにここを通る。`copied` は封印の写しを取ってきた後の検査で、問いを書けなくても写しが
         残らないよう、問う前に消す。"""
         problems = pending_problems(self.paths.pending_file)
@@ -7684,7 +7684,7 @@ class Runner:
             detail = f"Mac にデータが無い（版 {version}: {'、'.join(missing)}）"
         # 止めて問うときは、原因の分かる文（識別子だけ。成績は無い）を問いの背景の後に足す。
         if self._retry_or_stop(ctx, card, "TOOL_FAILURE", detail=detail, appendix=[detail]):
-            ctx.notes.append(f"{card.card_id}: 道具の失敗（やり直す）: {detail}")
+            ctx.notes.append(f"{card.card_id}: ツールの失敗（やり直す）: {detail}")
         return False
 
     @staticmethod
@@ -9736,7 +9736,7 @@ class Runner:
             write_json(path, {"reason": reason, "since": format_time(ctx.now)})
         except OSError as exc:
             ctx.notes.append(
-                f"控え（{path.name}。取り出しを待つ理由の覚え書き）を読み書きできない（取り出しは"
+                f"記録（{path.name}。取り出しを待つ理由の覚え書き）を読み書きできない（取り出しは"
                 f"続ける。同じ理由の知らせがまた出ることがある）: {exc}"
             )
 
@@ -10568,13 +10568,13 @@ class Runner:
                 info for info in version_dir.list() if Path(info.key).name not in NEVER_REFLECTED
             ]
             if not objects:
-                raise ToolFailure(f"研究の置き場に {version_dir.prefix}/ が無い")
+                raise ToolFailure(f"研究の保存先に {version_dir.prefix}/ が無い")
             runs = self._aws_baseline_runs(version_dir, experiment)
             size = sum(info.size for info in objects)
             for run_id in runs:
                 listed = remote.list(f"runs/{run_id}")
                 if not listed:
-                    raise ToolFailure(f"研究の置き場に runs/{run_id}/ が無い")
+                    raise ToolFailure(f"研究の保存先に runs/{run_id}/ が無い")
                 size += sum(info.size for info in listed)
         except (ToolFailure, OSError, ValueError) as exc:
             return _BaselineCopyFailed(experiment=experiment, detail=f"大きさを数えられない: {exc}")
@@ -10692,7 +10692,7 @@ class Runner:
 
         prefix = version_prefix(copy.experiment, baseline_delivery.BASELINE_VERSION)
         if not fetch_version_dir(VersionDir(remote, prefix), base / prefix).objects:
-            raise ToolFailure(f"研究の置き場に {prefix}/ が無い")
+            raise ToolFailure(f"研究の保存先に {prefix}/ が無い")
         if baseline_path_run_ids(base / prefix) != copy.runs:
             raise ToolFailure(
                 f"基準の実験 {copy.experiment} の経路の区間の run が数えた後に変わった"
@@ -10700,7 +10700,7 @@ class Runner:
         for run_id in copy.runs:
             source = VersionDir(remote, f"runs/{run_id}")
             if not fetch_version_dir(source, base / "runs" / run_id).objects:
-                raise ToolFailure(f"研究の置き場に runs/{run_id}/ が無い")
+                raise ToolFailure(f"研究の保存先に runs/{run_id}/ が無い")
 
     # --- 発想役（D25 §3.7・§5.3。決定 153） ----------------------------------------------------
 
@@ -10756,7 +10756,7 @@ class Runner:
         try:
             ai_full = "ai" in self._full_mouths(ctx, self._view(ctx))
         except ToolFailure as exc:
-            ctx.notes.append(f"道具の失敗（次の 1 歩でやり直す）: {exc}")
+            ctx.notes.append(f"ツールの失敗（次の 1 歩でやり直す）: {exc}")
             ai_full = True
         poll = self._worker(ctx, None, "ideator", running.get("extra"))
         if poll is None:

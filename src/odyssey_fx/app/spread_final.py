@@ -108,7 +108,7 @@ class SpreadStop:
     def next_step(self) -> str | None:
         """次に何をすれば進めるか（日数の不足には無い）。"""
         if self.kind in _DEFECTS:
-            return "作り直しと切り替えの後に、「確かめをやり直す」を選ぶ"
+            return "作り直しと切り替えの後に、「検査をやり直す」を選ぶ"
         return _NEXT_STEP.get(self.kind)
 
 

@@ -730,7 +730,7 @@ def test_row2_an_unreachable_step_changes_nothing(
     world.client.fail("list_objects_v2")
     notes = world.step()
     world.client.faults.clear()
-    assert any("研究の置き場に届かない" in note for note in notes)
+    assert any("研究の保存先に届かない" in note for note in notes)
     after = (
         dict(world.client.objects),
         world.places.results_on_s3(MAC),
@@ -1471,7 +1471,7 @@ def test_layer_one_results_are_applied_when_layer_two_becomes_unreachable(
     monkeypatch.setattr(world.client, "list_objects_v2", layer_two_unreachable)
     notes = world.step()
     assert world.global_reasons() == ["BINDING_MIRROR_CONFLICT"]
-    assert any("研究の置き場に届かない" in note for note in notes)
+    assert any("研究の保存先に届かない" in note for note in notes)
     del world.client.objects[key]  # 人間が直した
     notes = world.step()
     assert world.global_reasons() == []

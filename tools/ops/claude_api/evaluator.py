@@ -499,10 +499,10 @@ def set_aside(answer: Path) -> None:
     answer.rename(target)
 
 
-def read_api_key() -> str:
+def read_api_key(service: str = KEYCHAIN_SERVICE) -> str:
     """キーチェーンからキーを読む。失敗の文に、コマンドの出力を入れない。"""
     command = ["/usr/bin/security", "find-generic-password", "-w"]
-    command += ["-a", KEYCHAIN_ACCOUNT, "-s", KEYCHAIN_SERVICE]
+    command += ["-a", KEYCHAIN_ACCOUNT, "-s", service]
     try:
         done = subprocess.run(command, capture_output=True, text=True, check=False, timeout=60)
     except (OSError, subprocess.SubprocessError):
@@ -530,14 +530,15 @@ def system_prompt(root: Path) -> str:
     )
 
 
+def is_billing(kind: str | None, code: str | None, message: str | None) -> bool:
+    """残高か支出上限のエラーか。Batch API の結果の中のエラーにも使う。"""
+    if kind == "billing_error" or code in BILLING_CODES:
+        return True
+    return kind == "invalid_request_error" and (message or "").startswith(BILLING_MESSAGES)
+
+
 def is_billing_error(error: anthropic.APIStatusError) -> bool:
-    if error.status_code == 402 or error.type == "billing_error":
-        return True
-    if error.error_code in BILLING_CODES:
-        return True
-    return error.type == "invalid_request_error" and (error.api_message or "").startswith(
-        BILLING_MESSAGES
-    )
+    return error.status_code == 402 or is_billing(error.type, error.error_code, error.api_message)
 
 
 class ApiRun:

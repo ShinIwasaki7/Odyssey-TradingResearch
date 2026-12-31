@@ -233,7 +233,7 @@ def test_an_unreachable_research_store_waits_for_the_next_step(tmp_path: Path, r
     before = (copy / WORKCOPY_MANIFEST).read_bytes()
     client.fail("list_objects_v2", times=5)
     notes = rig.step()
-    assert any("研究の置き場に届かない" in note for note in notes)
+    assert any("研究の保存先に届かない" in note for note in notes)
     assert (copy / WORKCOPY_MANIFEST).read_bytes() == before
     assert _phase(rig) == "C4"  # Mac のカードは進む
     assert rig.state()["reasons"] == []

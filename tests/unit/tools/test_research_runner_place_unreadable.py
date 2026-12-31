@@ -70,7 +70,7 @@ def _unread_notes(notes: tuple[str, ...], card_id: str = BROKEN) -> list[str]:
 
 def _failures(notes: tuple[str, ...]) -> list[str]:
     """段のツールの失敗の知らせ（1 歩の段が場所の記録の読みで落ちたら出る）。"""
-    return [note for note in notes if note.startswith("道具の失敗")]
+    return [note for note in notes if note.startswith("ツールの失敗")]
 
 
 def _ctx(rig: Rig) -> _Context:
@@ -443,7 +443,7 @@ def test_a_stuck_record_of_an_unreadable_card_holds_mac_launches_but_disk_low_st
         assert rig.world.issue_for("DISK_LOW") and not launched
         return
     assert launched is (not stuck)  # 詰まりが無ければ起動する。詰まると起動も待つ
-    stuck_notes = [note for note in notes if note.startswith("道具の失敗") and "読めない" in note]
+    stuck_notes = [note for note in notes if note.startswith("ツールの失敗") and "読めない" in note]
     assert bool(stuck_notes) is stuck
     if stuck:
         assert rig.state()["exec_queue"][0]["card"] == BROKEN
