@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import timedelta
 from decimal import Decimal, localcontext
@@ -134,6 +135,7 @@ from odyssey_fx.backtest.portfolio.ledger import (
     snapshot_of,
 )
 from odyssey_fx.backtest.portfolio.mtm import unrealized
+from odyssey_fx.backtest.trace.failed_unit import CommitUnit, FailedCommitUnit
 from odyssey_fx.backtest.trace.manifest import DataCapabilityReport
 from odyssey_fx.backtest.trace.recorder import (
     CompositeRow,
@@ -582,6 +584,7 @@ class BacktestEngine:
         self._last_opened: BarKey | None = None
         self._status = RunStatus.COMPLETED
         self._failure: Reason | None = None
+        self._failed_unit: FailedCommitUnit | None = None
         self._unresolved = 0
         self._conflicts = 0
         self._trade_count = 0
@@ -627,6 +630,11 @@ class BacktestEngine:
     def failure_reason(self) -> Reason | None:
         """失敗した場合の理由。"""
         return self._failure
+
+    @property
+    def failed_unit(self) -> FailedCommitUnit | None:
+        """検査に落ちた確定単位（D06 §4.4）。`execute` が例外で止まったときだけありうる。"""
+        return self._failed_unit
 
     @property
     def summaries(self) -> FinalSummaries | None:
@@ -868,22 +876,67 @@ class BacktestEngine:
         detail = failure.reason.detail if failure.reason.code is ReasonCode.DATA_ERROR else None
         cancel_reason = Reason(ReasonCode.DATA_ERROR, detail)
         for order in self._context.ledger.pending_orders():
-            event = OrderEvent(
-                event_id=self._allocator.next(EventId),
-                order_id=order.order_id,
-                from_status=OrderStatus.PENDING,
-                to_status=OrderStatus.CANCELED,
-                at=clock.next(failure.phase),
-                reason=cancel_reason,
+            self._terminate_order(
+                order, OrderStatus.CANCELED, cancel_reason, clock.next(failure.phase)
             )
-            self._context.ledger = commit_order_termination(self._context.ledger, event=event)
-            self._emit(TraceTable.ORDER_EVENTS, event)
         # 取消で予約が解放された状態を最後の台帳 snapshot に残す（D06 §8.1）。残さないと、
         # 予約の表は `RELEASED` なのに最後の snapshot はその額を消費済みとして数えたままに
         # なり、失敗した run の記録が口座の状態について食い違う。
         # 失敗の原因が時価評価の換算不可なら、同じ処理点では換算できないので、資産は直前に
         # 評価できた値のまま残す（建玉を架空の率で評価しない。D06 v1.20 案 §19.9。仮置き）。
         self._record_snapshot(clock.next(failure.phase), fallback_equity=True)
+
+    # --- 確定単位 ------------------------------------------------------------
+
+    @contextmanager
+    def _commit_unit(self, unit: CommitUnit, at: ProcessingPoint) -> Iterator[None]:
+        """1つの確定単位（D06 §4.4）を囲み、その中で検査に落ちたら直前の状態と理由を残す。
+
+        囲むのは、単位に入れる記録を作り始めてから台帳を差し替えるまで。受けるのは不変条件の違反
+        （`KernelValueError`）だけで、**同じ例外をそのまま送出し直す**。データの不整合による run の
+        失敗（`_RunFailure`）とほかの例外には触れない。差し替えが済んだ後（記録の行を出す所）で出た
+        例外も、その単位の検査の失敗とは呼ばない（`before` がもう直前の状態でないため）。
+        """
+        before = self._context.ledger
+        accrued = dict(self._swap_accrued)
+        try:
+            yield
+        except KernelValueError as error:
+            if self._context.ledger is before:
+                self._failed_unit = FailedCommitUnit(
+                    unit=unit,
+                    at=at,
+                    error=error,
+                    ledger=before,
+                    last_equity=self._context.equity,
+                    last_snapshot_at=self._last_snapshot_at,
+                    swap_accrued=accrued,
+                    run_failure=self._failure,
+                )
+            raise
+
+    def _terminate_order(
+        self,
+        order: AcceptedOrder,
+        to_status: OrderStatus,
+        reason: Reason,
+        at: ProcessingPoint,
+        *,
+        expired_in_unrecorded: bool | None = None,
+    ) -> None:
+        """未約定注文の終端（期限・取消）を1つの確定単位で行い、記録する（D06 §4.4）。"""
+        with self._commit_unit(CommitUnit.ORDER_TERMINATION, at):
+            event = OrderEvent(
+                event_id=self._allocator.next(EventId),
+                order_id=order.order_id,
+                from_status=OrderStatus.PENDING,
+                to_status=to_status,
+                at=at,
+                reason=reason,
+                expired_in_unrecorded=expired_in_unrecorded,
+            )
+            self._context.ledger = commit_order_termination(self._context.ledger, event=event)
+        self._emit(TraceTable.ORDER_EVENTS, event)
 
     # --- 1つの判断時点 -------------------------------------------------------
 
@@ -1428,17 +1481,13 @@ class BacktestEngine:
                 in_unrecorded = self._minutes.is_unrecorded(_minute_floor(order.expires_at - _TINY))
                 if in_unrecorded:
                     self._expired_in_unrecorded += 1
-            event = OrderEvent(
-                event_id=self._allocator.next(EventId),
-                order_id=order.order_id,
-                from_status=OrderStatus.PENDING,
-                to_status=OrderStatus.EXPIRED,
-                at=clock.next(PHASE_ORDER_EXPIRY),
-                reason=Reason(ReasonCode.EXPIRED),
+            self._terminate_order(
+                order,
+                OrderStatus.EXPIRED,
+                Reason(ReasonCode.EXPIRED),
+                clock.next(PHASE_ORDER_EXPIRY),
                 expired_in_unrecorded=in_unrecorded,
             )
-            self._context.ledger = commit_order_termination(self._context.ledger, event=event)
-            self._emit(TraceTable.ORDER_EVENTS, event)
 
     # --- rank 3〜9: 公開と第1回の評価 ----------------------------------------
 
@@ -1613,7 +1662,13 @@ class BacktestEngine:
         """全順序に並んだ要求を1件ずつ逐次確定する（D06 §6.3）。"""
         notices: list[AdmissionNotice] = []
         for payload in payloads:
-            outcome = self._admit_one(clock, payload, phase=phase, is_run_end=is_run_end)
+            unit = (
+                CommitUnit.ENTRY_ACCEPTANCE
+                if isinstance(payload, EntryRequest)
+                else CommitUnit.CLOSE_ACCEPTANCE
+            )
+            with self._commit_unit(unit, clock.peek(phase)):
+                outcome = self._admit_one(clock, payload, phase=phase, is_run_end=is_run_end)
             if not isinstance(payload, EntryRequest):
                 # 決済要求は取引機会を持たないので通知しない（D06 §6.6）。
                 continue
@@ -2082,100 +2137,101 @@ class BacktestEngine:
         terms = order.terms
         if not isinstance(terms, AcceptedEntryTerms):  # pragma: no cover - is_entry が保証する
             raise KernelValueError("an entry fill requires entry terms")
-        # 約定の分（始値の分）のマスの幅（D50 第4.3節）。
-        cost = self._cost_at(open_time)
-        price = fill_price(open_price, order.side, FillPurpose.ENTRY, cost)
-        at = clock.next(PHASE_EXECUTION_OPEN)
-        position_id = self._allocator.next(PositionId)
-        fill_id = self._allocator.next(FillId)
-        event_id = self._allocator.next(EventId)
-        # 約定の根拠記録の識別子を先に採番し、費用の換算率からその記録へ辿れるようにする
-        # （上位設計書 §4.7.9 C）。
-        fill_evidence_id = self._allocator.next(EvidenceId)
-        path = self._path_or_fail(clock.decision_time, PHASE_EXECUTION_OPEN)
-        conversion, commission_rate = self._fill_rates(
-            path, clock.decision_time, EvidenceRef(evidence_id=fill_evidence_id)
-        )
-        costs = self._count_table_spread(
-            cost,
-            purpose=FillPurpose.ENTRY,
-            side=order.side,
-            quantity=order.quantity,
-            currency=self._config.account.currency,
-            conversion=conversion,
-            commission_conversion=commission_rate,
-        )
-        fill = FillRecord(
-            run_id=order.run_id,
-            fill_id=fill_id,
-            event_id=event_id,
-            order_id=order.order_id,
-            position_id=position_id,
-            processed_at=at,
-            execution_time=ExactExecutionTime(time=open_time),
-            price=price,
-            quantity=order.quantity,
-            costs=costs,
-            evidence_ref=self._evidence(
-                at,
-                EvidenceKind.FILL,
-                evidence_id=fill_evidence_id,
+        with self._commit_unit(CommitUnit.ENTRY_FILL, clock.peek(PHASE_EXECUTION_OPEN)):
+            # 約定の分（始値の分）のマスの幅（D50 第4.3節）。
+            cost = self._cost_at(open_time)
+            price = fill_price(open_price, order.side, FillPurpose.ENTRY, cost)
+            at = clock.next(PHASE_EXECUTION_OPEN)
+            position_id = self._allocator.next(PositionId)
+            fill_id = self._allocator.next(FillId)
+            event_id = self._allocator.next(EventId)
+            # 約定の根拠記録の識別子を先に採番し、費用の換算率からその記録へ辿れるようにする
+            # （上位設計書 §4.7.9 C）。
+            fill_evidence_id = self._allocator.next(EvidenceId)
+            path = self._path_or_fail(clock.decision_time, PHASE_EXECUTION_OPEN)
+            conversion, commission_rate = self._fill_rates(
+                path, clock.decision_time, EvidenceRef(evidence_id=fill_evidence_id)
+            )
+            costs = self._count_table_spread(
+                cost,
+                purpose=FillPurpose.ENTRY,
+                side=order.side,
+                quantity=order.quantity,
+                currency=self._config.account.currency,
+                conversion=conversion,
+                commission_conversion=commission_rate,
+            )
+            fill = FillRecord(
+                run_id=order.run_id,
+                fill_id=fill_id,
+                event_id=event_id,
+                order_id=order.order_id,
                 position_id=position_id,
-                conversion_paths=(self._fill_path(path, at.time),),
-                policy_refs=(self._config.execution_policy_ref, self._config.cost_model_ref),
-                market_refs=(
-                    *self._open_market_refs(bar_key, open_time),
-                    *self._leg_market_refs(path),
+                processed_at=at,
+                execution_time=ExactExecutionTime(time=open_time),
+                price=price,
+                quantity=order.quantity,
+                costs=costs,
+                evidence_ref=self._evidence(
+                    at,
+                    EvidenceKind.FILL,
+                    evidence_id=fill_evidence_id,
+                    position_id=position_id,
+                    conversion_paths=(self._fill_path(path, at.time),),
+                    policy_refs=(self._config.execution_policy_ref, self._config.cost_model_ref),
+                    market_refs=(
+                        *self._open_market_refs(bar_key, open_time),
+                        *self._leg_market_refs(path),
+                    ),
                 ),
-            ),
-            resumed_after_unrecorded_minutes=None if gap is None else gap[1],
-            gap_kind=None if gap is None else gap[0],
-        )
-        protection = ProtectionState(
-            version=1,
-            stop_loss=terms.initial_stop,
-            effective_from=bar_key,
-            owner_instance_id=terms.exit_plan_ref.exit_instance_id,
-        )
-        position = Position(
-            position_id=position_id,
-            account_id=self._config.account.account_id,
-            strategy_id=self._compiled.strategy_ref.strategy_id,
-            symbol=order.symbol,
-            side=order.side,
-            quantity=order.quantity,
-            entry_fill_id=fill_id,
-            entry_price=price,
-            opened_at=at,
-            protection=protection,
-        )
-        allocation = PositionRiskAllocation(
-            allocation_id=self._allocator.next(AllocationId),
-            position_id=position_id,
-            source_reservation_id=terms.reservation_id,
-            amount=self._context.ledger.reservations[terms.reservation_id].amount,
-            created_event_id=event_id,
-        )
-        event = OrderEvent(
-            event_id=event_id,
-            order_id=order.order_id,
-            from_status=OrderStatus.PENDING,
-            to_status=OrderStatus.FILLED,
-            at=at,
-            fill_id=fill_id,
-        )
-        balance = self._apply_costs(self._context.ledger.balance, costs)
-        self._context.ledger = commit_entry_fill(
-            self._context.ledger,
-            order=order,
-            event=event,
-            position=position,
-            allocation=allocation,
-            balance=balance,
-        )
-        self._measurements[position_id] = self._risk_measurement(
-            position, allocation, at, rate=path.rate
-        )
+                resumed_after_unrecorded_minutes=None if gap is None else gap[1],
+                gap_kind=None if gap is None else gap[0],
+            )
+            protection = ProtectionState(
+                version=1,
+                stop_loss=terms.initial_stop,
+                effective_from=bar_key,
+                owner_instance_id=terms.exit_plan_ref.exit_instance_id,
+            )
+            position = Position(
+                position_id=position_id,
+                account_id=self._config.account.account_id,
+                strategy_id=self._compiled.strategy_ref.strategy_id,
+                symbol=order.symbol,
+                side=order.side,
+                quantity=order.quantity,
+                entry_fill_id=fill_id,
+                entry_price=price,
+                opened_at=at,
+                protection=protection,
+            )
+            allocation = PositionRiskAllocation(
+                allocation_id=self._allocator.next(AllocationId),
+                position_id=position_id,
+                source_reservation_id=terms.reservation_id,
+                amount=self._context.ledger.reservations[terms.reservation_id].amount,
+                created_event_id=event_id,
+            )
+            event = OrderEvent(
+                event_id=event_id,
+                order_id=order.order_id,
+                from_status=OrderStatus.PENDING,
+                to_status=OrderStatus.FILLED,
+                at=at,
+                fill_id=fill_id,
+            )
+            balance = self._apply_costs(self._context.ledger.balance, costs)
+            # 実リスクの記録も同じ確定単位に入る（D06 §4.4）ので、差し替えより前に作る。
+            measurement = self._risk_measurement(position, allocation, at, rate=path.rate)
+            self._context.ledger = commit_entry_fill(
+                self._context.ledger,
+                order=order,
+                event=event,
+                position=position,
+                allocation=allocation,
+                balance=balance,
+            )
+        self._measurements[position_id] = measurement
         self._emit(TraceTable.FILLS, fill)
         self._emit(TraceTable.ORDER_EVENTS, event)
         if gap is not None:
@@ -2286,36 +2342,28 @@ class BacktestEngine:
             # エンジン生成の決済で閉じた場合は、`_engine_close` が先に取り消している。
             self._cancel_for_closed_position(clock, order, terms.position_id, PHASE_EXECUTION_OPEN)
             return
-        price = fill_price(open_price, order.side, FillPurpose.CLOSE, self._cost_at(open_time))
-        at = clock.next(PHASE_EXECUTION_OPEN)
-        self._settle(
-            order=order,
-            position=position,
-            price=price,
-            at=at,
-            execution_time=ExactExecutionTime(time=open_time),
-            spread_applied=True,
-            gap=gap,
-        )
+        with self._commit_unit(CommitUnit.CLOSE_FILL, clock.peek(PHASE_EXECUTION_OPEN)):
+            price = fill_price(open_price, order.side, FillPurpose.CLOSE, self._cost_at(open_time))
+            at = clock.next(PHASE_EXECUTION_OPEN)
+            self._settle(
+                order=order,
+                position=position,
+                price=price,
+                at=at,
+                execution_time=ExactExecutionTime(time=open_time),
+                spread_applied=True,
+                gap=gap,
+            )
 
     def _cancel_for_closed_position(
         self, clock: PhaseClock, order: AcceptedOrder, position_id: PositionId, phase: str
     ) -> None:
         """対象建玉が先に閉じた決済注文を `POSITION_CLOSED` で取り消す（D06 §5.1 の遷移6）。"""
         at = clock.next(phase)
-        event = OrderEvent(
-            event_id=self._allocator.next(EventId),
-            order_id=order.order_id,
-            from_status=OrderStatus.PENDING,
-            to_status=OrderStatus.CANCELED,
-            at=at,
-            reason=Reason(
-                ReasonCode.POSITION_CLOSED,
-                PositionClosedDetail(position_id=position_id, closed_at=at),
-            ),
+        reason = Reason(
+            ReasonCode.POSITION_CLOSED, PositionClosedDetail(position_id=position_id, closed_at=at)
         )
-        self._context.ledger = commit_order_termination(self._context.ledger, event=event)
-        self._emit(TraceTable.ORDER_EVENTS, event)
+        self._terminate_order(order, OrderStatus.CANCELED, reason, at)
 
     def _close_at_open(
         self,
@@ -2407,62 +2455,63 @@ class BacktestEngine:
         """
         decision_time = clock.decision_time
         side = OrderSide.SELL if position.side is OrderSide.BUY else OrderSide.BUY
-        payload = CloseRequest(
-            position_id=position.position_id,
-            cause=cause,
-            valid_for=self._execution_policy.close_valid_for,
-        )
-        evidence_ref = self._evidence(
-            clock.peek(phase), EvidenceKind.ORDER_REQUEST, position_id=position.position_id
-        )
-        request = build_request(
-            payload,
-            allocator=self._allocator,
-            run_id=self._allocator.run_id,
-            account_id=self._config.account.account_id,
-            strategy_id=self._compiled.strategy_ref.strategy_id,
-            created_at=clock.next(phase),
-            origin=RequestOrigin.ENGINE,
-            evidence_ref=evidence_ref,
-        )
-        self._emit(TraceTable.ORDER_REQUESTS, request)
-        outcome = decide_close(
-            request,
-            ledger=self._context.ledger,
-            allocator=self._allocator,
-            accepted_at=clock.next(phase),
-            expires_at=decision_time + payload.valid_for,
-            eligibility=eligibility,
-            execution_series=self._config.execution_series,
-            execution_policy_ref=self._config.execution_policy_ref,
-            evidence_ref=evidence_ref,
-        )
-        self._emit(TraceTable.ATTEMPT_DECISIONS, _decision_row(outcome.decision))
-        if not outcome.accepted or outcome.order is None or outcome.acceptance_event is None:
-            return
-        # 注文と受付イベントの行は `_settle` が台帳を差し替えた**後**に出す。受付と約定を
-        # 1つの確定単位にまとめる経路（D06 §4.4）でも、他の受付経路（`_record_outcome`）と
-        # 「確定してから記録する」順序を揃えるため。
-        price = fill_price(
-            base_price,
-            side,
-            FillPurpose.CLOSE,
-            # 約定の分（または判定した足）のマスの幅（D50 第4.3節）。
-            self._cost_at(_execution_moment(execution_time)),
-            use_spread=spread_applied,
-        )
-        self._settle(
-            order=outcome.order,
-            position=position,
-            price=price,
-            at=clock.next(phase),
-            execution_time=execution_time,
-            spread_applied=spread_applied,
-            acceptance_event=outcome.acceptance_event,
-            fill_id=fill_id,
-            scanned=scanned,
-            gap=gap,
-        )
+        with self._commit_unit(CommitUnit.IMMEDIATE_CLOSE, clock.peek(phase)):
+            payload = CloseRequest(
+                position_id=position.position_id,
+                cause=cause,
+                valid_for=self._execution_policy.close_valid_for,
+            )
+            evidence_ref = self._evidence(
+                clock.peek(phase), EvidenceKind.ORDER_REQUEST, position_id=position.position_id
+            )
+            request = build_request(
+                payload,
+                allocator=self._allocator,
+                run_id=self._allocator.run_id,
+                account_id=self._config.account.account_id,
+                strategy_id=self._compiled.strategy_ref.strategy_id,
+                created_at=clock.next(phase),
+                origin=RequestOrigin.ENGINE,
+                evidence_ref=evidence_ref,
+            )
+            self._emit(TraceTable.ORDER_REQUESTS, request)
+            outcome = decide_close(
+                request,
+                ledger=self._context.ledger,
+                allocator=self._allocator,
+                accepted_at=clock.next(phase),
+                expires_at=decision_time + payload.valid_for,
+                eligibility=eligibility,
+                execution_series=self._config.execution_series,
+                execution_policy_ref=self._config.execution_policy_ref,
+                evidence_ref=evidence_ref,
+            )
+            self._emit(TraceTable.ATTEMPT_DECISIONS, _decision_row(outcome.decision))
+            if not outcome.accepted or outcome.order is None or outcome.acceptance_event is None:
+                return
+            # 注文と受付イベントの行は `_settle` が台帳を差し替えた**後**に出す。受付と約定を
+            # 1つの確定単位にまとめる経路（D06 §4.4）でも、他の受付経路（`_record_outcome`）と
+            # 「確定してから記録する」順序を揃えるため。
+            price = fill_price(
+                base_price,
+                side,
+                FillPurpose.CLOSE,
+                # 約定の分（または判定した足）のマスの幅（D50 第4.3節）。
+                self._cost_at(_execution_moment(execution_time)),
+                use_spread=spread_applied,
+            )
+            self._settle(
+                order=outcome.order,
+                position=position,
+                price=price,
+                at=clock.next(phase),
+                execution_time=execution_time,
+                spread_applied=spread_applied,
+                acceptance_event=outcome.acceptance_event,
+                fill_id=fill_id,
+                scanned=scanned,
+                gap=gap,
+            )
         for order in self._context.ledger.pending_orders():
             if (
                 isinstance(order.terms, AcceptedCloseTerms)
@@ -2866,14 +2915,15 @@ class BacktestEngine:
                 ),
             )
             return
-        protection = ProtectionState(
-            version=position.protection.version + 1,
-            stop_loss=rounded,
-            effective_from=effective_from,
-            take_profit=position.protection.take_profit,
-            owner_instance_id=position.protection.owner_instance_id,
-        )
-        self._replace_protection(position, protection)
+        with self._commit_unit(CommitUnit.PROTECTION_UPDATE, at):
+            protection = ProtectionState(
+                version=position.protection.version + 1,
+                stop_loss=rounded,
+                effective_from=effective_from,
+                take_profit=position.protection.take_profit,
+                owner_instance_id=position.protection.owner_instance_id,
+            )
+            self._replace_protection(position, protection)
         self._evidence(
             at,
             EvidenceKind.PROTECTION_UPDATE,
@@ -2945,14 +2995,15 @@ class BacktestEngine:
                 at=at, applied=False, reason=Reason(ReasonCode.PROTECTION_INVALID)
             )
         else:
-            protection = ProtectionState(
-                version=position.protection.version + 1,
-                stop_loss=position.protection.stop_loss,
-                effective_from=effective_from,
-                take_profit=rounded,
-                owner_instance_id=position.protection.owner_instance_id,
-            )
-            self._replace_protection(position, protection)
+            with self._commit_unit(CommitUnit.PROTECTION_UPDATE, at):
+                protection = ProtectionState(
+                    version=position.protection.version + 1,
+                    stop_loss=position.protection.stop_loss,
+                    effective_from=effective_from,
+                    take_profit=rounded,
+                    owner_instance_id=position.protection.owner_instance_id,
+                )
+                self._replace_protection(position, protection)
             with localcontext(kernel_context()):
                 risk = abs(position.entry_price.value - position.protection.stop_loss.value)
                 reward = abs(rounded.value - position.entry_price.value)
@@ -2998,16 +3049,12 @@ class BacktestEngine:
         """末尾の手順5〜7（D06 §10.1）。取消 → 機会の終端 → 最終 snapshot の順で行う。"""
         run_end = self._config.run_interval.end
         for order in self._context.ledger.pending_orders():
-            event = OrderEvent(
-                event_id=self._allocator.next(EventId),
-                order_id=order.order_id,
-                from_status=OrderStatus.PENDING,
-                to_status=OrderStatus.CANCELED,
-                at=clock.next(PHASE_RUN_END),
-                reason=Reason(ReasonCode.RUN_END, RunEndDetail(run_end=run_end)),
+            self._terminate_order(
+                order,
+                OrderStatus.CANCELED,
+                Reason(ReasonCode.RUN_END, RunEndDetail(run_end=run_end)),
+                clock.next(PHASE_RUN_END),
             )
-            self._context.ledger = commit_order_termination(self._context.ledger, event=event)
-            self._emit(TraceTable.ORDER_EVENTS, event)
 
         batch = PublicationBatch(
             batch_id=self._allocator.next(EventId),

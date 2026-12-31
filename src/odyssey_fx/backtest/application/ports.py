@@ -21,6 +21,7 @@ from odyssey_fx.backtest.engine.loop import (
     PublicationEventView,
     PublicationFeed,
 )
+from odyssey_fx.backtest.trace.failed_unit import FailedRunDiagnostics
 from odyssey_fx.backtest.trace.manifest import RunManifest
 from odyssey_fx.backtest.trace.recorder import TraceTable
 from odyssey_fx.backtest.trace.result import BacktestResult
@@ -48,3 +49,10 @@ class ResultWriter(Protocol):
     """結果 DTO と run manifest の保存口（D06 §9.1）。"""
 
     def write(self, result: BacktestResult, manifest: RunManifest) -> None: ...
+
+    def write_failed_unit(self, diagnostics: FailedRunDiagnostics) -> str:
+        """確定単位の検査に落ちた run の、直前の状態と理由を保存する（D06 §4.4）。
+
+        保存したファイルの、成果物の基点からの相対パスを返す。
+        """
+        ...

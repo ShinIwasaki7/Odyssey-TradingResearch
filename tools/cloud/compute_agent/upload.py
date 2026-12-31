@@ -82,6 +82,8 @@ EVALUATION_MANIFEST: Final = "evaluation.json"
 RESULT_DIGEST_METADATA: Final = "odyssey-result-digest"
 #: run の manifest のうち、結果のダイジェストに入れない項目（上の説明）。
 _NOT_RESULT_KEYS: Final = ("git_commit", "git_dirty")
+#: 確定単位の検査に落ちた run の失敗診断（`fs_store.FAILED_UNIT_FILE` と同じ形。D06 §4.4）。
+FAILED_UNIT: Final = re.compile(r"failed_unit\.\d{3,}\.json")
 RUN_ID: Final = re.compile(r"[0-9a-f]{64}")
 CONFLICT: Final = "RUN_ARTIFACT_CONFLICT"
 
@@ -94,6 +96,8 @@ class UploadResult:
     size: int = 0
     conflicts: list[dict[str, str]] = field(default_factory=list)
     incomplete: list[str] = field(default_factory=list)
+    #: 失敗診断（`runs/<run_id>/failed_unit.<NNN>.json` → 手元のファイル）。上げずに係へ渡す。
+    failed_units: dict[str, Path] = field(default_factory=dict)
     #: ふつうのファイルでない物があって上げなかった単位（場所と説明）。
     unsupported: list[dict[str, str]] = field(default_factory=list)
 
@@ -102,6 +106,7 @@ class UploadResult:
         self.size += other.size
         self.conflicts.extend(other.conflicts)
         self.incomplete.extend(other.incomplete)
+        self.failed_units.update(other.failed_units)
         self.unsupported.extend(other.unsupported)
 
     def refuse(self, path: str, exc: Exception) -> None:
@@ -131,9 +136,11 @@ def _manifest_sha256(path: Path) -> str:
 
 
 def run_body_digest(run_dir: Path) -> str:
-    """run 本体の結果のダイジェスト（上の説明）。"""
+    """run 本体の結果のダイジェスト（上の説明。失敗診断は run 本体に入れない）。"""
     entries: dict[str, str] = {}
     for name, path in _files(run_dir, exclude_dir=EVALUATION_DIRECTORY).items():
+        if FAILED_UNIT.fullmatch(name):
+            continue
         entries[name] = _manifest_sha256(path) if name == RUN_MANIFEST else file_sha256(path)
     return listing_digest(entries)
 
@@ -251,6 +258,15 @@ def upload_runs(
             body = _files(run_dir, exclude_dir=EVALUATION_DIRECTORY)
         except ValueError as exc:
             result.refuse(relative, exc)  # 本体を上げないので、その評価の成果物も上げない
+            continue
+        # 失敗診断は run の詳細ではない。前からある成果物と同居していても、run 本体（保存先・
+        # ダイジェスト）から外して係へ渡す。
+        diagnostics = {name: path for name, path in body.items() if FAILED_UNIT.fullmatch(name)}
+        result.failed_units.update({relative + name: path for name, path in diagnostics.items()})
+        body = {name: path for name, path in body.items() if name not in diagnostics}
+        if diagnostics and not body and not (run_dir / EVALUATION_DIRECTORY).exists():
+            # 失敗診断だけの run（コマンドは例外で終わっている）。書きかけの run に数えない
+            # （「上げきれなかった」と取り違えない）。
             continue
         if not _run_body_complete(body):
             result.incomplete.append(relative)

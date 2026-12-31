@@ -295,3 +295,36 @@ def test_other_outputs_skip_links_and_keep_going(tmp_path: Path) -> None:
     )
     assert sorted(item["path"] for item in result.unsupported) == ["linked_dir", "repro/b.txt"]
     assert store.keys() == ["repro/a.txt"]
+
+
+def test_failed_unit_diagnostics_are_handed_over_and_not_published(tmp_path: Path) -> None:
+    """失敗診断だけの run は、書きかけの run に数えず、run の保存先にも上げない（D06 §4.4）。"""
+    run = tmp_path / "runs" / RUN
+    run.mkdir(parents=True)
+    (run / "failed_unit.001.json").write_text("{}", encoding="utf-8")
+    store = FakeObjectStore()
+    result = _upload(store, tmp_path)
+    assert result.incomplete == []
+    assert result.failed_units == {f"runs/{RUN}/failed_unit.001.json": run / "failed_unit.001.json"}
+    assert store.calls == []
+    # ほかの書きかけのファイルが混じれば、今までどおり書きかけの run に数える。
+    (run / "FILLS.parquet").write_bytes(b"x")
+    assert _upload(store, tmp_path).incomplete == [f"runs/{RUN}/"]
+
+
+def test_failed_unit_diagnostics_beside_a_finished_run_are_not_part_of_it(tmp_path: Path) -> None:
+    """前からある完成した run に失敗診断が並んでも、run は同じ中身のままで、診断だけを係へ渡す。"""
+    store = FakeObjectStore()
+    run = _write_run(tmp_path)
+    before = run_body_digest(run)
+    assert _upload(store, tmp_path).objects == 4
+    (run / "failed_unit.001.json").write_text("{}", encoding="utf-8")
+    assert run_body_digest(run) == before
+
+    result = _upload(store, tmp_path)
+    assert (result.conflicts, result.incomplete, result.objects) == ([], [], 0)
+    assert list(result.failed_units) == [f"runs/{RUN}/failed_unit.001.json"]
+    # 保存先に旧い run が無くても、診断は run と一緒に公開しない。
+    fresh = FakeObjectStore()
+    assert _upload(fresh, tmp_path).objects == 4
+    assert not any("failed_unit" in key for key in fresh.keys(""))

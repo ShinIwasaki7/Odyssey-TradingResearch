@@ -41,10 +41,13 @@ import pytest
 from odyssey_fx.app import adoption_review, composition
 from odyssey_fx.app.cli.main import main
 from odyssey_fx.app.config.adoption_review import load_adoption_review_rules
+from odyssey_fx.backtest.engine import loop
+from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.ids import ExperimentId
 from odyssey_fx.evaluation.adapters import review_store
 from odyssey_fx.evaluation.adapters.fs_store import (
     TRIAL_LEDGER_PATH,
+    FileSystemResultRepository,
     read_experiment_manifest,
 )
 from odyssey_fx.evaluation.adapters.review_store import (
@@ -594,3 +597,31 @@ def test_t10_a_failed_sync_after_the_full_line_is_a_recorded_review(
     code, stdout, _ = _review(env)
     assert code == 7
     assert "ENTRY_ALREADY_REVIEWED" in stdout
+
+
+def test_a_review_run_that_fails_in_a_commit_unit_says_where_its_diagnostics_are(
+    env: _Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D06 §4.4: 審査は例外を型名に置き換えるが、失敗診断の保存先は画面に出す。
+
+    例外の文（値を含みうる）は、画面にも数値の記録にも出ない。
+    """
+
+    def broken(*_: object, **__: object) -> object:
+        raise KernelValueError("the balance 999968 does not match (artificial)")
+
+    # 元の成果物を再利用させず、審査の run を実行させる。
+    monkeypatch.setattr(FileSystemResultRepository, "run_exists", lambda self, run_id: False)
+    monkeypatch.setattr(loop, "commit_entry_fill", broken)
+    out = tmp_path / "out"
+    _, stdout, stderr = _review(env, out=out)
+
+    saved = sorted(path.relative_to(out).as_posix() for path in out.rglob("failed_unit.*.json"))
+    assert saved
+    for name in saved:
+        assert "注意: 審査の run が落ちた: 確定単位の検査（ENTRY_FILL）" in stderr
+        assert name in stderr
+    assert "999968" not in stdout + stderr
+    (entry,) = _reviews(env)
+    assert entry.result is not ReviewResult.PROCEED
+    assert "failed_unit" not in _record(env, entry, out).read_text(encoding="utf-8")

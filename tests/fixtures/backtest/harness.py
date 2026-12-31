@@ -29,6 +29,7 @@ from odyssey_fx.backtest.domain.policies import (
     TimeTableSpread,
 )
 from odyssey_fx.backtest.engine.loop import EngineContext, MinuteObservation, TraceOutputSink
+from odyssey_fx.backtest.trace.failed_unit import FailedRunDiagnostics
 from odyssey_fx.backtest.trace.manifest import RunManifest, config_digest_of
 from odyssey_fx.backtest.trace.recorder import TraceTable, flatten_row
 from odyssey_fx.backtest.trace.result import BacktestResult
@@ -312,9 +313,15 @@ class CollectingResultWriter:
     result: BacktestResult | None = None
     manifest: RunManifest | None = None
 
+    failed_units: list[FailedRunDiagnostics] = field(default_factory=list)
+
     def write(self, result: BacktestResult, manifest: RunManifest) -> None:
         self.result = result
         self.manifest = manifest
+
+    def write_failed_unit(self, diagnostics: FailedRunDiagnostics) -> str:
+        self.failed_units.append(diagnostics)
+        return f"collected/{len(self.failed_units)}"
 
 
 @dataclass(frozen=True, slots=True)

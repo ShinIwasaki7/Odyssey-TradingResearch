@@ -2656,6 +2656,8 @@ def _run_experiment_review(args: argparse.Namespace, out: _Writer) -> int:
     out.lines(_review_lines(outcome))
     for text in outcome.unusable_files:
         sys.stderr.write(f"注意: 審査に要るファイルを使えない: {text}\n")
+    for note in outcome.failure_notes:
+        sys.stderr.write(f"注意: 審査の run が落ちた: {note}\n")
     if outcome.sync_failed:
         sys.stderr.write(
             "注意: 審査台帳の行は書き終えたが、同期に失敗した（行は次の読込で有効。D16 §11.3）\n"
@@ -2742,6 +2744,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _EXIT_FAILED
     except (ConfigError, KernelValueError, FileNotFoundError, ValueError) as exc:
         sys.stderr.write(f"失敗: {exc}\n")
+        for note in getattr(exc, "__notes__", ()):
+            # 失敗診断の保存先など、例外に書き添えた説明（D06 §4.4）。
+            sys.stderr.write(f"{note}\n")
         if isinstance(exc, ConfigError) and args.group == "experiment":
             return _EXIT_READ_ERROR
         return _EXIT_FAILED

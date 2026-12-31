@@ -47,6 +47,7 @@ from odyssey_fx.backtest.engine.loop import (
 from odyssey_fx.backtest.engine.phases import BACKTEST_PHASES
 from odyssey_fx.backtest.execution.protection_hits import ExcusedSpans, hierarchy_checks
 from odyssey_fx.backtest.portfolio.conversion import ConversionQuotes, resolve_route
+from odyssey_fx.backtest.trace.failed_unit import FailedRunDiagnostics
 from odyssey_fx.backtest.trace.hierarchy_summary import (
     HierarchySummary,
     summarize_hierarchy_checks,
@@ -77,6 +78,7 @@ from odyssey_fx.common.refs import run_id as run_id_of
 from odyssey_fx.common.symbol import SymbolSpec, SymbolSpecRef
 from odyssey_fx.common.time import Interval
 from odyssey_fx.common.timeframe import TimeframeRef
+from odyssey_fx.marketdata.domain.access import SEALED_RESEARCH_UNTIL
 from odyssey_fx.marketdata.domain.integrity import CheckKind, IntegrityReport
 from odyssey_fx.marketdata.domain.series import SeriesId
 from odyssey_fx.marketdata.domain.spread_table import SpreadTable, SpreadTableUnavailable
@@ -525,7 +527,13 @@ class RunBacktest:
             if isinstance(self._spread_table, SpreadTable)
             else None,
         )
-        engine.execute()
+        try:
+            engine.execute()
+        except KernelValueError as error:
+            # 確定単位の検査に落ちたときだけ、直前の状態と理由を残す（D06 §4.4）。**例外はそのまま
+            # 送出する**ので、画面の文と終了コードは変わらず、結果・manifest・判断履歴も書かない。
+            self._save_failed_unit(engine, error, config, config_digest)
+            raise
         swap_modeled = config.swap_table_ref is not None
         # スワップの付与の表（表23）は計上する run だけが書き・載せる（D29 §5.1）。
         tables = trace_tables_for(swap_modeled=swap_modeled)
@@ -594,6 +602,49 @@ class RunBacktest:
         )
         self._result_writer.write(result, manifest)
         return result
+
+    def _save_failed_unit(
+        self,
+        engine: BacktestEngine,
+        error: KernelValueError,
+        config: RunConfig,
+        config_digest: ConfigDigest,
+    ) -> None:
+        """落ちた確定単位の失敗診断を保存し、保存先（または保存の失敗）を `error` に書き添える。
+
+        保存に失敗しても、元の失敗 `error` を別の例外で置き換えない。
+        """
+        failure = engine.failed_unit
+        if failure is None or failure.error is not error:
+            return  # 確定単位の外で出た例外。何も書かない。
+        # 封印の期間を読まないと言えるときだけ、値の入りうる物を渡す（D06 §4.4 の注記 9）。
+        open_period = _reads_only_research_history(config)
+        try:
+            saved = self._result_writer.write_failed_unit(
+                FailedRunDiagnostics(
+                    run_id=self._allocator.run_id,
+                    config_digest=config_digest,
+                    code_digest=self._code_digest,
+                    lock_digest=self._lock_digest,
+                    env_digest=self._env_digest,
+                    git_commit=self._git_commit,
+                    git_dirty=self._git_dirty,
+                    unit=failure.unit,
+                    error_type=type(error).__name__,
+                    error_frames=failure.error_frames(),
+                    run_interval=config.run_interval if open_period else None,
+                    details=failure if open_period else None,
+                )
+            )
+        except Exception as problem:  # noqa: BLE001 - 元の失敗の理由を消さない
+            error.add_note(
+                f"確定単位の検査（{failure.unit.value}）で run が止まった。直前の状態と理由は"
+                f"保存できなかった: {_problem_text(problem)}"
+            )
+            return
+        error.add_note(
+            f"確定単位の検査（{failure.unit.value}）で run が止まった。直前の状態と理由: {saved}"
+        )
 
     def _spread_materials(
         self, config: RunConfig, fill_count: int | None
@@ -668,6 +719,23 @@ class RunBacktest:
             raise KernelValueError(
                 "the supplied spread table is not the version the run config refers to (D50 §6.1)"
             )
+
+
+def _reads_only_research_history(config: RunConfig) -> bool:
+    """研究履歴（2024-01-01 より前）だけを読む run と言えるか（言えなければ偽）。
+
+    最終検証の run は封印の partition の並び（`sealed_reads`）を持つ。並びが空でも、run 区間が
+    研究履歴の境界を越えれば、言えない側にする。
+    """
+    return not config.sealed_reads and config.run_interval.end <= SEALED_RESEARCH_UNTIL
+
+
+def _problem_text(problem: Exception) -> str:
+    """保存の失敗の説明。例外の文は値を含みうるので、OS の理由の文のほかは型の名前だけにする。"""
+    name = type(problem).__name__
+    if isinstance(problem, OSError) and problem.strerror:
+        return f"{name}: {problem.strerror}"
+    return name
 
 
 def _ratio(count: int, total: int) -> Decimal:

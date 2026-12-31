@@ -180,6 +180,8 @@ class ReviewOutcome:
     sync_failed: bool
     #: 使えなかったファイルと、その理由（`_UNUSABLE_FILE`）。
     unusable_files: tuple[str, ...] = ()
+    #: 止まった run の、失敗診断の保存先（D06 §4.4）。画面に出すだけで、審査の記録には入れない。
+    failure_notes: tuple[str, ...] = ()
 
     @property
     def recorded(self) -> bool:
@@ -307,6 +309,8 @@ class _FoldRun:
     spread: RunSpreadState | None = None
     #: 使えなかったファイルと、その理由（`_UNUSABLE_FILE` で止まった run だけ）。
     unusable_file: str | None = None
+    #: 例外の書き添え（確定単位の検査に落ちた run の、失敗診断の保存先。D06 §4.4）。
+    failure_notes: tuple[str, ...] = ()
 
 
 def _metric(metrics: Sequence[MetricRecord], metric_id: MetricId) -> MetricRecord | None:
@@ -589,6 +593,7 @@ def _review_variant(
                         None,
                         type(exc).__name__,
                         unusable_file=str(exc) if isinstance(exc, _UNUSABLE_FILE) else None,
+                        failure_notes=tuple(getattr(exc, "__notes__", ())),
                     )
                 )
     counts: list[int | None] = [run.trade_count for run in runs] if runs else [None]
@@ -1010,4 +1015,12 @@ def review_experiment(
         record_directory=place,
         sync_failed=appended.sync_failed,
         unusable_files=tuple(dict.fromkeys(unusable)),
+        failure_notes=tuple(
+            dict.fromkeys(
+                note
+                for _, item in reviews.items()
+                for run in item.folds
+                for note in run.failure_notes
+            )
+        ),
     )

@@ -65,9 +65,11 @@ from odyssey_fx.app.final_validation_records import final_directory, read_final_
 from odyssey_fx.app.swap_sealed import SealedSwapAccepted, accept_sealed_swap
 from odyssey_fx.backtest.application.run_backtest import ConversionSupply
 from odyssey_fx.backtest.domain.positions import PositionStatus
+from odyssey_fx.backtest.engine import loop
 from odyssey_fx.backtest.trace.manifest import RunManifest
 from odyssey_fx.backtest.trace.recorder import TraceTable
 from odyssey_fx.backtest.trace.result import BacktestResult
+from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.ids import RunId
 from odyssey_fx.common.refs import ContentDigest
 from odyssey_fx.common.time import Interval, UtcTime
@@ -1918,3 +1920,31 @@ def test_an_unapproved_time_rule_table_of_the_record_stops_before_consumption(
     assert "record snapshot" in outcome.detail
     assert not final_directory(copy.directory, 1).exists()
     assert copy.origin_head() == head
+
+
+def test_a_failed_commit_unit_leaves_no_sealed_values(
+    env: _Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D06 §4.4 の注記 9: 封印を読む run の失敗診断と画面に、値と例外の文が 1 つも出ない。"""
+    root, directory = _pristine_copy(env, tmp_path, "failed-unit")
+    seen: list[str] = []
+
+    def broken(ledger: Any, *, position: Any, balance: Any, **_: Any) -> Any:
+        seen.extend((str(balance.amount), str(position.entry_price.value)))
+        seen.append(str(position.protection.stop_loss.value))
+        raise KernelValueError(f"artificial {balance} at {position.entry_price}")
+
+    monkeypatch.setattr(loop, "commit_entry_fill", broken)
+    outcome = _validate_copy(root, directory, env.facts)
+
+    assert outcome.exit_code != EXIT_OK
+    (path,) = (root / "final_out" / "runs").glob("*/failed_unit.*.json")
+    text = path.read_text(encoding="utf-8")
+    payload = json.loads(text)
+    assert payload["values_withheld"] is True
+    assert payload["commit_unit"] == "ENTRY_FILL"
+    assert not {"failure", "state_before", "run_interval"} & set(payload)
+    assert len(seen) == 3
+    shown = " ".join((text, str(outcome.detail), *outcome.lines))
+    for value in (*seen, "artificial"):
+        assert value not in shown
