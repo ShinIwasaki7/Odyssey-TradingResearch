@@ -423,7 +423,7 @@
   "runs/experiments/mt5_guard_search/v1/execution.lock": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
   "runs/experiments/mt5_guard_search/v1/experiment_manifest.json": "c690a40c05c61ac60d6e068f04acbc63f9063ae25e930c90590f23244f9cd5ea",
   "runs/experiments/mt5_guard_search/v1/experiment_outcome.json": "128e5d7a661f5831ca499601c56b3a1f8bc8a12e311d5f5b17170a38fbf8033e",
-  "runs/experiments/mt5_guard_search/v1/report.md": "abafdd5645288d877b6c8c2bb0a930f0d5f112cc0280d3f206b879a259f9bf99",
+  "runs/experiments/mt5_guard_search/v1/report.md": "ebdcf0bbbcf5f9f37515a99ea158860d3d1ab6d104b192577e848dc8123c5f75",
   "runs/experiments/mt5_guard_search/v1/search/baseline_comparison_candidate.json": "d8853e86b9acc311a4a1d4b6c6bf63b9303959487e57e61e491097e202e2234b",
   "runs/experiments/mt5_guard_search/v1/search/baseline_comparison_standard.json": "eaa545208d6f37f521930b4978a98a1b735dfb3c81641a1a79689ea08f2b7a18",
   "runs/experiments/mt5_guard_search/v1/search/candidate/path/s0.json": "140eed6539cce1cf70f6b2cae9073c41e4a9ace93121cc69c860c05a1a86ea90",

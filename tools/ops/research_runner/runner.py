@@ -255,6 +255,7 @@ from tools.ops.research_runner.ledger_rows import (
     review_result,
     review_row_count,
     screening_experiments,
+    stage_experiments,
     start_row_count,
 )
 from tools.ops.research_runner.main_ci import (
@@ -6419,7 +6420,7 @@ class Runner:
             return
         if self._ledger_rewritten(ctx):
             return
-        self._request_screening_rows(ctx)
+        self._request_separate_rows(ctx)
         while state.exec_queue:
             request = state.exec_queue[0]
             card = ctx.cards.get(str(request["card"]))
@@ -6473,14 +6474,13 @@ class Runner:
         )
         return True
 
-    def _request_screening_rows(self, ctx: _Context) -> None:
-        """事前スクリーニングの行がまだ git に無く、実行中の重い処理が無いとき、すぐ「台帳の行だけ」
-        の実行記録を頼む（決定 D46-R4。D46 第6.3節）。
+    def _request_separate_rows(self, ctx: _Context) -> None:
+        """事前スクリーニングの行か段の行がまだ git に無く、実行中の重い処理が無いとき、すぐ「台帳の
+        行だけ」の実行記録を頼む（決定 D46-R4。D46 第6.3節。段の行は D45 §21）。
 
         実行中の処理があるときは、いまの道（起動の前の検査 `_exec_ready` と S3 の台帳の写し
         `_ledger_mirror`）が頼む。何も実行中でないと誰も頼まず、未送信の行のために次の起動が待ち
-        続けるので、ここで頼む。事前スクリーニングの行が無いときは何もしない（ほかの行の送り方は
-        変えない）。
+        続けるので、ここで頼む。どちらの行も無いときは何もしない（ほかの行の送り方は変えない）。
 
         頼む相手のカードは、行の実験のカード（取り出した順でいちばん新しいもの）。状態に無ければ
         （後から当てた分で、Voyager Research Engine がそのカードを知らないとき）いちばん新しい
@@ -6497,7 +6497,8 @@ class Runner:
             return
         local = self._exec_file(TRIAL_LEDGER) or b""
         committed = git.snapshot(git.exec_head()).read(TRIAL_LEDGER) or b""
-        names = screening_experiments(local[len(committed) :])
+        added = local[len(committed) :]
+        names = (*screening_experiments(added), *stage_experiments(added))
         if not names:
             return
         cards = self._ordered(ctx)
@@ -6506,8 +6507,8 @@ class Runner:
             card = cards[-1]
         if card is None:
             ctx.notes.append(
-                "事前スクリーニングの台帳の行を送れない（Voyager Research Engine の知っているカード"
-                "が無い）"
+                "事前スクリーニングか段の台帳の行を送れない（Voyager Research Engine の知っている"
+                "カードが無い）"
             )
             return
         self._request_exec(ctx, card, "ledger")

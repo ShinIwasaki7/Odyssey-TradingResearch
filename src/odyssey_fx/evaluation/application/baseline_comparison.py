@@ -61,6 +61,7 @@ __all__ = [
     "BaselineMissing",
     "BaselineSource",
     "baseline_report",
+    "path_downside_ratio",
     "path_profile",
     "unavailable_report",
 ]
@@ -203,6 +204,28 @@ def _profit_factor(summary: PathSummary) -> ProfileValue:
         return totals.wins.amount / totals.losses.amount
 
 
+def _downside_of(days: tuple[tuple[DayPoint, ...], tuple[Decimal, ...]] | str) -> ProfileValue:
+    """日ごとの点と資産（`_days` の戻り値）から、年率化下側偏差比率か、値が無い理由の符号。"""
+    if isinstance(days, str):
+        return days
+    found = annualized_downside_ratio(days[1])
+    return found if isinstance(found, Decimal) else found.value
+
+
+def path_downside_ratio(
+    summary: PathSummary,
+    ends: Mapping[int, PathSegmentEnd],
+    repository: ResultRepository,
+    calendar: TradingCalendar | None,
+) -> ProfileValue:
+    """経路の年率化下側偏差比率（`path_profile` の値と同じ計算。段の比較の表も使う。D45 §21）。
+
+    `ends` は区間の番号ごとの終端の記録。経路の区間の run の資産・取引が読めないときは
+    `KernelValueError`。
+    """
+    return _downside_of(_days(summary, ends, repository, calendar))
+
+
 def path_profile(
     *,
     variant: Variant,
@@ -222,19 +245,13 @@ def path_profile(
         raise KernelValueError("path_profile requires a PathSummary")
     incomplete = summary.end is PathEnd.INCOMPLETE
     days = _days(summary, ends, repository, calendar)
-    if isinstance(days, str):
-        downside: ProfileValue = days
-        points: tuple[DayPoint, ...] | str = days
-    else:
-        points, equities = days
-        found = annualized_downside_ratio(equities)
-        downside = found if isinstance(found, Decimal) else found.value
+    points: tuple[DayPoint, ...] | str = days if isinstance(days, str) else days[0]
     values: dict[MetricId, ProfileValue] = {
         MetricId.NET_RETURN_RATE: _metric_value(summary.metric(MetricId.NET_RETURN_RATE)),
         MetricId.MAX_DRAWDOWN_MTM_RATE_PEAK: _metric_value(
             summary.metric(MetricId.MAX_DRAWDOWN_MTM_RATE_PEAK)
         ),
-        MetricId.ANNUALIZED_DOWNSIDE_RATIO: downside,
+        MetricId.ANNUALIZED_DOWNSIDE_RATIO: _downside_of(days),
         MetricId.PROFIT_FACTOR: _profit_factor(summary),
         MetricId.TRADE_COUNT: ValueMissing.NOT_RECORDED.value
         if summary.trade_count is None
