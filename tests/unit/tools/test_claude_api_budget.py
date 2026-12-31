@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 from tools.ops.claude_api import budget as b
+from tools.ops.claude_api import design_audit, evaluator
 
 T0 = datetime(2099, 1, 10, tzinfo=UTC)
 SIX = Decimal(6)
@@ -159,6 +160,34 @@ def test_grant_that_expired_before_settling_is_not_assumed_to_have_paid(
     assert _available(two, "design_audit") == 3
 
 
+@pytest.mark.parametrize("next_starts", [-1, 10], ids=["重なる付与", "失効と同時に始まる付与"])
+@pytest.mark.parametrize(("early", "left"), [(timedelta(minutes=1), 20), (timedelta(0), 15)])
+def test_spending_settled_within_a_day_of_expiry_is_taken_from_the_next(
+    budget: b.Budget, tmp_path: Path, clock: Clock, next_starts: int, early: timedelta, left: int
+) -> None:
+    """残高は遅れて減ることがある。期限のちょうど 24 時間前の確定から、残る付与から引く。"""
+    _settings(tmp_path, A, _grant("b", next_starts, 40, evaluator="20"))
+    clock.at = T0 + timedelta(days=9) - early
+    _spend(budget, "evaluator", "5")
+    clock.at = T0 + timedelta(days=11)
+    assert _available(budget) == left
+
+
+def test_open_reservation_just_before_expiry_is_taken_from_the_next(
+    budget: b.Budget, tmp_path: Path, clock: Clock
+) -> None:
+    _settings(tmp_path, A, _grant("b", 10, 40, evaluator="20"))
+    clock.at = T0 + timedelta(days=9.5)
+    budget.reserve("evaluator", SIX, HALF_HOUR)
+    clock.at = T0 + timedelta(days=11)
+    assert _available(budget) == 14
+
+
+def test_longest_run_covers_every_caller() -> None:
+    longest = max(design_audit.BATCH_LASTS, timedelta(seconds=evaluator.RUN_SECONDS))
+    assert longest <= b.LONGEST_RUN
+
+
 def test_long_run_does_not_count_a_grant_that_expires_during_it(
     two: b.Budget, clock: Clock
 ) -> None:
@@ -255,6 +284,7 @@ def test_never_more_than_the_real_balance(
 ) -> None:
     """期限の早い付与から減る残高を別に計算し、どの時点でも、使える額がそれを超えないこと。
 
+    残高は、使ってから 24 時間までの遅れで減る。まだ減っていない分も、減った後の残高と比べる。
     期間の重なる 3 つの付与・2 つの用途・予約を超えた実額・確定しない予約・分け方の変更・
     失効した付与の削除を、乱数で混ぜる。
     """
@@ -286,13 +316,16 @@ def test_never_more_than_the_real_balance(
             < datetime.fromisoformat(g["expires_at"])
         ]
 
-    def charge(usd: Decimal, at: datetime) -> Decimal:
-        paid = Decimal(0)
-        for name in live(at):  # a・b・c は期限の早い順
-            part = min(usd - paid, balance[name])
-            balance[name] -= part
-            paid += part
-        return paid
+    waiting: list[tuple[datetime, Decimal]] = []
+
+    def post(until: datetime, funds: dict[str, Decimal]) -> list[tuple[datetime, Decimal]]:
+        """``until`` までに減る分を ``funds`` から引き、残りを返す。"""
+        for at, usd in sorted(one for one in waiting if one[0] <= until):
+            for name in live(at):  # a・b・c は期限の早い順
+                part = min(usd, funds[name])
+                funds[name] -= part
+                usd -= part
+        return [one for one in waiting if one[0] > until]
 
     for _ in range(40):
         clock.at += timedelta(hours=rng.uniform(1, 20))
@@ -307,11 +340,14 @@ def test_never_more_than_the_real_balance(
         assert isinstance(shown, dict)
         assert budget.status()["uses"] == (shown if kept else {})
         lasts = timedelta(hours=rng.choice([0.5, 25]))
+        waiting = post(clock.at, balance)
+        after = dict(balance)
+        post(clock.at + timedelta(days=9), after)
         settings = b.parse_settings((tmp_path / b.SETTINGS_NAME).read_text(encoding="utf-8"))
         usage = b._parse_usage((tmp_path / b.USAGE_NAME).read_text(encoding="utf-8"))
         for span in (timedelta(0), lasts):
             both = set(live(clock.at)) & set(live(clock.at + span))
-            real = sum((balance[name] for name in both), Decimal(0))
+            real = sum((after[name] for name in both), Decimal(0))
             for use in names:
                 assert budget._available(settings, usage, use, clock.at, span) <= real
         usd = Decimal(rng.randint(1, 8))
@@ -322,7 +358,9 @@ def test_never_more_than_the_real_balance(
         end = clock.at + lasts * rng.random()
         paid = Decimal(0)
         for moment in sorted(clock.at + (end - clock.at) * rng.random() for _ in range(2)):
-            paid += charge(usd * Decimal(rng.randint(0, 6)) / 8, moment)
+            part = usd * Decimal(rng.randint(0, 6)) / 8
+            waiting.append((moment + timedelta(hours=24) * rng.random(), part))
+            paid += part
         if rng.random() < 0.2 and paid <= usd:
             continue  # 確定しないまま残る
         clock.at = end

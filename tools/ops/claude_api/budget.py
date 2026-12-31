@@ -63,6 +63,10 @@ UNSETTLED_PREFIX: Final = "usage.unsettled_"
 LOCK_NAME: Final = "lock"
 FORMAT_VERSION: Final = 1
 PER_TOKENS: Final = Decimal(1_000_000)
+# 1 回の実行の一番長い時間（点検の Batch）。確定していない予約が、いつまでに終わったかに使う。
+LONGEST_RUN: Final = timedelta(hours=25)
+# 使ってから、付与の残高が減るまでの遅れとして見ておく時間（D69 第13節の 5）。
+BILLING_DELAY: Final = timedelta(hours=24)
 
 
 class BudgetError(Exception):
@@ -142,6 +146,7 @@ class _Entry:
     grants: Mapping[str, datetime]
     usd: Decimal = Decimal(0)
     settled_at: datetime | None = None
+    reserved_at: datetime | None = None
 
     @property
     def settled(self) -> bool:
@@ -269,7 +274,12 @@ def _parse_usage(text: str) -> _Usage:
         key = raw.get("id")
         if not isinstance(key, str) or key in usage.entries:
             raise RecordUnreadableError(f"{where}: 予約の id が無いか、重なっている")
-        usage.entries[key] = _Entry(use=use, grants=grants, usd=_money(raw.get("usd"), where))
+        usage.entries[key] = _Entry(
+            use=use,
+            grants=grants,
+            usd=_money(raw.get("usd"), where),
+            reserved_at=_time(raw["at"], where) if "at" in raw else None,
+        )
         # この欄の無い行は、欄を足す前に書かれた物。
         for name, allot in _mapping(raw.get("allot", {}), where).items():
             usage.allots[name] = {u: _money(v, where) for u, v in _mapping(allot, where).items()}
@@ -336,7 +346,7 @@ class Budget:
     ) -> Decimal:
         """``lasts`` の後まで使える付与の枠から、そこから減ったかもしれない額を引く。
 
-        使えなくなる付与から払ったと数えるのは、実行の終わりまで確かに使えた付与に、枠の写しの分まで
+        使えなくなる付与から払ったと数えるのは、残高が減る時まで確かに使えた付与に、枠の写しの分まで
         だけ。写しの合計は付与の額を超えず、実際のクレジットは期限の早い付与から減るので、実際に
         その付与から減った額は、ここで数えた額より少なくならない。
         """
@@ -350,7 +360,10 @@ class Budget:
         moved = Decimal(0)
         over: defaultdict[str, Decimal] = defaultdict(Decimal)
         for entry in usage.entries.values():
-            rest, end = entry.usd, entry.settled_at
+            rest = entry.usd
+            never = datetime.max.replace(tzinfo=UTC) - BILLING_DELAY
+            settled = min(entry.settled_at or never, never)
+            ended = min(settled, entry.reserved_at + LONGEST_RUN) if entry.reserved_at else settled
             last = max(entry.grants.values())
             gone = sorted(
                 (expires, g)
@@ -358,14 +371,15 @@ class Budget:
                 if g not in usable and expires <= until
             )
             for expires, g in gone:
-                # 予約は、実行の終わりまで続く付与があるときだけ通る。期限が最後の付与は必ず当たる。
-                if expires == last or (end is not None and end < expires):
+                # 予約は、実行の終わりまで続く付与があるときだけ通る。だから期限が最後の付与だけは、
+                # 確定していない行でも、実行の一番長い時間から終わりを言える。
+                if (ended if expires == last else settled) + BILLING_DELAY < expires:
                     paid = min(rest, room.get((g, entry.use), Decimal(0)))
                     if paid:
                         room[g, entry.use] -= paid
                         rest -= paid
-            if len(gone) < len(entry.grants) or (
-                end is not None and any(g.starts_at <= end for g in usable.values())
+            if len(gone) < len(entry.grants) or any(
+                g.starts_at <= ended + BILLING_DELAY for g in usable.values()
             ):
                 left[entry.use] -= rest
                 moved += entry.usd - rest
