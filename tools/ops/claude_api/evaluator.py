@@ -127,6 +127,10 @@ class SlowSearchError(ValueError):
     """探索が時間の上限までに終わらない。"""
 
 
+class RunTimeoutError(BaseException):
+    """1 回の実行が時間の上限を超えた。SDK が捕まえてやり直さないよう、``Exception`` にしない。"""
+
+
 class NoKeyError(Exception):
     word = "no_key"
 
@@ -157,19 +161,26 @@ def glob_regex(pattern: str) -> re.Pattern[str]:
 
 
 @contextmanager
-def _time_limit(seconds: int) -> Iterator[None]:
-    """終わらない正規表現を止める（主スレッドだけで使う）。"""
+def _time_limit(seconds: int, error: BaseException) -> Iterator[None]:
+    """中の処理を ``seconds`` 秒で打ち切り、``error`` を投げる（主スレッドだけで使う）。
+
+    入れ子にしてよい。内側は外側の残り時間を超えず、抜けると外側の打ち切りを戻す。
+    """
 
     def expired(signum: int, frame: FrameType | None) -> None:
-        raise SlowSearchError(f"{seconds} 秒で終わらない。パターンか範囲を絞る")
+        raise error
 
+    started = time.monotonic()
+    outer = signal.alarm(0)
     previous = signal.signal(signal.SIGALRM, expired)
-    signal.alarm(seconds)
+    signal.alarm(min(seconds, outer) if outer else seconds)
     try:
         yield
     finally:
         signal.alarm(0)
         signal.signal(signal.SIGALRM, previous)
+        if outer:
+            signal.alarm(max(outer - int(time.monotonic() - started), 1))
 
 
 def _text(args: Mapping[str, object], name: str, default: str | None = None) -> str:
@@ -293,7 +304,8 @@ class Workspace:
         around = _count(args, "context", 0)
         names_only = args.get("files_only") is True
         out: list[str] = []
-        with _time_limit(GREP_SECONDS):
+        slow = SlowSearchError(f"{GREP_SECONDS} 秒で終わらない。パターンか範囲を絞る")
+        with _time_limit(GREP_SECONDS, slow):
             for name, path in self._files(base):
                 if not wanted.fullmatch(name):
                     continue
@@ -620,10 +632,7 @@ class ApiRun:
             }
         ]
         messages: list[MessageParam] = [{"role": "user", "content": self._job.prompt}]
-        deadline = time.monotonic() + RUN_SECONDS
         for _ in range(MAX_TURNS):
-            if time.monotonic() > deadline:
-                return "api_error", "timeout"
             with self._client.messages.stream(
                 model=MODEL,
                 max_tokens=MAX_TOKENS,
@@ -635,8 +644,10 @@ class ApiRun:
             ) as stream:
                 response = stream.get_final_message()
             self._add(response.usage)
+            over = self.spent > RESERVE_USD
             if response.stop_reason != "tool_use":
-                return "api_error", f"stop_reason={response.stop_reason}"
+                result = "over_reservation" if over else "api_error"
+                return result, f"stop_reason={response.stop_reason}"
             messages.append({"role": "assistant", "content": response.content})
             messages.append(
                 {
@@ -645,8 +656,8 @@ class ApiRun:
                 }
             )
             if self.answer is not None:
-                return "ok", ""
-            if self.spent > RESERVE_USD:
+                return "ok", ""  # 超えていても、もう課金された正しい評価は捨てない
+            if over:
                 return "over_reservation", ""
         return "api_error", "max_turns"
 
@@ -654,7 +665,11 @@ class ApiRun:
         started = time.monotonic()
         launch = self.launch
         try:
-            launch.result, launch.note = self._turns()
+            with _time_limit(RUN_SECONDS, RunTimeoutError()):
+                launch.result, launch.note = self._turns()
+        except RunTimeoutError:
+            launch.result, launch.note = "api_error", "timeout"
+            self.unsure = True
         except anthropic.APIStatusError as exc:
             # 文には口座の状態が入りうるので、種類と番号だけを残す。
             launch.note = f"{exc.status_code} {exc.type} {exc.error_code or ''}".strip()
@@ -810,7 +825,7 @@ def evaluate(
             notes.append(str(exc))
             break
         launches.append(run.launch)
-        if run.answer is not None:
+        if run.launch.result == "ok" and run.answer is not None:
             _write_answer(job, run.answer)
             return outcome("ok", "api", "within_budget")
         reason = run.launch.result

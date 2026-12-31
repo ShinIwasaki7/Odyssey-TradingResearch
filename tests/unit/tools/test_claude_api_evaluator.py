@@ -7,7 +7,9 @@
 from __future__ import annotations
 
 import json
+import signal
 import subprocess
+import time
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -362,6 +364,43 @@ def test_exceeding_the_reservation_switches_without_retry(
     assert Decimal(_records(tmp_path)[1]["usd"]) > 8
 
 
+def test_exceeding_with_a_final_response_does_not_retry(job: ev.Job, budget: b.Budget) -> None:
+    text = {"type": "text", "text": "書けない"}
+    server, contract = Server(_message(text, stop="end_turn", output=200_000)), Contract("ok")
+    result = _run(job, budget, server, contract)
+    assert (result["side"], result["reason"]) == ("contract", "over_reservation")
+    assert (len(server.requests), contract.calls) == (1, 1)
+
+
+def test_correct_answer_is_kept_even_if_that_response_exceeds(
+    job: ev.Job, budget: b.Budget, tmp_path: Path
+) -> None:
+    result = _run(job, budget, Server(_message(_write(job), output=200_000)))
+    assert (result["status"], result["side"]) == ("ok", "api")
+    assert Decimal(_records(tmp_path)[1]["usd"]) > 8
+
+
+def test_run_is_cut_while_waiting_for_a_response(
+    job: ev.Job, budget: b.Budget, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """応答待ちの途中でも打ち切る。遅れて届く正しい評価は使わず、SDK にもやり直させない。"""
+
+    class Slow(Server):
+        def __call__(self, request: httpx2.Request) -> httpx2.Response:
+            reply = super().__call__(request)
+            time.sleep(5)
+            return reply
+
+    monkeypatch.setattr(ev, "RUN_SECONDS", 1)
+    server = Slow(_message(_write(job)), _message(_write(job)))
+    result = _run(job, budget, server, Contract("ok"))
+    assert (result["side"], result["reason"]) == ("contract", "api_error")
+    assert [launch["note"] for launch in result["launches"][:2]] == ["timeout", "timeout"]
+    assert len(server.requests) == 2 and not job.answer.exists()
+    settled = [Decimal(r["usd"]) for r in _records(tmp_path) if r["kind"] == "settle"]
+    assert settled == [6, 6]
+
+
 @pytest.mark.parametrize("stop", ["refusal", "max_tokens", "end_turn", "a_new_reason"])
 def test_other_failures_retry_once_on_the_api(job: ev.Job, budget: b.Budget, stop: str) -> None:
     text = {"type": "text", "text": "書けない"}
@@ -609,6 +648,14 @@ def test_endless_regex_is_cut(
     monkeypatch.setattr(ev, "GREP_SECONDS", 1)
     with pytest.raises(ev.SlowSearchError):
         files.grep({"pattern": "(a+)+$", "path": "docs/long.md"})
+
+
+def test_search_limit_does_not_cancel_the_run_limit() -> None:
+    with ev._time_limit(100, ev.RunTimeoutError()):
+        with ev._time_limit(30, ev.SlowSearchError()):
+            pass
+        assert 98 <= signal.alarm(100) <= 100
+    assert signal.alarm(0) == 0
 
 
 def test_refused_calls_are_reported_and_only_the_answer_is_writable(
