@@ -1,6 +1,6 @@
 """設計文書とコードの食い違いを、Batch API（半額）で点検する（D69 第4節）。
 
-点検は 1 回ごとに人間の go が要る。3 つの命令に分けてある::
+点検は 1 回ごとに人間の go が要る。手順は Skill ``design-audit``。3 つの命令に分けてある::
 
     # 1. 送る中身を作り、入力トークンを無料の count_tokens で数えて、見積もりを出す
     uv run python -m tools.ops.claude_api.design_audit estimate --docs D65 D67 D68
@@ -525,6 +525,7 @@ def estimate(
     return {
         "run": str(folder),
         "estimate_usd": str(total_estimate(items, price)),
+        "docs": list(dict.fromkeys(item.doc for item in items)),
         "requests": len(items),
         "input_tokens": sum(item.input_tokens for item in items),
         "max_output_tokens": MAX_TOKENS * len(items),
@@ -737,6 +738,7 @@ def _report(plan: Plan, outcomes: Mapping[str, Outcome], spent: Decimal) -> str:
         f"- 点検できた依頼 {len(done)} 件に、指摘 {count} 件。実額 {spent} ドル。",
         f"- **点検できなかった依頼 {len(failed)} 件**（指摘 0 件とは違う）。",
         "- 指摘は、コードで 1 件ずつ確かめるまで、本当の食い違いとは限らない。",
+        "- この点検は、別の設計文書とのぶつかりを見ていない。",
         "",
     ]
 

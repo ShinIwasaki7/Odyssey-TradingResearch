@@ -250,6 +250,7 @@ def test_estimate_send_collect(tool: Tool, folder: Path) -> None:
     server = Server(_succeeded({"findings": [FINDING]}), _succeeded({"findings": []}))
     shown = tool.estimate(server, "D01", "D02_second.md")
     assert Decimal(shown["estimate_usd"]) == ONE * 2
+    assert shown["docs"] == ["docs/design/D01_first.md", "docs/design/D02_second.md"]
     assert shown["left_out"] == {"docs/design/D02_second.md 1/1": ["many.py"]}
     assert server.creates == 0 and _records(folder) == []
 
@@ -271,6 +272,7 @@ def test_estimate_send_collect(tool: Tool, folder: Path) -> None:
     assert second["findings"] == []
     report = Path(done["report"]).read_text("utf-8")
     assert "指摘 1 件" in report and "点検できなかった依頼 0 件" in report
+    assert "この点検は、別の設計文書とのぶつかりを見ていない" in report
     assert tool.run.parent.parent == tool.out.resolve()
 
 
@@ -526,6 +528,20 @@ def test_billing_error_in_results_stops_the_use(
     _, done = tool.collect(server)
     assert done["stopped"] is True and Decimal(done["spent_usd"]) == ACTUAL
     assert [r["kind"] for r in _records(folder)] == ["reserve", "settle", "stop"]
+
+
+def test_batch_canceled_in_the_console(tool: Tool, folder: Path) -> None:
+    """取り消しが終わるまで待ち、取り消しの前に答えが出ていた依頼だけを額に数える。"""
+    server = Server(_succeeded({"findings": [FINDING]}), {"type": "canceled"})
+    tool.estimate(server, "D01", "D02")
+    tool.send(server)
+    server.status = "canceling"
+    assert tool.collect(server)[0] == 3
+    server.status = "ended"
+    code, done = tool.collect(server)
+    assert code == 0 and done["outcomes"] == {"ok": 1, "canceled": 1}
+    assert Decimal(done["spent_usd"]) == Decimal(_records(folder)[1]["usd"]) == ACTUAL
+    assert [one["findings"] is None for one in tool.found] == [False, True]
 
 
 # --- 受け取りの途中で落ちたとき --------------------------------------------------------
