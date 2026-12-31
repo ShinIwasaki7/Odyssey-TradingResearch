@@ -28,6 +28,6 @@
 
 ## ファイル
 
-- `record.json`: 照合のツールの出力と実行の記録から、D50 第0.3節の「記録に写す欄」だけを機械で選んだもの。`run_status` と `reproduction_verdict` は、終了コード 0 と、照合のツールの判定（判定 1 の a・判定 3 の c）が合格だったことから書いた。
+- `record.json`: 機械で作った。照合のツールの出力（`checks.json`）から写したのは、D50 第0.3節の「記録に写す欄」にある欄だけ。`tool_elapsed_seconds` は、その欄の `elapsed_seconds` に当たる。そのほかに、一覧に名前の無い次の欄を、実行の記録（`status.tsv`）と設定などから足した: `schema_version`（この記録の形の版）、`steps`（11 のステップの名前・開始と終了の時刻・終了コード・秒数）、`config`（設定のパス）、`fields_not_copied`（写していない欄の名前）。成績と、建玉・注文の件数は含まない。`run_status` と `reproduction_verdict` は、終了コード 0 と、照合のツールの判定（判定 1 の a・判定 3 の c）が合格だったことから書いた。
 - 照合のツールの元の出力（`checks.json`）は、リポジトリの外に残してある。SHA-256 は `record.json` の `checks_json_sha256`。建玉と注文の件数 8 つ（`fields_not_copied`）は写していない（仮置き 25 の今の形。人間の答えを待っている）。
 - 成績の数値と幅の表の値は、書いていない。
