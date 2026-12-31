@@ -136,9 +136,11 @@ def _manifest_sha256(path: Path) -> str:
 
 
 def run_body_digest(run_dir: Path) -> str:
-    """run 本体の結果のダイジェスト（上の説明）。"""
+    """run 本体の結果のダイジェスト（上の説明。失敗診断は run 本体に入れない）。"""
     entries: dict[str, str] = {}
     for name, path in _files(run_dir, exclude_dir=EVALUATION_DIRECTORY).items():
+        if FAILED_UNIT.fullmatch(name):
+            continue
         entries[name] = _manifest_sha256(path) if name == RUN_MANIFEST else file_sha256(path)
     return listing_digest(entries)
 
@@ -257,10 +259,14 @@ def upload_runs(
         except ValueError as exc:
             result.refuse(relative, exc)  # 本体を上げないので、その評価の成果物も上げない
             continue
-        if body and all(FAILED_UNIT.fullmatch(name) for name in body):
-            # 失敗診断だけの run（コマンドは例外で終わっている）。run の詳細ではないので保存先へ
-            # 出さず、書きかけの run にも数えない（「上げきれなかった」と取り違えない）。
-            result.failed_units.update({relative + name: path for name, path in body.items()})
+        # 失敗診断は run の詳細ではない。前からある成果物と同居していても、run 本体（保存先・
+        # ダイジェスト）から外して係へ渡す。
+        diagnostics = {name: path for name, path in body.items() if FAILED_UNIT.fullmatch(name)}
+        result.failed_units.update({relative + name: path for name, path in diagnostics.items()})
+        body = {name: path for name, path in body.items() if name not in diagnostics}
+        if diagnostics and not body and not (run_dir / EVALUATION_DIRECTORY).exists():
+            # 失敗診断だけの run（コマンドは例外で終わっている）。書きかけの run に数えない
+            # （「上げきれなかった」と取り違えない）。
             continue
         if not _run_body_complete(body):
             result.incomplete.append(relative)
