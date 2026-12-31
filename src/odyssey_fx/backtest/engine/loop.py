@@ -578,6 +578,8 @@ class BacktestEngine:
 
         self._rows: dict[TraceTable, list[object]] = {table: [] for table in TraceTable}
         self._last_complete: Bar | None = None
+        #: 始値を処理し終えた最新の執行足。約定後の受付の候補から外す（D06 §5.3）。
+        self._last_opened: BarKey | None = None
         self._status = RunStatus.COMPLETED
         self._failure: Reason | None = None
         self._unresolved = 0
@@ -1780,14 +1782,13 @@ class BacktestEngine:
         候補選択に使わない（D06 §5.3）。実在する足から探すと、休場でない区間で足が欠けて
         いるだけで候補が先へずれ、欠損の有無が受付結果を変えてしまう。
 
-        `after_open` は約定後の受付（rank 13）で立てる。同じ時刻の始値は rank 11 で処理し終えて
-        いるので候補にせず、次の執行足の始値から選ぶ（D06 §5.3）。
+        `after_open` は約定後の受付（rank 13）で立てる。rank 11 で始値を処理し終えた足は候補にせず、
+        次の執行足から選ぶ（D06 §5.3）。MT5 経路で始値の分が無記録なら、同じ時刻に始まる足の
+        始値はまだ来ていないので、候補に残す。
         """
-        key = (
-            self._execution.next_scheduled_open_after(decision_time)
-            if after_open
-            else self._first_candidate_key(decision_time)
-        )
+        key = self._first_candidate_key(decision_time)
+        if after_open and key is not None and key == self._last_opened:
+            key = self._execution.next_scheduled_open_after(key.bar_start)
         delay = self._execution_policy.entry_delay_bars if is_entry else 0
         for _ in range(delay):
             if key is None:
@@ -1990,6 +1991,7 @@ class BacktestEngine:
             raise _RunFailure(
                 self._data_error(bar_key, "execution bar open is missing"), PHASE_EXECUTION_OPEN
             )
+        self._last_opened = bar_key
         # MT5 経路では始値の時刻は最初の観測の分（D03 §15.5）。それが再開の分なら、第18.4節の
         # 順で処理する（ギャップの利確、待っていた成行の記録）。
         open_time = bar_key.bar_start

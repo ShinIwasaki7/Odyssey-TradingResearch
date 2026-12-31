@@ -30,6 +30,7 @@ from odyssey_fx.backtest.domain.orders import (
     ProtectionHit,
     ScheduledOpen,
 )
+from odyssey_fx.backtest.engine.clock import PhaseClock
 from odyssey_fx.backtest.trace.recorder import CompositeRow, ManagementApplication, TraceTable
 from odyssey_fx.backtest.trace.result import RunStatus
 from odyssey_fx.common.ids import OutputId, PositionId
@@ -185,6 +186,30 @@ def test_a_close_admitted_after_the_fill_waits_for_the_next_execution_open() -> 
     )
     assert last.to_status is OrderStatus.FILLED
     assert (last.at.time, last.at.phase.name) == (_at(9, 15), "EXECUTION_OPEN")
+
+
+def test_only_a_bar_whose_open_was_processed_is_left_out_of_the_candidates() -> None:
+    """始値がまだ来ていない足は、約定後の受付でも候補に残す（D06 §5.3）。
+
+    MT5 経路で 09:00 の分が無記録なら、09:00 の判断時点では `[09:00, 09:15)` の始値を処理して
+    いない。その足が候補のままで、始値を処理し終えた後は次の足になる。
+    """
+    engine = _engine(_Scripted())
+    _last_complete(engine)
+
+    def candidate() -> ScheduledOpen | None:
+        found, _ = engine._candidate(
+            DECISION_TIME, DECISION_TIME + timedelta(minutes=20), is_entry=False, after_open=True
+        )
+        return found
+
+    waiting = candidate()
+    first = BarKey(series=EXECUTION_SERIES, bar_start=DECISION_TIME)
+    engine._phase_execution_open(PhaseClock(engine._phases, DECISION_TIME), first)
+    processed = candidate()
+
+    assert waiting is not None and waiting.bar_key == first
+    assert processed is not None and processed.open_time == _at(9, 15)
 
 
 def test_a_close_whose_candidate_is_the_run_end_is_canceled_there() -> None:

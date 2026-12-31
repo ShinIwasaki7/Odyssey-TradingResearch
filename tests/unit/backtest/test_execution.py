@@ -316,7 +316,7 @@ def test_a_failed_boundary_check_names_the_same_side_of_the_parent_and_the_child
 
 
 def test_a_passed_boundary_check_keeps_its_recorded_values() -> None:
-    """合格の記録は変えない（件数と照合値の入力で、古い記録と照合するため）。"""
+    """合格の記録は変えない（件数とハッシュ値の入力で、古い記録と照合するため）。"""
     results = hierarchy_checks(
         ResolutionHierarchy(levels=(EXECUTION_SERIES, CHILD_SERIES)),
         (_parent("151.300", "149.400"),),

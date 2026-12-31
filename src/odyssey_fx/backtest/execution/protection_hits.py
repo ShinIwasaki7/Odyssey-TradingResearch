@@ -221,7 +221,8 @@ def hierarchy_checks(
     child_bars: ChildBars,
     excused: ExcusedSpans | None = None,
 ) -> Iterator[HierarchyCheckResult]:
-    """階層の適合検査1〜4（D06 §7.4）。検査5（存在）は完全性検査の結果から作る。
+    """階層の適合検査1〜4（D06 §7.4）。検査5（存在）の記録は作らない
+    （欠落は完全性検査の報告と、実行不可の理由の文に残る）。
 
     1件ずつ検査して返す。run 1本で数十万件になるので、全件は抱えない（D67 第3.2節の 1）。
     検査は「下位足が宣言されている場合」にだけ実行される。階層が1段なら1件も返さない。
@@ -293,7 +294,7 @@ def _checks_for_parent(
         ),
     )
     # 期待値と実値は、ずれた子足の**対応する端**どうしを並べる（D06 §7.4 の表）。合格の記録は
-    # 親の終わりと先頭の子足の始まりのままにする（件数と照合値の入力なので変えない）。
+    # 親の終わりと先頭の子足の始まりのままにする（件数とハッシュ値の入力なので変えない）。
     boundary_child = None
     expected_boundary = parent.interval.end
     observed_boundary = children[0].interval.start if children else None
