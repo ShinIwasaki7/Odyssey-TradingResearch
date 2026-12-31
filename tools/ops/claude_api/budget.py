@@ -398,10 +398,16 @@ class Budget:
             raise
 
     def is_settled(self, key: str) -> bool:
-        """実額に置き換え済みか。``settle`` を 2 回呼ぶと記録が閉じるので、前に確かめる。"""
+        """実額に置き換え済みか。予約が記録に無ければ ``RecordUnreadableError``。
+
+        ``settle`` は、置き換え済みの予約と、記録に無い予約に対して呼ぶと、記録を閉じて全部の用途を
+        止める。前に確かめるために使う。
+        """
         with self._locked():
             entry = _parse_usage(_read_text(self._folder / USAGE_NAME)).entries.get(key)
-        return entry is not None and entry.settled
+        if entry is None:
+            raise RecordUnreadableError("置き換える予約が記録に無い")
+        return entry.settled
 
     def _close_record(self, key: str) -> None:
         """記録の名前を変えて、人間が直すまで、どの用途でも API を使わせない。"""

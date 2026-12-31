@@ -15,7 +15,7 @@ description: Use this skill in Odyssey-TradingResearch whenever the design docum
    uv run python -m tools.ops.claude_api.design_audit estimate --docs D65 D67 D68
    ```
 
-2. **人間に見せて、go をもらう**。見せる物は、額（`estimate_usd`）、送る文書（`docs`）、入らなかったコード（`left_out`）の 3 つ。
+2. **人間に見せて、go をもらう**。見せる物は、額（`estimate_usd`）、送る文書（`docs`）、文書が指しているのに送らない物（`left_out`。入りきらなかったコードが先頭）の 3 つ。
 3. **送る**。`--approved-usd` には、人間が認めた額をそのまま書く。見積もりをやり直したら、go ももらい直す。
 
    ```

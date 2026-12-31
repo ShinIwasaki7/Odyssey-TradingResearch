@@ -20,6 +20,8 @@
 途中で落ちたときの守り:
 
 - 予約してから送る。予約は、結果を全部受け取るまで全額を使用済みに数える。
+- 断られたら、0 ドルへの置き換え（残高か支出上限のエラーなら停止も）を記録してから ``rejected`` と
+  書く。間で落ちても、``sending`` で置き換え済みなら断られた物だと分かる。
 - 送る直前に ``sending`` と書く。受け付けられたか分からないまま終わったら、``send`` は 2 回目を
   断り、``collect`` が API の一覧から同じ点検の id の送信を探す。SDK の自動のやり直しも使わない
   （Batch API には、同じ送信を 1 つにまとめる仕組みが書かれていないため）。
@@ -94,6 +96,11 @@ CODE_CHARS: Final = 800_000
 FOLDER_CHARS: Final = 200_000
 #: ファイルの名前だけでは 1 つに決まらないとき、これまでなら全部送る。
 MAX_SAME_NAMES: Final = 3
+#: 送らなかった物の名前を並べる数の上限（依頼の文と報告）と、見積もりの出力での上限。
+LISTED_NAMES: Final = 100
+SHOWN_NAMES: Final = 20
+#: 文書がファイルを指しているとみなす拡張子。
+FILE_TYPES: Final = "py|yaml|yml|json|jsonl|md|txt|csv|tsv|sh|toml|lock|html|css|js|parquet|bi5"
 
 SYSTEM: Final = """\
 あなたは、ソフトウェアの設計文書とコードの食い違いを点検する担当です。渡された設計文書と、その文書が\
@@ -111,8 +118,9 @@ SYSTEM: Final = """\
 - 採らなかった案、過去の経過や計測の記録、「後で決める」「扱わない」と書いてある物。
 - まだ実装しないと書いてある物。
 - 行の番号や行数のずれ、言い回し、書式、コードの良し悪し。
-- 渡していないコードについての推測。渡していない物は <not_included> に並ぶ。そこに\
-あるはずの振る舞いを、「無い」と報告しない。
+- 渡していないコードについての推測。文書が名前で指しているのに渡していない物は \
+<not_included> に並ぶ。並んでいなくても、<code> に無い物は渡していない。\
+そこにあるはずの振る舞いを、「無い」と報告しない。
 
 ## 報告のしかた
 
@@ -216,6 +224,24 @@ def pick_docs(tracked: Iterable[str], wanted: list[str] | None) -> list[str]:
     return picked
 
 
+def require_outside_git(folder: Path) -> None:
+    """``folder``（リンクをたどった先）が Git の作業場所の中なら断る。``.git`` の中も同じ。
+
+    パスの文字を比べず、上の階層に ``.git`` があるかを見る。大文字と小文字の違い・別の worktree・
+    別のリポジトリも、これで分かる。確かめられないときも断る。
+    """
+    for place in (folder, *folder.parents):
+        try:
+            (place / ".git").lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError as exc:
+            raise AuditError(
+                f"保存先がリポジトリの外か、確かめられない: {place}（{type(exc).__name__}）"
+            ) from None
+        raise AuditError(f"結果のフォルダは、リポジトリの外にする（中にある: {place}）")
+
+
 def split_doc(text: str, limit: int = DOC_CHARS) -> list[str]:
     """見出し（``##``〜``####``）の前で分け、``limit`` 文字までまとめる。節の途中では切らない。"""
     if len(text) <= limit:
@@ -236,6 +262,17 @@ def split_doc(text: str, limit: int = DOC_CHARS) -> list[str]:
     return parts
 
 
+WORD: Final = r"[A-Za-z0-9_]"
+DOTTED: Final = re.compile(r"\b[a-z_]\w*(?:\.[A-Za-z_]\w*)+", re.ASCII)
+
+
+def shorten(names: Iterable[str], limit: int) -> list[str]:
+    """``limit`` 件まで並べる。切ったら、切った数を書く。"""
+    listed = list(names)
+    rest = len(listed) - limit
+    return listed if rest <= 0 else [*listed[:limit], f"（長いので、ほか {rest} 件の名前を省いた）"]
+
+
 class CodeIndex:
     """文書に書かれた名前から、``src/``・``tools/`` の Python のファイルを引く。"""
 
@@ -246,6 +283,12 @@ class CodeIndex:
             parts = name.split("/")
             for start in range(len(parts)):
                 self._by_suffix.setdefault("/".join(parts[start:]), []).append(name)
+        self._folders: dict[str, set[str]] = {}
+        for name in sizes:
+            above = name.split("/")[:-1]
+            for end in range(1, len(above) + 1):
+                for start in range(end):
+                    self._folders.setdefault("/".join(above[start:end]), set()).add(name)
 
     def _dotted(self, name: str) -> list[str]:
         """``backtest.engine.loop`` か、その中の名前（``….loop.run``）が指すファイル。"""
@@ -266,7 +309,7 @@ class CodeIndex:
         同じ名前のファイルがいくつもあるときは、文書（``whole``）のどこかで長いパスで書かれた物に
         決める。それも無ければ、少なければ全部、多ければ「決められなかった」とする。
         """
-        pattern = r"[A-Za-z0-9_][A-Za-z0-9_/-]*\.py\b"
+        pattern = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_/-]*\.py\b", re.ASCII)
         spelled = {
             hits[0]
             for name in set(re.findall(pattern, whole))
@@ -282,13 +325,37 @@ class CodeIndex:
                 unclear.add(name)
                 continue
             counts.update(dict.fromkeys(hits, times))
-        for name in re.findall(r"\b[a-z_]\w*(?:\.[A-Za-z_]\w*)+", part):
+        for name in DOTTED.findall(part):
             hits = self._dotted(name)
             if len(hits) <= MAX_SAME_NAMES:
                 counts.update(hits)
-        for name in re.findall(r"\b(?:src|tools)/[\w/-]+(?![\w./-])", part):
+            else:
+                unclear.add(name)
+        for name in re.findall(r"\b(?:src|tools)/[\w/-]+(?![\w./-])", part, re.ASCII):
             counts.update(self._folder(name.rstrip("/")))
         return sorted(counts, key=lambda f: (-counts[f], self.sizes[f], f)), sorted(unclear)
+
+    def not_sent(self, part: str, sent: Iterable[str], docs: Iterable[str]) -> list[str]:
+        """``part`` が名前で指すのに、``sent`` に入っていないフォルダとファイルの名前。
+
+        フォルダは、下のコードが 1 つでも入っていなければ並べる。ファイルは、Python でない物・
+        テスト・見つからない ``.py``。文書に書かれた文字を並べるだけで、ファイルは開かない。
+        ほかの設計文書（``docs``）は、どれも渡していないと依頼の文に書くので、並べない。
+        """
+        have = set(sent)
+        text = re.sub(r"https?://\S+", "", part)
+        paths = re.findall(rf"{WORD}[A-Za-z0-9_-]*/[A-Za-z0-9_/-]+", text)
+        named = {path: path.rstrip("/") for path in paths}
+        named |= {name: name.replace(".", "/") for name in DOTTED.findall(text)}
+        folders = {n for n, folder in named.items() if self._folders.get(folder, set()) - have}
+        others = Counter(
+            name
+            for name in re.findall(
+                rf"\.?{WORD}[A-Za-z0-9_./-]*\.(?:{FILE_TYPES})\b", text, re.ASCII
+            )
+            if not self._by_suffix.get(name) and name.rpartition("/")[2] not in docs
+        )
+        return sorted(folders) + sorted(others, key=lambda name: (-others[name], name))
 
 
 @dataclass(frozen=True)
@@ -300,7 +367,8 @@ class Item:
     part: int
     parts: int
     code: tuple[str, ...]
-    #: 文書が指しているのに送らなかった物（上限を超えたファイルと、1 つに決まらない名前）。
+    #: 文書が名前で指しているのに送らなかった物。上限を超えたコード、1 つに決まらない名前、
+    #: フォルダ、ほかのファイル（``CodeIndex.not_sent``）の順。
     left_out: tuple[str, ...]
     input_tokens: int = 0
 
@@ -317,7 +385,7 @@ def _prompt(item: Item, text: str, outline: list[str], sources: Mapping[str, str
             "注記がこの部分の決まりを改めている可能性があれば、confidence を low にする。"
         )
     blocks += [f'<code path="{name}">\n{sources[name]}\n</code>' for name in item.code]
-    missing = "\n".join(item.left_out) or "（名前で指しているコードは、全部渡した）"
+    missing = "\n".join(["ほかの設計文書の全部", *shorten(item.left_out, LISTED_NAMES)])
     blocks.append(f"<not_included>\n{missing}\n</not_included>")
     blocks.append(
         "上の設計文書の部分と、コードの食い違いを点検する。"
@@ -330,7 +398,11 @@ def build(
     root: Path, run_id: str, wanted: list[str] | None, code_chars: int = CODE_CHARS
 ) -> list[tuple[Item, str]]:
     """依頼 1 件ごとの内容の一覧と、送る文。"""
-    docs = pick_docs(_tracked(root, DOCS_DIR), wanted)
+    tracked = _tracked(root, DOCS_DIR)
+    docs = pick_docs(tracked, wanted)
+    if not docs:
+        raise AuditError(f"{DOCS_DIR}/ に文書が無い: {root}")
+    doc_names = {Path(name).name for name in tracked}
     sources = {
         name: read_source(root, name, CODE_DIRS)
         for name in _tracked(root, *CODE_DIRS)
@@ -357,7 +429,7 @@ def build(
                 part=number,
                 parts=len(parts),
                 code=tuple(code),
-                left_out=(*over, *unclear),
+                left_out=(*over, *unclear, *index.not_sent(text, code, doc_names)),
             )
             built.append((item, _prompt(item, text, outline, sources)))
     return built
@@ -424,6 +496,7 @@ class Run:
 
     @contextmanager
     def locked(self) -> Iterator[None]:
+        require_outside_git(self.folder)
         try:
             handle = (self.folder / "lock").open("a")
         except OSError:
@@ -489,9 +562,9 @@ def estimate(
     now: datetime,
     code_chars: int = CODE_CHARS,
 ) -> dict[str, object]:
-    root, out = root.expanduser().resolve(), out.expanduser().resolve()
-    if out.is_relative_to(root):
-        raise AuditError("結果のフォルダは、リポジトリの外にする")
+    root, day = root.expanduser().resolve(), out.expanduser() / now.strftime("%Y-%m-%d")
+    day = day.resolve()
+    require_outside_git(day)
     if _git(root, "status", "--porcelain", "--", DOCS_DIR, *CODE_DIRS):
         raise AuditError(
             "設計文書かコードに、コミットしていない変更がある（指摘を後で確かめられない）"
@@ -518,7 +591,7 @@ def estimate(
         requests_sha256=hashlib.sha256(text.encode()).hexdigest(),
         items=tuple(items),
     )
-    folder = out / now.strftime("%Y-%m-%d") / run_id
+    folder = day / run_id
     folder.mkdir(parents=True)
     _write(folder / "requests.jsonl", text)
     _write(folder / "plan.json", _dump(asdict(plan)))
@@ -532,7 +605,7 @@ def estimate(
         "standard_price_per_million": {"input": str(price.input), "output": str(price.output)},
         "batch_rate": str(BATCH_RATE),
         "left_out": {
-            f"{item.doc} {item.part}/{item.parts}": list(item.left_out)
+            f"{item.doc} {item.part}/{item.parts}": shorten(item.left_out, SHOWN_NAMES)
             for item in items
             if item.left_out
         },
@@ -557,6 +630,35 @@ def _not_accepted(exc: Exception) -> bool:
     return isinstance(exc.__cause__, httpx2.ConnectError | httpx2.ConnectTimeout)
 
 
+def _settle(
+    budget: Budget, ticket: str, usd: Decimal, detail: Mapping[str, object], *, stop: bool
+) -> str:
+    """実額に置き換える（置き換え済みなら何もしない）。できなければ、人間が記録を直すための文を返す。"""
+    try:
+        if not budget.is_settled(ticket):
+            budget.settle(ticket, usd, detail, stop=stop)
+    except (BudgetError, OSError) as exc:
+        return (
+            f"使用額の記録に書けなかった: {exc}（予約 {ticket}、実額 {usd} ドル、停止 {stop}）。"
+            "記録を直してから、collect を呼ぶ"
+        )
+    return ""
+
+
+def _state(run: Run, budget: Budget) -> dict[str, str]:
+    """今の状態。``sending`` で置き換え済みなら、断られた直後に落ちた物（``rejected`` にする）。"""
+    state = run.state()
+    if state.get("state") == "sending":
+        try:
+            refused = budget.is_settled(state["ticket"])
+        except BudgetError:
+            refused = False
+        if refused:
+            state["state"] = "rejected"
+            run.save_state(**state)
+    return state
+
+
 def send(
     run: Run,
     approved: Decimal,
@@ -567,7 +669,7 @@ def send(
     with run.locked():
         plan = run.plan()
         requests = run.requests(plan)
-        if run.state().get("state", "rejected") != "rejected":
+        if _state(run, budget).get("state", "rejected") != "rejected":
             raise AuditError("この点検はもう送ったか、送れたか分からない。collect で確かめる")
         total = total_estimate(plan.items, budget.price(MODEL))
         if total > approved:
@@ -584,10 +686,12 @@ def send(
                     f"送れたか分からない（{_describe(exc)}）。もう一度送らず、collect で確かめる。"
                     "予約は残してある"
                 ) from None
-            run.save_state(state="rejected", ticket=ticket, sent_at=sent_at)
+            # 停止を先に記録する。書けなければ sending のまま残り、もう一度は送れない。
             billing = isinstance(exc, anthropic.APIStatusError) and is_billing_error(exc)
-            budget.settle(ticket, Decimal(0), {"result": "rejected"}, stop=billing)
-            raise AuditError(f"断られた。送られていない（{_describe(exc)}）") from None
+            problem = _settle(budget, ticket, Decimal(0), {"result": "rejected"}, stop=billing)
+            if not problem:
+                run.save_state(state="rejected", ticket=ticket, sent_at=sent_at)
+            raise AuditError(f"断られた。送られていない（{_describe(exc)}）{problem}") from None
         run.save_state(state="sent", ticket=ticket, sent_at=sent_at, batch_id=batch.id)
         return {"run": str(run.folder), "batch_id": batch.id, "reserved_usd": str(total)}
 
@@ -673,18 +777,27 @@ class Outcome:
 
 
 def _usage_cost(usage: object, price: Price) -> Decimal | None:
+    """使用量からの額。一部でも欠けているか形が違えば ``None``（少なく数えないため）。"""
     if not isinstance(usage, dict):
         return None
-    names = {
-        "input_tokens": "input_tokens",
-        "output_tokens": "output_tokens",
-        "cache_write": "cache_creation_input_tokens",
-        "cache_read": "cache_read_input_tokens",
-    }
-    counts = {name: usage.get(field) or 0 for name, field in names.items()}
-    if not all(isinstance(n, int) for n in counts.values()) or not counts["input_tokens"]:
+    needed = [usage.get("input_tokens"), usage.get("output_tokens")]
+    # キャッシュは頼んでいないので、欄が無いか null がふつう。
+    cache = [usage.get("cache_creation_input_tokens"), usage.get("cache_read_input_tokens")]
+    counts: list[Any] = [*needed, *(0 if count is None else count for count in cache)]
+    if any(type(count) is not int or count < 0 for count in counts):
         return None
-    return price.cost(**counts) * BATCH_RATE
+    by_ttl = usage.get("cache_creation") or {}
+    if not counts[0] or not isinstance(by_ttl, dict):
+        return None
+    if by_ttl.get("ephemeral_1h_input_tokens"):
+        return None  # 1 時間のキャッシュの料金は、設定に無い
+    full = price.cost(
+        input_tokens=counts[0],
+        output_tokens=counts[1],
+        cache_write=counts[2],
+        cache_read=counts[3],
+    )
+    return full * BATCH_RATE
 
 
 def judge(item: Item, result: Mapping[str, Any], price: Price) -> Outcome:
@@ -755,7 +868,8 @@ def _report(plan: Plan, outcomes: Mapping[str, Outcome], spent: Decimal) -> str:
         findings = outcomes[item.custom_id].findings or []
         lines += [f"## {name(item)}: 指摘 {len(findings)} 件", ""]
         if item.left_out:
-            lines += [f"送らなかったコード: {'、'.join(item.left_out)}", ""]
+            names = "、".join(shorten(item.left_out, LISTED_NAMES))
+            lines += [f"文書が名前で指しているのに送らなかった物: {names}", ""]
         for number, one in enumerate(findings, 1):
             code = one["code"] or "（文書の中の決まりどうし）"
             warning = "" if one["code_was_sent"] else "（**送っていない場所**）"
@@ -775,7 +889,7 @@ def collect(
 ) -> dict[str, object]:
     with run.locked():
         plan = run.plan()
-        state = run.state()
+        state = _state(run, budget)
         if state.get("state", "rejected") == "rejected":
             raise AuditError("この点検は送っていない")
         rows = run.results()
@@ -789,21 +903,16 @@ def collect(
         billing = any(o.billing for o in outcomes.values())
         words = dict(Counter(o.word for o in outcomes.values()))
         problem = ""
-        try:
-            if not budget.is_settled(state["ticket"]):
-                budget.settle(state["ticket"], spent, {"result": words}, stop=billing)
-        except (BudgetError, OSError) as exc:
-            problem = (
-                f"使用額の記録に書けなかった: {exc}（予約 {state['ticket']}、実額 {spent} ドル、"
-                f"停止 {billing}）。記録を直してから、もう一度 collect を呼ぶ"
-            )
-        detail = [
+        if state["state"] != "collected":  # 受け取り済みなら、報告を作り直すだけ
+            detail = {"result": words}
+            problem = _settle(budget, state["ticket"], spent, detail, stop=billing)
+        requests = [
             {**asdict(i), **asdict(outcomes[i.custom_id]), "usd": str(outcomes[i.custom_id].usd)}
             for i in plan.items
         ]
         _write(
             run.folder / "findings.json",
-            _dump({"commit": plan.commit, "spent_usd": str(spent), "requests": detail}),
+            _dump({"commit": plan.commit, "spent_usd": str(spent), "requests": requests}),
         )
         _write(run.folder / "report.md", _report(plan, outcomes, spent))
         if problem:

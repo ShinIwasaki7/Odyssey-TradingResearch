@@ -29,7 +29,8 @@ TOKENS = 100_000
 ONE = Decimal("0.53")
 FILES = {
     "docs/design/D01_first.md": "# 一\n\n`src/app/core/loop.py` と `helper.py` の決まり。\n",
-    "docs/design/D02_second.md": "# 二\n\n`tools.ops.job` の決まり。`many.py` もある。\n",
+    "docs/design/D02_second.md": "# 二\n\n`tools.ops.job` の決まり。`many.py` もある。\n"
+    "`configs/x.yaml`・`tests/test_job.py`・`D01_first.md`\n",
     "src/app/core/loop.py": "def loop() -> int:\n    return 1\n",
     "src/app/helper.py": "HELPER = 1\n",
     "tools/ops/job.py": "JOB = 1\n",
@@ -251,7 +252,9 @@ def test_estimate_send_collect(tool: Tool, folder: Path) -> None:
     shown = tool.estimate(server, "D01", "D02_second.md")
     assert Decimal(shown["estimate_usd"]) == ONE * 2
     assert shown["docs"] == ["docs/design/D01_first.md", "docs/design/D02_second.md"]
-    assert shown["left_out"] == {"docs/design/D02_second.md 1/1": ["many.py"]}
+    assert shown["left_out"] == {
+        "docs/design/D02_second.md 1/1": ["many.py", "configs/x.yaml", "tests/test_job.py"]
+    }
     assert server.creates == 0 and _records(folder) == []
 
     assert tool.send(server, "1.06") == 0
@@ -352,12 +355,60 @@ def test_estimate_refuses_uncommitted_changes_and_a_folder_inside_the_repository
     tool: Tool, root: Path
 ) -> None:
     server = Server()
-    inside = ["--root", str(root), "--out", str(root / "x"), "--all"]
-    assert tool(server, "estimate", *inside)[0] == 1
+    for inside in (root, root / "x", root / ".git" / "x"):
+        args = ["--root", str(root), "--out", str(inside), "--all"]
+        assert tool(server, "estimate", *args)[0] == 1
+        assert "リポジトリの外" in tool.stderr
     (root / "src/app/helper.py").write_text("HELPER = 2\n", encoding="utf-8")
     outside = ["--root", str(root), "--out", str(tool.out), "--all"]
     assert tool(server, "estimate", *outside)[0] == 1
     assert "コミットしていない" in tool.stderr and server.counted == []
+
+
+def test_folder_inside_a_repository_is_refused_whatever_the_path_looks_like(
+    tool: Tool, root: Path, tmp_path: Path
+) -> None:
+    worktree = tmp_path / "wt"
+    _git(root, "worktree", "add", "-q", str(worktree), "-b", "other")
+    link = tmp_path / "link"
+    link.symlink_to(root / "runs", target_is_directory=True)
+    outs = [worktree / "x", link / "x"]
+    if (tmp_path / "REPO").exists():  # 大文字と小文字を区別しないファイルシステム
+        outs.append(tmp_path / "REPO" / "x")
+    for source, out in [*((root, out) for out in outs), (worktree, root / "x")]:
+        args = ["--root", str(source), "--out", str(out), "--all"]
+        assert tool(Server(), "estimate", *args)[0] == 1, out
+        assert "リポジトリの外" in tool.stderr
+    # 日付のフォルダが、リポジトリの中へのリンクでも断る。
+    tool.out.mkdir()
+    day = tool.out / datetime.now().astimezone().strftime("%Y-%m-%d")
+    day.symlink_to(root / "runs", target_is_directory=True)
+    args = ["--root", str(root), "--out", str(tool.out), "--all"]
+    assert tool(Server(), "estimate", *args)[0] == 1
+
+
+def test_folder_that_cannot_be_checked_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(self: Path) -> None:
+        raise PermissionError
+
+    monkeypatch.setattr(Path, "lstat", refuse)
+    with pytest.raises(da.AuditError, match="確かめられない"):
+        da.require_outside_git(tmp_path)
+
+
+def test_run_folder_moved_into_a_repository_is_refused(tool: Tool, root: Path) -> None:
+    server = Server()
+    tool.estimate(server, "D01")
+    tool.run = tool.run.rename(root / "moved")
+    assert tool.send(server) == 1 and server.creates == 0
+    assert tool.collect(server)[0] == 1
+
+
+def test_root_without_documents_is_an_error(tool: Tool, root: Path) -> None:
+    args = ["--root", str(root / "src"), "--out", str(tool.out), "--all"]
+    assert tool(Server(), "estimate", *args)[0] == 1
 
 
 # --- 送信の途中で落ちたとき ----------------------------------------------------------
@@ -465,6 +516,47 @@ def test_billing_error_on_sending_stops_the_use(
     assert tool.send(server) == 1 and server.creates == 1
 
 
+def test_crash_after_a_billing_error_still_stops_the_use(
+    tool: Tool, folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = Server()
+    tool.estimate(server, "D01")
+    server.accept, server.on_create = False, _reply(402, "billing_error")
+    original = da.Run.save_state
+
+    def crash(self: da.Run, **state: str) -> None:
+        if state["state"] == "rejected":
+            raise KeyboardInterrupt
+        original(self, **state)
+
+    monkeypatch.setattr(da.Run, "save_state", crash)
+    with pytest.raises(KeyboardInterrupt):
+        tool.send(server)
+    monkeypatch.undo()
+    tool.capsys.readouterr()
+    assert [r["kind"] for r in _records(folder)] == ["reserve", "settle", "stop"]
+    server.accept, server.on_create = True, None
+    assert tool.send(server) == 1 and server.creates == 1
+    assert tool.state == "rejected"
+
+
+def test_refusal_that_cannot_be_recorded_is_not_sent_again(tool: Tool, folder: Path) -> None:
+    server = Server()
+    tool.estimate(server, "D01")
+    usage = folder / b.USAGE_NAME
+
+    def act(request: httpx2.Request) -> httpx2.Response:
+        usage.rename(folder / "away")
+        return _reply(402, "billing_error")(request)
+
+    server.accept, server.on_create = False, act
+    assert tool.send(server) == 1
+    assert "停止 True" in tool.stderr and tool.state == "sending"
+    (folder / "away").rename(usage)
+    server.accept, server.on_create = True, None
+    assert tool.send(server) == 1 and server.creates == 1
+
+
 # --- 結果の読み方 ------------------------------------------------------------------
 
 
@@ -500,6 +592,33 @@ def test_unfinished_answers_are_not_zero_findings(
     assert Decimal(done["spent_usd"]) == Decimal(_records(folder)[1]["usd"]) == usd
     failed = "点検できなかった依頼 0 件" if word == "ok" else "点検できなかった依頼 1 件"
     assert failed in Path(done["report"]).read_text("utf-8")
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        {"output_tokens": None},
+        {"input_tokens": None},
+        {"output_tokens": True},
+        {"output_tokens": -1},
+        {"output_tokens": "10"},
+        {"input_tokens": 0},
+        {"cache_read_input_tokens": "10"},
+        {"cache_creation_input_tokens": -1},
+        {"cache_creation": {"ephemeral_1h_input_tokens": 5}},
+    ],
+)
+def test_broken_usage_is_counted_as_the_estimate(broken: dict[str, Any]) -> None:
+    item = da.Item("x-001", "d", 1, 1, (), (), TOKENS)
+    price = b.Price(Decimal(4), Decimal(20), Decimal(5), Decimal("0.2"))
+    usage: dict[str, Any] = {"input_tokens": 90_000, "output_tokens": 10_000}
+    good = da.judge(item, _succeeded({"findings": []}, usage=usage), price)
+    assert good.usd == ACTUAL
+    bad = da.judge(item, _succeeded({"findings": []}, usage={**usage, **broken}), price)
+    assert bad.usd == da.item_estimate(item, price) == ONE
+    missing = {name: n for name, n in usage.items() if name not in broken}
+    if len(missing) == 1:
+        assert da.judge(item, _succeeded("x", usage=missing), price).usd == ONE
 
 
 def test_finding_in_code_that_was_not_sent_is_marked(tool: Tool) -> None:
@@ -595,6 +714,22 @@ def test_results_are_kept_when_the_cost_cannot_be_recorded(tool: Tool, folder: P
     assert [r["kind"] for r in _records(folder)] == ["reserve", "settle"]
 
 
+@pytest.mark.parametrize("collected", [True, False])
+def test_missing_reservation_does_not_close_the_record(
+    tool: Tool, folder: Path, collected: bool
+) -> None:
+    server = Server(_succeeded({"findings": [FINDING]}))
+    tool.estimate(server, "D01")
+    tool.send(server)
+    if collected:
+        tool.collect(server)
+    (folder / b.USAGE_NAME).write_text("", encoding="utf-8")
+    code, _ = tool.collect(server)
+    assert code == (0 if collected else 1)
+    assert len(tool.found[0]["findings"]) == 1
+    assert _records(folder) == [] and not list(folder.glob(f"{b.UNSETTLED_PREFIX}*"))
+
+
 # --- 送る中身の選び方 ----------------------------------------------------------------
 
 
@@ -673,9 +808,51 @@ def test_code_is_found_by_the_ways_documents_name_it() -> None:
     assert index.named("b/run.py a/run.py a/run.py", "")[0][0] == "src/pkg/a/run.py"
 
 
+def test_everything_named_but_not_sent_is_listed() -> None:
+    sizes = {
+        "src/pkg/a/one.py": 10,
+        "src/pkg/a/deep/two.py": 10,
+        "tools/big/z.py": da.FOLDER_CHARS + 1,
+        **{f"src/pkg/{n}/ports.py": 10 for n in "abcd"},
+    }
+    index = da.CodeIndex(sizes)
+    text = (
+        "`one.py`、`gone.py`、`tests/unit/test_one.py`、`configs/a.yaml` と configs/a.yamlの値、"
+        "`runs/r1/result.json`、`.claude/agents/x.md`、`D01_a.md`、`tools/big/`、`pkg/a/`、"
+        "`pkg.a.deep`、https://example.com/page.html"
+    )
+    listed = index.not_sent(text, ["src/pkg/a/one.py", "src/pkg/a/ports.py"], ["D01_a.md"])
+    assert listed[:3] == ["pkg.a.deep", "pkg/a/", "tools/big/"]
+    assert listed[3] == "configs/a.yaml"  # 多く出る順
+    assert set(listed[4:]) == {
+        "gone.py",
+        "tests/unit/test_one.py",
+        "runs/r1/result.json",
+        ".claude/agents/x.md",
+    }
+    assert index.not_sent("`pkg/a/`", sizes, []) == []
+    # 日本語の文字が続いても、名前として読む。
+    assert index.named("one.pyの決まり", "")[0] == ["src/pkg/a/one.py"]
+    assert index.named("`gone.ports` と `ports.py`", "")[1] == ["ports.py"]
+
+
+def test_long_lists_say_how_many_names_were_cut() -> None:
+    names = [f"n{i}.yaml" for i in range(5)]
+    assert da.shorten(names, 5) == names
+    assert da.shorten(names, 2) == ["n0.yaml", "n1.yaml", "（長いので、ほか 3 件の名前を省いた）"]
+
+
+def test_denied_place_is_named_but_never_opened(root: Path) -> None:
+    (root / "docs/design/D01_first.md").write_text("# 一\n`runs/r1/secret.py`\n", encoding="utf-8")
+    [(item, prompt)] = da.build(root, "x", ["D01"])
+    assert (item.code, item.left_out) == ((), ("runs/r1/secret.py",))
+    assert "\nruns/r1/secret.py\n" in prompt and "SECRET" not in prompt
+    assert "全部渡した" not in prompt
+
+
 def test_code_over_the_limit_is_left_out_by_name(root: Path) -> None:
     size = len(FILES["src/app/helper.py"])
     [(item, prompt)] = da.build(root, "x", ["D01"], code_chars=size)
     assert item.code == ("src/app/helper.py",)
     assert item.left_out == ("src/app/core/loop.py",)
-    assert "<not_included>\nsrc/app/core/loop.py\n</not_included>" in prompt
+    assert "<not_included>\nほかの設計文書の全部\nsrc/app/core/loop.py\n</not_included>" in prompt
