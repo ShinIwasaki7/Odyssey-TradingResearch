@@ -60,6 +60,7 @@ from odyssey_fx.app.config.calendars import load_calendar
 from odyssey_fx.app.config.experiment_v2 import TEXT_ROLES, ExperimentV2, experiment_v2_from_texts
 from odyssey_fx.app.config.loader import ConfigError
 from odyssey_fx.app.config.swap_successor import SEALED_SUCCESSOR_PATH, load_sealed_successor
+from odyssey_fx.app.config.time_rules import load_approved_tables, require_approved
 from odyssey_fx.app.conversion import (
     ConversionSnapshotMismatch,
     ConversionSource,
@@ -74,7 +75,7 @@ from odyssey_fx.app.final_validation import (
     FinalRunPreparation,
 )
 from odyssey_fx.app.holdout_access_log import GitHoldoutAccessLog
-from odyssey_fx.app.mt5_run import reads_start, strategy_reads
+from odyssey_fx.app.mt5_run import DEFAULT_APPROVED_LIST, reads_start, strategy_reads
 from odyssey_fx.app.spread_final import (
     SPREAD_TABLES_DIRECTORY,
     SpreadStop,
@@ -155,6 +156,7 @@ from odyssey_fx.marketdata.application.snapshot_access import (
 )
 from odyssey_fx.marketdata.domain.bar import Bar
 from odyssey_fx.marketdata.domain.calendar import TradingCalendar, trading_day_ends
+from odyssey_fx.marketdata.domain.errors import MarketDataValueError
 from odyssey_fx.marketdata.domain.final_grant import FinalReadGrant
 from odyssey_fx.marketdata.domain.integrity import CheckKind, IntegrityReport, Severity
 from odyssey_fx.marketdata.domain.publication_log import PublicationLog
@@ -384,11 +386,18 @@ class RecordedFinalRunner:
         if isinstance(outcome, str):
             return _refusal(FinalReason.RECOMPUTATION_MISMATCH, outcome)
         compiled = outcome.map(lambda _, index: self._compile(experiment_dir, record, index))
-        calendar = record.loaded.environment.calendar
         timeframe_defs = record.loaded.environment.timeframe_defs
 
-        def warmup_at(start: UtcTime) -> timedelta:
-            return _warmup(compiled, calendar, timeframe_defs, start)
+        def warmup_at(window: FinalWindow) -> timedelta | WindowRefusal:
+            # run と同じ封印のカレンダーで数える（要決定 R4b-B の (a)。D09 §9.10.14）。記録票の
+            # カレンダーは 2024 年以降の休場が封印の足と食い違う。
+            sealed = self._sealed_manifests(window)
+            if isinstance(sealed, WindowRefusal):
+                return sealed
+            calendar = self._sealed_calendar(sealed.values())
+            if isinstance(calendar, WindowRefusal):
+                return calendar
+            return _warmup(compiled, calendar, timeframe_defs, window.consumption.start)
 
         return FinalRunPreparation(final_trials=outcome, warmup=timedelta(0), warmup_at=warmup_at)
 
@@ -402,15 +411,13 @@ class RecordedFinalRunner:
         if experiment_dir is None:
             return _refusal(FinalReason.RECOMPUTATION_MISMATCH, "prepare was not called")
         record = self._records[experiment_dir]
-        sealed: dict[str, SnapshotManifest] = {}
+        sealed = self._sealed_manifests(window)
+        if isinstance(sealed, WindowRefusal):
+            return sealed
         conversion_refs = {
             variant: record.loaded.body_of(variant).conversion_snapshot_ref for variant in VARIANTS
         }
         try:
-            for variant in VARIANTS:
-                for item in window.reads.of(variant):
-                    if item.snapshot_id not in sealed:
-                        sealed[item.snapshot_id] = store.read_manifest(item.snapshot_id)
             opened = {
                 variant: store.open_readable(facts.record_snapshots.of(variant))
                 for variant in VARIANTS
@@ -495,7 +502,14 @@ class RecordedFinalRunner:
                 run_key=run_id_of(digest, code, lock, env),
             )
             refusal = _strategy_capability(
-                record, variant, compiled, window, research[variant], reports[variant]
+                record,
+                variant,
+                compiled,
+                window,
+                research[variant],
+                reports[variant],
+                calendar,
+                self._repo_root,
             )
             if refusal is not None:
                 return refusal
@@ -548,6 +562,18 @@ class RecordedFinalRunner:
                 run_directory(self._out_root, planned[variant].run_key) for variant in VARIANTS
             ),
         )
+
+    def _sealed_manifests(self, window: FinalWindow) -> dict[str, SnapshotManifest] | WindowRefusal:
+        """並びが指す封印の snapshot の manifest（価格を含まない）。"""
+        store = ParquetSnapshotStore(root=self._snapshots_root)
+        names = sorted({item.snapshot_id for _, reads in window.reads.items() for item in reads})
+        try:
+            return {name: store.read_manifest(name) for name in names}
+        except Exception as exc:  # noqa: BLE001 - 読めなければ能力検査の不合格
+            return _refusal(
+                FinalReason.DATA_CAPABILITY_NOT_MET,
+                f"a snapshot manifest cannot be read ({type(exc).__name__})",
+            )
 
     def _sealed_calendar(
         self, manifests: Iterable[SnapshotManifest]
@@ -1340,6 +1366,35 @@ def _research_sessions_differ(
     return None
 
 
+def _record_table_refusal(
+    variant: Variant, research: SnapshotManifest, repo_root: Path
+) -> WindowRefusal | None:
+    """記録票の snapshot の時刻の規則の表の承認（D09 §9.10.15 の 4、D06 §18.9）。
+
+    研究の run と同じ一覧（`DEFAULT_APPROVED_LIST`）と照合する。換算の snapshot は、同じ表を指す
+    ことを組の照合（D06 §19.2 の 3）が確かめている。OANDA MT5 の経路でない snapshot は表を持たない。
+    一覧を読めなければ、確かめられないので止める。
+    """
+    mt5 = research.conversion.mt5
+    if mt5 is None:
+        return None
+    table = mt5.time_rule_table
+    try:
+        require_approved(
+            load_approved_tables(repo_root / DEFAULT_APPROVED_LIST),
+            table_id=table.table_id,
+            version=table.version,
+            sha256=table.sha256,
+        )
+    except (ConfigError, MarketDataValueError, KeyError, OSError) as exc:
+        return _refusal(
+            FinalReason.DATA_CAPABILITY_NOT_MET,
+            f"the time-rule table of the {variant.value} record snapshot cannot be confirmed as"
+            f" approved ({exc})",
+        )
+    return None
+
+
 def _strategy_capability(
     record: _Record,
     variant: Variant,
@@ -1347,15 +1402,22 @@ def _strategy_capability(
     window: FinalWindow,
     research: SnapshotManifest,
     research_report: IntegrityReport,
+    calendar: TradingCalendar,
+    repo_root: Path,
 ) -> WindowRefusal | None:
     """戦略に依存するデータ能力検査（仮置き R4b-8。manifest と検査報告だけ。足を読まない）。
 
     戦略が読む系列・執行系列・解像度階層の系列について、(1) 記録票の snapshot に系列がある、
     (2) 使える窓のすべての取引週に、その組の並びの partition がある、(3) 戦略の窓が遡る履歴の分
     （消費する範囲の始まりより前）に、記録票の snapshot の検査報告の取得不足の区間・ERROR が
-    重ならない、を確かめる。封印の snapshot の取得不足・時刻の規則の表は戦略によらない部分
-    （段 2 (e)）が消費する範囲のすべての系列について検査済み。
+    重ならない、(4) 記録票の snapshot の時刻の規則の表が、研究期間の承認済みの一覧に今もある、を
+    確かめる。`calendar` は run のカレンダー（封印の snapshot の版）で、履歴を遡る予定の足もこれで
+    数える。封印の snapshot の取得不足・時刻の規則の表は戦略によらない部分（段 2 (e)）が消費する
+    範囲のすべての系列について検査済み。
     """
+    refusal = _record_table_refusal(variant, research, repo_root)
+    if refusal is not None:
+        return refusal
     body = record.loaded.body_of(variant)
     series: set[SeriesId] = set(strategy_reads(compiled))
     series.add(body.execution_series)
@@ -1375,7 +1437,6 @@ def _strategy_capability(
                 FinalReason.DATA_CAPABILITY_NOT_MET,
                 f"the {variant.value} reads cover {weeks} of {window.weeks} weeks of {item}",
             )
-    calendar = record.loaded.environment.calendar
     definitions = record.loaded.environment.timeframe_defs
     reads_of = strategy_reads(compiled)
     begin = window.consumption.start

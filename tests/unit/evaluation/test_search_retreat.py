@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -92,6 +93,55 @@ def test_the_same_record_both_in_place_and_kept_stops_and_keeps_the_marker(
     assert (tmp_path / "experiment_outcome.json").is_file()
     assert (tmp_path / "search").is_dir()
     assert (tmp_path / RETREAT_MARKER_FILE).is_file()
+
+
+@pytest.mark.parametrize(
+    ("name", "kept"),
+    [("experiment_outcome.json", "experiment_outcome.3.json"), ("report.md", "report.3.md")],
+)
+def test_a_retreat_stopped_between_the_link_and_the_unlink_is_recovered(
+    tmp_path: Path, name: str, kept: str
+) -> None:
+    """退避先を作った後、元を消す前に止まった形（同じ実体が 2 つの名前を持つ）は、元の名前だけを
+    消して回復を続ける（Q13 の 4「何度途中で止まっても同じ結果になる」）。"""
+    _generation(tmp_path, "previous")
+    if name == "report.md":
+        (tmp_path / "experiment_outcome.json").rename(tmp_path / "experiment_outcome.3.json")
+    os.link(tmp_path / name, tmp_path / kept)
+    (tmp_path / RETREAT_MARKER_FILE).write_text(
+        json.dumps({"schema_version": 1, "n": 3}), encoding="utf-8"
+    )
+    keep_previous_search_records(tmp_path)
+    assert sorted(path.name for path in tmp_path.iterdir()) == [
+        "experiment_outcome.3.json",
+        "report.3.md",
+        "search.3",
+    ]
+    assert (tmp_path / kept).read_text(encoding="utf-8") == "previous"
+
+
+def test_a_kept_copy_with_the_same_text_but_another_file_still_stops(tmp_path: Path) -> None:
+    """中身の文字が同じでも、別の実体なら今のまま止まる（自動で片方を消さない）。"""
+    _generation(tmp_path, "previous")
+    (tmp_path / "report.2.md").write_text("previous", encoding="utf-8")
+    (tmp_path / RETREAT_MARKER_FILE).write_text(
+        json.dumps({"schema_version": 1, "n": 2}), encoding="utf-8"
+    )
+    with pytest.raises(ArtifactAlreadyExists, match="both in place and kept"):
+        keep_previous_search_records(tmp_path)
+    assert (tmp_path / "report.md").is_file() and (tmp_path / "report.2.md").is_file()
+
+
+def test_a_kept_name_that_links_back_to_the_record_never_loses_the_record(tmp_path: Path) -> None:
+    """退避先が元のファイルを指すシンボリックリンクなら止まる（元を消すと中身が失われる）。"""
+    _generation(tmp_path, "previous")
+    (tmp_path / "report.2.md").symlink_to(tmp_path / "report.md")
+    (tmp_path / RETREAT_MARKER_FILE).write_text(
+        json.dumps({"schema_version": 1, "n": 2}), encoding="utf-8"
+    )
+    with pytest.raises(ArtifactAlreadyExists):
+        keep_previous_search_records(tmp_path)
+    assert (tmp_path / "report.md").read_text(encoding="utf-8") == "previous"
 
 
 @pytest.mark.parametrize(

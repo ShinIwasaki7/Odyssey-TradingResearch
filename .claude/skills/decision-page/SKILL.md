@@ -122,7 +122,7 @@ uv run python .claude/skills/decision-page/scripts/decision_page.py <データ.j
 
 ## 9. 評価の段
 
-[reference/evaluation.md](reference/evaluation.md) 第1節の手順で、評価担当を別のプロセスで起動する。
+[reference/evaluation.md](reference/evaluation.md) 第1節の手順で、評価担当を別のプロセスで起動する（ツールが、月間 API クレジットを先に使い、足りなければ契約の週の枠に切り替える）。
 
 - **呼ぶとき**: 始める前の確認の前と、コードレビューに出す前（個別に問う項目か仮決定が 1 件以上あれば）。チャットで問う PR でも呼ぶ。
 - **抜けた問いの探索は、1 つの PR で 1 回だけ**（`--search`）。2 回目からは `--no-search`。
