@@ -75,7 +75,7 @@ def _reasons(rig: Rig) -> set[str]:
     return {item["reason"] for item in rig.card(CARD_ID)["reasons"]}
 
 
-# --- C9 確かめ中 ----------------------------------------------------------------------
+# --- C9 報告の検査中 --------------------------------------------------------------------
 
 
 def test_the_gate_failure_rejects_the_card(rig: Rig) -> None:
