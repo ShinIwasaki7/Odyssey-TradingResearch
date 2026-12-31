@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import random
 import subprocess
 import sys
 from collections.abc import Callable
@@ -94,9 +95,9 @@ def test_rest_of_an_expired_grant_is_not_usable(
 ) -> None:
     _settings(tmp_path, _grant("a", -1, 10, evaluator="50"), _grant("b", 5, 40, evaluator="7"))
     clock.at = T0 + timedelta(days=6)
-    budget.reserve("evaluator", SIX, HALF_HOUR)  # a と b のどちらから減ったか分からない
+    budget.reserve("evaluator", SIX, HALF_HOUR)  # 確定していないので、どちらから減ったか言えない
     clock.at = T0 + timedelta(days=11)
-    # a の残りは数えない。上の 6 ドルは b から減ったとみなすので、残りは 1 ドル。
+    # a の残りは数えない。上の 6 ドルは b から減ったかもしれないので、残りは 1 ドル。
     with pytest.raises(b.NoBudgetError):
         budget.reserve("evaluator", SIX, HALF_HOUR)
     budget.reserve("evaluator", Decimal(1), HALF_HOUR)
@@ -107,6 +108,225 @@ def test_new_cycle_starts_from_zero(budget: b.Budget, tmp_path: Path, clock: Clo
     _settings(tmp_path, _grant("a", -1, 10, evaluator="13"), _grant("b", 10, 40, evaluator="6"))
     clock.at = T0 + timedelta(days=10)
     budget.reserve("evaluator", SIX, HALF_HOUR)
+
+
+def _available(budget: b.Budget, use: str = "evaluator") -> Decimal:
+    uses: Any = budget.status()["uses"]
+    return Decimal(uses[use]["available_usd"])
+
+
+def _spend(budget: b.Budget, use: str, usd: str, reserved: str | None = None) -> None:
+    budget.settle(budget.reserve(use, Decimal(reserved or usd), HALF_HOUR), Decimal(usd), {})
+
+
+A = _grant("a", -1, 10, evaluator="13", design_audit="6")
+B = _grant("b", -1, 40, evaluator="20", design_audit="8")
+
+
+@pytest.fixture
+def two(budget: b.Budget, tmp_path: Path) -> b.Budget:
+    """先に失効する a と、後に失効する b が、どちらも使える。"""
+    _settings(tmp_path, B, A)
+    return budget
+
+
+@pytest.mark.parametrize("settings", [(B, A), (B,)], ids=["失効した付与を残す", "消す"])
+def test_spending_paid_by_the_expired_grant_is_not_taken_from_the_next(
+    two: b.Budget, tmp_path: Path, clock: Clock, settings: tuple[dict[str, Any], ...]
+) -> None:
+    _spend(two, "evaluator", "10")
+    _spend(two, "design_audit", "2")
+    assert (_available(two), _available(two, "design_audit")) == (Decimal(23), Decimal(12))
+    _spend(two, "evaluator", "7")  # a の枠の残り 3 を超えた 4 は、b の枠から
+    clock.at = T0 + timedelta(days=11)
+    _settings(tmp_path, *settings)
+    assert (_available(two), _available(two, "design_audit")) == (Decimal(16), Decimal(8))
+
+
+def test_open_reservation_is_taken_from_the_next_grant(two: b.Budget, clock: Clock) -> None:
+    two.reserve("evaluator", SIX, HALF_HOUR)
+    clock.at = T0 + timedelta(days=11)
+    assert _available(two) == 14
+
+
+def test_grant_that_expired_before_settling_is_not_assumed_to_have_paid(
+    two: b.Budget, clock: Clock
+) -> None:
+    clock.at = T0 + timedelta(days=9.99)
+    key = two.reserve("design_audit", SIX, timedelta(hours=25))
+    clock.at = T0 + timedelta(days=11)
+    two.settle(key, Decimal(5), {})
+    assert _available(two, "design_audit") == 3
+
+
+def test_long_run_does_not_count_a_grant_that_expires_during_it(
+    two: b.Budget, clock: Clock
+) -> None:
+    _spend(two, "design_audit", "5")
+    clock.at = T0 + timedelta(days=9.5)
+    # 25 時間の点検には b の枠 8 だけが使える。a から払った 5 は引かない。
+    with pytest.raises(b.NoBudgetError):
+        two.reserve("design_audit", Decimal("8.01"), timedelta(hours=25))
+    two.reserve("design_audit", Decimal(8), timedelta(hours=25))
+
+
+def test_overspending_of_one_use_is_not_available_to_the_other(
+    two: b.Budget, tmp_path: Path, clock: Clock
+) -> None:
+    _spend(two, "evaluator", "35", reserved="33")  # 枠の合計 33 を 2 超えた
+    assert (_available(two), _available(two, "design_audit")) == (Decimal(-2), Decimal(12))
+    clock.at = T0 + timedelta(days=11)
+    assert (_available(two), _available(two, "design_audit")) == (Decimal(-2), Decimal(6))
+
+
+def test_overspending_before_the_next_grant_started_uses_up_the_first(
+    budget: b.Budget, tmp_path: Path, clock: Clock
+) -> None:
+    """a だけのときに評価担当が 2 超えた分だけ、点検が a から払えた額は少ない。"""
+    _spend(budget, "evaluator", "15", reserved="13")
+    late = _grant("b", 5, 40, evaluator="20", design_audit="8")
+    _settings(tmp_path, A, late)
+    clock.at = T0 + timedelta(days=6)
+    _spend(budget, "design_audit", "6")
+    clock.at = T0 + timedelta(days=11)
+    assert (_available(budget), _available(budget, "design_audit")) == (Decimal(18), Decimal(8))
+
+
+def test_overspending_may_be_paid_by_a_grant_that_started_during_the_run(
+    budget: b.Budget, tmp_path: Path, clock: Clock
+) -> None:
+    _settings(tmp_path, A, _grant("b", 5, 40, evaluator="20"))
+    clock.at = T0 + timedelta(days=5) - timedelta(minutes=10)
+    key = budget.reserve("evaluator", Decimal(13), HALF_HOUR)  # 記録に載るのは a だけ
+    clock.at += timedelta(minutes=20)
+    budget.settle(key, Decimal(15), {})
+    clock.at = T0 + timedelta(days=11)
+    assert _available(budget) == 18
+
+
+def test_changed_allotment_is_applied_to_past_spending(
+    two: b.Budget, tmp_path: Path, clock: Clock
+) -> None:
+    _spend(two, "evaluator", "13")
+    _settings(tmp_path, B, _grant("a", -1, 10, evaluator="3", design_audit="16"))
+    _spend(two, "design_audit", "16")  # この行に、新しい分け方が写る
+    clock.at = T0 + timedelta(days=11)
+    # a から払ったのは、評価担当 3 と点検 16 の合計 19 まで。評価担当の残り 10 は b から。
+    assert (_available(two), _available(two, "design_audit")) == (Decimal(10), Decimal(8))
+
+
+def _strip_new_field(folder: Path, *, settled_at: bool = True) -> None:
+    path = folder / b.USAGE_NAME
+    rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    for row in rows:
+        row.pop("allot", None)
+        if row["kind"] == "settle" and not settled_at:
+            del row["at"]
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+
+
+def test_rows_written_before_the_fix_are_read_and_counted_safely(
+    two: b.Budget, tmp_path: Path, clock: Clock
+) -> None:
+    _spend(two, "evaluator", "10")
+    _strip_new_field(tmp_path)
+    assert _available(two) == 23
+    clock.at = T0 + timedelta(days=11)
+    assert _available(two) == 10  # a の枠が記録に無いので、今までどおり全部を b から引く
+    clock.at = T0 + timedelta(days=9)
+    _spend(two, "design_audit", "1")  # a が使えるうちに 1 回予約すれば、前の行も数え直せる
+    clock.at = T0 + timedelta(days=11)
+    assert _available(two) == 20
+
+
+def test_settle_row_added_by_hand_without_a_time_is_counted_safely(
+    two: b.Budget, tmp_path: Path, clock: Clock
+) -> None:
+    _spend(two, "evaluator", "10")
+    _strip_new_field(tmp_path, settled_at=False)
+    _spend(two, "design_audit", "1")
+    clock.at = T0 + timedelta(days=11)
+    assert _available(two) == 10
+
+
+@pytest.mark.parametrize("seed", range(24))
+def test_never_more_than_the_real_balance(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seed: int
+) -> None:
+    """期限の早い付与から減る残高を別に計算し、どの時点でも、使える額がそれを超えないこと。
+
+    期間の重なる 3 つの付与・2 つの用途・予約を超えた実額・確定しない予約・分け方の変更・
+    失効した付与の削除を、乱数で混ぜる。
+    """
+    monkeypatch.setattr("os.fsync", lambda fd: None)  # 速くするためだけ
+    rng = random.Random(seed)
+    clock = Clock()
+    b.init_folder(tmp_path)
+    budget = b.Budget(tmp_path, clock)
+    names = ("evaluator", "design_audit")
+
+    def grant(name: str, start: float, end: float) -> dict[str, Any]:
+        raw = _grant(name, 0, 0, **{use: str(rng.randint(0, 20)) for use in names})
+        raw["starts_at"] = (T0 + timedelta(days=start)).isoformat()
+        raw["expires_at"] = (T0 + timedelta(days=end)).isoformat()
+        raw["usd"] = str(sum(int(v) for v in raw["allot"].values()))
+        return raw
+
+    starts = [0.0, rng.uniform(0, 6), rng.uniform(0, 12)]
+    ends = [rng.uniform(4, 8), rng.uniform(8, 14), rng.uniform(14, 20)]
+    grants = [grant(*one) for one in zip("abc", starts, ends, strict=True)]
+    balance = {g["id"]: Decimal(g["usd"]) for g in grants}
+
+    def live(at: datetime) -> list[str]:
+        return [
+            g["id"]
+            for g in grants
+            if datetime.fromisoformat(g["starts_at"])
+            <= at
+            < datetime.fromisoformat(g["expires_at"])
+        ]
+
+    def charge(usd: Decimal, at: datetime) -> Decimal:
+        paid = Decimal(0)
+        for name in live(at):  # a・b・c は期限の早い順
+            part = min(usd - paid, balance[name])
+            balance[name] -= part
+            paid += part
+        return paid
+
+    for _ in range(40):
+        clock.at += timedelta(hours=rng.uniform(1, 20))
+        if rng.random() < 0.1:
+            one = rng.choice(grants)
+            share = rng.randint(0, int(one["usd"]))
+            one["allot"] = {names[0]: str(share), names[1]: str(int(one["usd"]) - share)}
+        _settings(tmp_path, *grants)
+        kept = [g for g in grants if datetime.fromisoformat(g["expires_at"]) > clock.at]
+        shown = budget.status()["uses"]
+        _settings(tmp_path, *kept)
+        assert isinstance(shown, dict)
+        assert budget.status()["uses"] == (shown if kept else {})
+        lasts = timedelta(hours=rng.choice([0.5, 25]))
+        settings = b.parse_settings((tmp_path / b.SETTINGS_NAME).read_text(encoding="utf-8"))
+        usage = b._parse_usage((tmp_path / b.USAGE_NAME).read_text(encoding="utf-8"))
+        for span in (timedelta(0), lasts):
+            both = set(live(clock.at)) & set(live(clock.at + span))
+            real = sum((balance[name] for name in both), Decimal(0))
+            for use in names:
+                assert budget._available(settings, usage, use, clock.at, span) <= real
+        usd = Decimal(rng.randint(1, 8))
+        try:
+            key = budget.reserve(rng.choice(names), usd, lasts)
+        except b.NoBudgetError:
+            continue
+        end = clock.at + lasts * rng.random()
+        paid = Decimal(0)
+        for moment in sorted(clock.at + (end - clock.at) * rng.random() for _ in range(2)):
+            paid += charge(usd * Decimal(rng.randint(0, 6)) / 8, moment)
+        if rng.random() < 0.2 and paid <= usd:
+            continue  # 確定しないまま残る
+        clock.at = end
+        budget.settle(key, paid, {})
 
 
 @pytest.mark.parametrize("day", [9.99, 10, 40, -2])
