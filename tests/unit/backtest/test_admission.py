@@ -251,6 +251,10 @@ def test_a_tiny_budget_is_rejected_for_the_minimum_quantity() -> None:
     assert rejection.code is ReasonCode.RISK  # type: ignore[attr-defined]
     assert assessment.reached_step == 6  # type: ignore[attr-defined]
     assert assessment.quantity is None  # type: ignore[attr-defined]
+    # 数量の計算に使った換算率は、手順6 の項目なので残す（D06 §6.4 の手順8）。
+    funded, _ = _assess()
+    assert assessment.conversion is not None  # type: ignore[attr-defined]
+    assert assessment.conversion == funded.conversion  # type: ignore[attr-defined]
 
 
 # --- 売りの参照価格（D06 §6.4 の手順3・4）-----------------------------------

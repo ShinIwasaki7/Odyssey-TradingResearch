@@ -1652,7 +1652,10 @@ class BacktestEngine:
             self._entry_opportunities[request.attempt_id] = payload.opportunity_id
         expires_at = decision_time + payload.valid_for
         candidate, carry = self._candidate(
-            decision_time, expires_at, is_entry=isinstance(payload, EntryRequest)
+            decision_time,
+            expires_at,
+            is_entry=isinstance(payload, EntryRequest),
+            after_open=phase == PHASE_POST_FILL_ADMISSION,
         )
         run_end = self._config.run_interval.end if is_run_end else None
         accepted_at = clock.next(phase)
@@ -1760,7 +1763,12 @@ class BacktestEngine:
         self._emit(TraceTable.ORDER_EVENTS, outcome.acceptance_event)
 
     def _candidate(
-        self, decision_time: UtcTime, expires_at: UtcTime, *, is_entry: bool
+        self,
+        decision_time: UtcTime,
+        expires_at: UtcTime,
+        *,
+        is_entry: bool,
+        after_open: bool = False,
     ) -> tuple[ScheduledOpen | None, CarryNotAllowedDetail | None]:
         """候補の始値を固定する（D06 §5.3・§7.1）。
 
@@ -1771,8 +1779,15 @@ class BacktestEngine:
         候補は**カレンダーと執行系列の足スケジュール**から決め、将来価格も実ファイルの欠損も
         候補選択に使わない（D06 §5.3）。実在する足から探すと、休場でない区間で足が欠けて
         いるだけで候補が先へずれ、欠損の有無が受付結果を変えてしまう。
+
+        `after_open` は約定後の受付（rank 13）で立てる。同じ時刻の始値は rank 11 で処理し終えて
+        いるので候補にせず、次の執行足の始値から選ぶ（D06 §5.3）。
         """
-        key = self._first_candidate_key(decision_time)
+        key = (
+            self._execution.next_scheduled_open_after(decision_time)
+            if after_open
+            else self._first_candidate_key(decision_time)
+        )
         delay = self._execution_policy.entry_delay_bars if is_entry else 0
         for _ in range(delay):
             if key is None:
@@ -2265,21 +2280,9 @@ class BacktestEngine:
             raise KernelValueError("a close fill requires close terms")
         position = self._context.ledger.positions.get(terms.position_id)
         if position is None or not position.is_open:
-            # 対象建玉が先に閉じた決済注文は取り消す（D06 §5.1 の遷移6）。
-            at = clock.next(PHASE_EXECUTION_OPEN)
-            event = OrderEvent(
-                event_id=self._allocator.next(EventId),
-                order_id=order.order_id,
-                from_status=OrderStatus.PENDING,
-                to_status=OrderStatus.CANCELED,
-                at=at,
-                reason=Reason(
-                    ReasonCode.POSITION_CLOSED,
-                    PositionClosedDetail(position_id=terms.position_id, closed_at=at),
-                ),
-            )
-            self._context.ledger = commit_order_termination(self._context.ledger, event=event)
-            self._emit(TraceTable.ORDER_EVENTS, event)
+            # 同じ始値で先に約定した別の決済注文が建玉を閉じた場合（D06 §5.1 の遷移6）。
+            # エンジン生成の決済で閉じた場合は、`_engine_close` が先に取り消している。
+            self._cancel_for_closed_position(clock, order, terms.position_id, PHASE_EXECUTION_OPEN)
             return
         price = fill_price(open_price, order.side, FillPurpose.CLOSE, self._cost_at(open_time))
         at = clock.next(PHASE_EXECUTION_OPEN)
@@ -2292,6 +2295,25 @@ class BacktestEngine:
             spread_applied=True,
             gap=gap,
         )
+
+    def _cancel_for_closed_position(
+        self, clock: PhaseClock, order: AcceptedOrder, position_id: PositionId, phase: str
+    ) -> None:
+        """対象建玉が先に閉じた決済注文を `POSITION_CLOSED` で取り消す（D06 §5.1 の遷移6）。"""
+        at = clock.next(phase)
+        event = OrderEvent(
+            event_id=self._allocator.next(EventId),
+            order_id=order.order_id,
+            from_status=OrderStatus.PENDING,
+            to_status=OrderStatus.CANCELED,
+            at=at,
+            reason=Reason(
+                ReasonCode.POSITION_CLOSED,
+                PositionClosedDetail(position_id=position_id, closed_at=at),
+            ),
+        )
+        self._context.ledger = commit_order_termination(self._context.ledger, event=event)
+        self._emit(TraceTable.ORDER_EVENTS, event)
 
     def _close_at_open(
         self,
@@ -2378,7 +2400,8 @@ class BacktestEngine:
     ) -> None:
         """エンジンが生成する即時決済（D06 §4.4・§6.2・§7.3・§7.5）。
 
-        受付と約定を**1つの差し替え**にまとめる。候補の始値を探す規則は通さない。
+        受付と約定を**1つの差し替え**にまとめる。候補の始値を探す規則は通さない。約定の後、同じ
+        建玉を対象に待っている戦略の決済注文を、同じフェーズで取り消す（D06 §5.1 の遷移6）。
         """
         decision_time = clock.decision_time
         side = OrderSide.SELL if position.side is OrderSide.BUY else OrderSide.BUY
@@ -2438,6 +2461,12 @@ class BacktestEngine:
             scanned=scanned,
             gap=gap,
         )
+        for order in self._context.ledger.pending_orders():
+            if (
+                isinstance(order.terms, AcceptedCloseTerms)
+                and order.terms.position_id == position.position_id
+            ):
+                self._cancel_for_closed_position(clock, order, position.position_id, phase)
 
     def _settle(
         self,
@@ -2716,6 +2745,24 @@ class BacktestEngine:
             )
         return None
 
+    def _update_data_error(self, at: ProcessingPoint, cause: str) -> ManagementApplication:
+        """参照価格か次の執行足が無く、保護水準の更新を適用しなかった結果（D06 §8.3）。"""
+        return ManagementApplication(
+            at=at,
+            applied=False,
+            reason=Reason(
+                ReasonCode.DATA_ERROR,
+                DataErrorDetail(
+                    symbol=self._config.execution_series.symbol,
+                    timeframe=self._config.execution_series.timeframe,
+                    field="close",
+                    expected_interval=None,
+                    observed_interval=None,
+                    cause=cause,
+                ),
+            ),
+        )
+
     def _effective_view(self, position: Position, bar_start: UtcTime) -> Position | None:
         """`bar_start` に始まる執行足の判定に使う保護水準を持つ建玉（無ければ `None`）。
 
@@ -2790,24 +2837,11 @@ class BacktestEngine:
         if bar is None or effective_from is None:
             self._record_application(
                 request,
-                ManagementApplication(
-                    at=at,
-                    applied=False,
-                    reason=Reason(
-                        ReasonCode.DATA_ERROR,
-                        DataErrorDetail(
-                            symbol=self._config.execution_series.symbol,
-                            timeframe=self._config.execution_series.timeframe,
-                            field="close",
-                            expected_interval=None,
-                            observed_interval=None,
-                            cause=(
-                                "no completed execution bar is available to check the stop update"
-                                if bar is None
-                                else "no scheduled execution bar follows the stop update"
-                            ),
-                        ),
-                    ),
+                self._update_data_error(
+                    at,
+                    "no completed execution bar is available to check the stop update"
+                    if bar is None
+                    else "no scheduled execution bar follows the stop update",
                 ),
             )
             return
@@ -2864,7 +2898,11 @@ class BacktestEngine:
         phase: str = PHASE_POST_FILL_EVALUATION,
         is_run_end: bool = False,
     ) -> None:
-        """初期の利確を建玉へ適用する（D06 §8.3）。
+        """利確の設定（`SetTakeProfit`）を建玉へ適用する（D06 §8.3）。
+
+        `effective_from` は §8.3 の区分表で分ける。同じ判断時点の `EXECUTION_OPEN` で約定した
+        建玉の最初の利確だけは約定した執行足から、それ以外は次の執行足から有効にする（求め方と、
+        次の執行足が予定に無いときの扱いは `_apply_stop_update` と同じ）。
 
         run 末尾では保護水準の更新を**記録するが適用しない**（D06 §10.1 の手順3 の表、
         上位設計書 §4.7.13 D）。終了だから未公開の判断を建玉へ反映することはしない。
@@ -2878,6 +2916,19 @@ class BacktestEngine:
             self._record_application(request, skipped)
             return
         position = self._context.ledger.positions[request.position_id]
+        # 約定直後の建玉の `effective_from` は、約定した執行足である（`_fill_entry`）。
+        effective_from = (
+            position.protection.effective_from
+            if position.opened_at.time == clock.decision_time
+            and position.protection.take_profit is None
+            else self._first_candidate_key(clock.decision_time)
+        )
+        if effective_from is None:
+            self._record_application(
+                request,
+                self._update_data_error(at, "no scheduled execution bar follows the take profit"),
+            )
+            return
         direction = (
             RoundingDirection.DOWN if position.side is OrderSide.BUY else RoundingDirection.UP
         )
@@ -2895,7 +2946,7 @@ class BacktestEngine:
             protection = ProtectionState(
                 version=position.protection.version + 1,
                 stop_loss=position.protection.stop_loss,
-                effective_from=position.protection.effective_from,
+                effective_from=effective_from,
                 take_profit=rounded,
                 owner_instance_id=position.protection.owner_instance_id,
             )

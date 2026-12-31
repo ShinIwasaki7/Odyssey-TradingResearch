@@ -375,6 +375,8 @@ def assess_entry(
             stop_after_rounding=rounded_stop,
             adverse_fill_limit=price_limit,
             quantity_step=symbol_spec.quantity_step,
+            # 数量の計算に使った率は、手順6 の項目なので残す（D06 §6.4 の手順8）。
+            conversion=conversion,
             checks=tuple(checks),
         )
         return assessment, _rejection(checks[-1])
