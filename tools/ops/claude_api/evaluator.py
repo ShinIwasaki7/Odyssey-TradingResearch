@@ -554,29 +554,41 @@ class ApiRun:
         self._files = Workspace(job.root, job.eval_dir, job.pages_dir)
         self.launch = Launch(side="api")
         self.spent = Decimal(0)
-        #: 使用量を受け取れないまま失敗した送信がある（課金されたか分からない）。
-        self.unsure = False
+        #: 課金されたか分からない送信の回数と、結果がまだ分からない送信があるか。
+        self.unsure_sends = 0
+        self._pending = False
         self.answer: str | None = None
 
     def _watch(
         self, request: anthropic.APIRequest, call_next: anthropic.CallNext
     ) -> anthropic.APIResponse[Any]:
-        """SDK が中でやり直した送信も含めて、課金されたか分からない失敗を覚える。"""
+        """送信 1 回ごとに呼ばれる（SDK が中でやり直した分も含む）。
+
+        送った時に「分からない」とし、課金されないと分かったときと、使用量を最後まで
+        受け取ったとき（``_add``）だけ外す。外れないまま次を送るか終わるかしたら、1 回と数える。
+        """
+        self._close_send()
+        self._pending = True
         try:
             response = call_next(request)
-        except Exception:
-            self.unsure = True
+        except Exception as exc:
+            if isinstance(exc.__cause__ or exc, httpx2.ConnectError | httpx2.ConnectTimeout):
+                self._pending = False  # つながる前の失敗
             raise
-        if response.status_code >= 500 and response.status_code != 529:
-            self.unsure = True
+        if 400 <= response.status_code < 500 or response.status_code == 529:
+            self._pending = False  # 受け付けられていない
         return response
+
+    def _close_send(self) -> None:
+        self.unsure_sends += self._pending
+        self._pending = False
 
     @property
     def charged(self) -> Decimal:
-        """記録に書く額。分からない送信があれば、少なくとも予約の全額を使ったとみなす。"""
-        return max(self.spent, RESERVE_USD) if self.unsure else self.spent
+        """記録に書く額。分からない送信 1 回につき、予約の全額を足す。"""
+        return self.spent + RESERVE_USD * self.unsure_sends
 
-    def _add(self, usage: Usage) -> None:
+    def _add(self, usage: Usage, *, complete: bool) -> None:
         read = usage.cache_read_input_tokens or 0
         write = usage.cache_creation_input_tokens or 0
         self.launch.num_turns += 1
@@ -591,7 +603,9 @@ class ApiRun:
             cache_read=read,
         )
         if usage.cache_creation is not None and usage.cache_creation.ephemeral_1h_input_tokens:
-            self.unsure = True  # 頼んでいない 1 時間のキャッシュ。料金が設定に無い。
+            complete = False  # 頼んでいない 1 時間のキャッシュ。料金が設定に無い。
+        if complete:
+            self._pending = False
 
     def _call_tool(self, name: str, args: Mapping[str, object]) -> str:
         if name == "Read":
@@ -648,20 +662,21 @@ class ApiRun:
                 output_config={"effort": EFFORT},
             ) as stream:
                 response = stream.get_final_message()
-            self._add(response.usage)
+            # 使用量は、終わり方と一緒に届く。無ければ、途中で切れた応答。
+            self._add(response.usage, complete=response.stop_reason is not None)
             over = self.spent > RESERVE_USD
             if response.stop_reason != "tool_use":
                 result = "over_reservation" if over else "api_error"
                 return result, f"stop_reason={response.stop_reason}"
+            results: list[ToolResultBlockParam] = []
+            for block in response.content:
+                if block.type == "tool_use":
+                    results.append(self._use(block))
+                if self.answer is not None:
+                    # 残りのツールは実行しない。超えていても、もう課金された正しい評価は捨てない。
+                    return "ok", ""
             messages.append({"role": "assistant", "content": response.content})
-            messages.append(
-                {
-                    "role": "user",
-                    "content": [self._use(b) for b in response.content if b.type == "tool_use"],
-                }
-            )
-            if self.answer is not None:
-                return "ok", ""  # 超えていても、もう課金された正しい評価は捨てない
+            messages.append({"role": "user", "content": results})
             if over:
                 return "over_reservation", ""
         return "api_error", "max_turns"
@@ -674,17 +689,14 @@ class ApiRun:
                 launch.result, launch.note = self._turns()
         except RunTimeoutError:
             launch.result, launch.note = "api_error", "timeout"
-            self.unsure = True
         except anthropic.APIStatusError as exc:
             # 文には口座の状態が入りうるので、種類と番号だけを残す。
             launch.note = f"{exc.status_code} {exc.type} {exc.error_code or ''}".strip()
             launch.result = "billing_error" if is_billing_error(exc) else "api_error"
-            if not 400 <= exc.status_code < 500:
-                self.unsure = True
         except Exception as exc:  # noqa: BLE001 - どの失敗でも、額を記録して契約側に切り替える
             launch.result, launch.note = "api_error", type(exc).__name__
-            self.unsure = True
         finally:
+            self._close_send()
             launch.duration_ms = int((time.monotonic() - started) * 1000)
             launch.total_cost_usd = str(self.spent)
             launch.opened = sorted(set(self._files.opened))
@@ -779,23 +791,21 @@ def _write_answer(job: Job, content: str) -> None:
 def _launch_api(
     job: Job, budget: Budget, check: AnswerCheck, client: anthropic.Anthropic, notes: list[str]
 ) -> ApiRun:
-    """予約して 1 回実行し、実額に置き換える。記録に書けなければ、予約のまま残る。"""
+    """予約して 1 回実行し、実額に置き換える。書けなければ、記録は閉じる。"""
     run = ApiRun(client, job, budget.price(MODEL), check)
     ticket = budget.reserve(USE, RESERVE_USD, timedelta(seconds=RUN_SECONDS))
     try:
         run.run()
-    except BaseException:
-        run.unsure = True
-        raise
     finally:
+        billing = run.launch.result == "billing_error"
+        detail = {"result": run.launch.result, "turns": run.launch.num_turns}
         try:
-            if run.launch.result == "billing_error":
-                budget.stop(USE, ticket)
-            budget.settle(
-                ticket, run.charged, {"result": run.launch.result, "turns": run.launch.num_turns}
+            budget.settle(ticket, run.charged, detail, stop=billing)
+        except (BudgetError, OSError) as exc:
+            notes.append(
+                f"使用額の記録に書けなかった。人間が記録を直すまで、API を使わない: {exc}"
+                f"（予約 {ticket}、実額 {run.charged} ドル、停止 {billing}）"
             )
-        except BudgetError as exc:
-            notes.append(f"使用額の記録に書けなかった（予約の全額を使用済みに数える）: {exc}")
     return run
 
 

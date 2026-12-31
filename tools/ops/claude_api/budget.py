@@ -27,6 +27,9 @@
 - 設定か記録が読めない・形が違うときは例外にする。呼び出し元は API を使わない。
 - 実額に置き換わっていない予約は、全額を使用済みに数え続ける。プロセスが途中で落ちたときに、
   使ったかもしれない額を、使える額に戻さないため。
+- 実額を書けなかったときは、記録を ``usage.unsettled_<予約の id>.jsonl`` に変えて閉じる。人間は、
+  実行の出力の ``notes`` にある予約の id と実額で ``settle`` の行を（停止が真なら ``stop`` の行も）
+  末尾に足し、名前を ``usage.jsonl`` に戻す。
 - どの付与から先に減るかは分からない（D69 第9節）。予約した時に使えた付与をすべて記録し、
   そのうち 1 つでもまだ使えるなら、その額を使用済みに数える（使える額を多く見積もらない）。
 
@@ -55,6 +58,7 @@ from typing import Any, Final
 DEFAULT_FOLDER: Final = Path("~/odyssey_decision_pages/api_budget")
 SETTINGS_NAME: Final = "settings.json"
 USAGE_NAME: Final = "usage.jsonl"
+UNSETTLED_PREFIX: Final = "usage.unsettled_"
 LOCK_NAME: Final = "lock"
 FORMAT_VERSION: Final = 1
 PER_TOKENS: Final = Decimal(1_000_000)
@@ -279,8 +283,9 @@ class Budget:
             fcntl.flock(handle, fcntl.LOCK_EX)
             yield
 
-    def _append(self, row: Mapping[str, object]) -> None:
-        line = (json.dumps(row, ensure_ascii=False) + "\n").encode()
+    def _append(self, *rows: Mapping[str, object]) -> None:
+        """1 回の書き込みで足す。途中で切れれば、次に読むときに「読めない」になる。"""
+        line = "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows).encode()
         try:
             fd = os.open(self._folder / USAGE_NAME, os.O_WRONLY | os.O_APPEND)
             try:
@@ -360,32 +365,43 @@ class Budget:
             )
             return key
 
-    def settle(self, key: str, usd: Decimal, detail: Mapping[str, object]) -> None:
-        """予約を実額に置き換える。"""
-        with self._locked():
-            now = self._now()
-            _, usage = self._load(now)
-            if key not in usage.entries or usage.entries[key].settled:
-                raise RecordUnreadableError("置き換える予約が記録に無い")
-            self._append(
-                {
-                    "kind": "settle",
-                    "id": key,
-                    "usd": str(usd),
-                    "at": now.isoformat(),
-                    "detail": dict(detail),
-                }
-            )
+    def settle(
+        self, key: str, usd: Decimal, detail: Mapping[str, object], *, stop: bool = False
+    ) -> None:
+        """予約を実額に置き換える。``stop`` なら、残高か支出上限のエラーの後の停止も書く。
 
-    def stop(self, use: str, key: str) -> None:
-        """予約 ``key`` の時に使えた付与の期限が来るまで、``use`` で API を使わせない。"""
-        with self._locked():
-            now = self._now()
-            _, usage = self._load(now)
-            if key not in usage.entries:
-                raise RecordUnreadableError("停止の元になる予約が記録に無い")
-            grants = {name: end.isoformat() for name, end in usage.entries[key].grants.items()}
-            self._append({"kind": "stop", "use": use, "at": now.isoformat(), "grants": grants})
+        停止は、予約した時に使えた付与の期限が来るまで、その用途で API を使わせない。
+        書けなければ記録を閉じる（``_close_record``）。実額は予約より大きいことがあり、停止も
+        消えるので、そのまま続けると使える額を多く見積もるため。
+        """
+        try:
+            with self._locked():
+                now = self._now().isoformat()
+                entry = _parse_usage(_read_text(self._folder / USAGE_NAME)).entries.get(key)
+                if entry is None or entry.settled:
+                    raise RecordUnreadableError("置き換える予約が記録に無い")
+                rows: list[dict[str, object]] = [
+                    {
+                        "kind": "settle",
+                        "id": key,
+                        "usd": str(usd),
+                        "at": now,
+                        "detail": dict(detail),
+                    }
+                ]
+                if stop:
+                    grants = {name: end.isoformat() for name, end in entry.grants.items()}
+                    rows.append({"kind": "stop", "use": entry.use, "at": now, "grants": grants})
+                self._append(*rows)
+        except BudgetError:
+            self._close_record(key)
+            raise
+
+    def _close_record(self, key: str) -> None:
+        """記録の名前を変えて、人間が直すまで、どの用途でも API を使わせない。"""
+        path = self._folder / USAGE_NAME
+        if path.exists():
+            path.rename(self._folder / f"{UNSETTLED_PREFIX}{key}.jsonl")
 
     def status(self) -> dict[str, object]:
         with self._locked():
@@ -410,9 +426,11 @@ class Budget:
 
 
 def init_folder(folder: Path) -> Path:
-    """空の記録を作る。既にあれば ``FileExistsError``（上書きしない）。"""
+    """空の記録を作る。既にあるか、閉じた記録が残っていれば ``FileExistsError``。"""
     folder = folder.expanduser()
     folder.mkdir(parents=True, exist_ok=True)
+    if any(folder.glob(f"{UNSETTLED_PREFIX}*")):
+        raise FileExistsError(folder)
     path = folder / USAGE_NAME
     path.open("x").close()
     return path
@@ -429,7 +447,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(json.dumps(Budget(args.folder).status(), ensure_ascii=False, indent=2))
     except FileExistsError:
-        print("既に記録がある。上書きしない", file=sys.stderr)
+        print("既に記録があるか、閉じた記録が残っている。作り直さない", file=sys.stderr)
         return 1
     except BudgetError as exc:
         print(f"{exc.word}: {exc}", file=sys.stderr)

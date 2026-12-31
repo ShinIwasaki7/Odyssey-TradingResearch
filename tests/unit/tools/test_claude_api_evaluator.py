@@ -187,7 +187,8 @@ def _error(status: int, kind: str, message: str = "", code: str | None = None) -
 class Server:
     """決めた順に応答を返し、受け取った本文を残す。"""
 
-    def __init__(self, *replies: Reply) -> None:
+    def __init__(self, *replies: Reply, retries: int = 1) -> None:
+        self.retries = retries
         self.replies: Iterator[Reply] = iter(replies)
         self.requests: list[httpx2.Request] = []
 
@@ -200,7 +201,7 @@ class Server:
 
     def client(self, key: str) -> anthropic.Anthropic:
         http = anthropic.DefaultHttpxClient(transport=httpx2.MockTransport(self))
-        return ev.make_client(key, http).with_options(max_retries=1)
+        return ev.make_client(key, http).with_options(max_retries=self.retries)
 
     @property
     def bodies(self) -> list[dict[str, Any]]:
@@ -346,8 +347,8 @@ def test_billing_error_discards_the_run_and_stops_the_api(
     result = _run(job, budget, server, Contract("ok"))
     assert (result["side"], result["reason"]) == ("contract", "billing_error")
     assert not job.answer.exists()
-    assert [row["kind"] for row in _records(tmp_path)] == ["reserve", "stop", "settle"]
-    assert Decimal(_records(tmp_path)[2]["usd"]) < 1  # 使った分だけ
+    assert [row["kind"] for row in _records(tmp_path)] == ["reserve", "settle", "stop"]
+    assert Decimal(_records(tmp_path)[1]["usd"]) < 1  # 使った分だけ
 
     again = Server()
     result = _run(job, budget, again, Contract("ok"))
@@ -444,20 +445,89 @@ def test_request_error_costs_only_what_was_used(
 def test_unknown_charge_keeps_the_whole_reservation(
     job: ev.Job, budget: b.Budget, tmp_path: Path, broken: Reply
 ) -> None:
-    """使用量を受け取れない失敗は、課金されたか分からないので、予約の全額を使ったとみなす。"""
+    """使用量を受け取れない失敗は、課金されたか分からないので、1 回につき予約の全額を数える。"""
     retried = [broken] if isinstance(broken, Exception) else []  # SDK が中で 1 回やり直す分
     result = _run(job, budget, Server(broken, *retried, _message(_write(job))))
     assert (result["side"], len(result["launches"])) == ("api", 2)
     settled = [Decimal(r["usd"]) for r in _records(tmp_path) if r["kind"] == "settle"]
-    assert settled[0] == 6 and settled[1] < 1
+    assert settled[0] == 6 * (1 + len(retried)) and settled[1] < 1
 
 
-def test_timeout_hidden_by_the_sdk_retry_is_counted(
+@pytest.mark.parametrize("retries", [1, 2])
+def test_timeouts_hidden_by_the_sdk_retry_are_added_to_the_known_cost(
+    job: ev.Job, budget: b.Budget, tmp_path: Path, retries: int
+) -> None:
+    """課金の分からない送信 1 回につき、予約の全額を、分かっている額に足す。"""
+    server = Server(
+        _message(_tool("Glob", pattern="*"), output=100_000),  # 4 ドルを超える
+        *(httpx2.ReadTimeout("架空") for _ in range(retries)),
+        _message(_write(job)),
+        retries=retries,
+    )
+    [launch] = _run(job, budget, server)["launches"]
+    known = Decimal(launch["total_cost_usd"])
+    assert 4 < known < 5
+    assert Decimal(_records(tmp_path)[1]["usd"]) == known + 6 * retries
+
+
+def test_response_cut_before_its_final_usage_is_not_recorded_as_exact(
     job: ev.Job, budget: b.Budget, tmp_path: Path
 ) -> None:
-    server = Server(httpx2.ReadTimeout("架空"), _message(_write(job)))
-    assert len(_run(job, budget, server)["launches"]) == 1
-    assert Decimal(_records(tmp_path)[1]["usd"]) == 6
+    """最後の使用量が届く前に終わった応答は、出力 1 トークンの実額として記録しない。"""
+    whole = _message({"type": "text", "text": "途中"}, output=30_000).text
+    cut = httpx2.Response(
+        200,
+        headers={"content-type": "text/event-stream"},
+        text=whole.split("event: message_delta")[0],
+    )
+    result = _run(job, budget, Server(cut, _message(_write(job))))
+    assert (result["side"], len(result["launches"])) == ("api", 2)
+    settled = [Decimal(r["usd"]) for r in _records(tmp_path) if r["kind"] == "settle"]
+    assert settled[0] >= 6 and settled[1] < 1
+
+
+@pytest.mark.parametrize("failure", [_error(529, "overloaded_error"), httpx2.ConnectError("架空")])
+def test_failure_that_is_never_charged_costs_nothing(
+    job: ev.Job, budget: b.Budget, tmp_path: Path, failure: Reply
+) -> None:
+    """混雑の断り（529）と、つながる前の失敗は、課金されないので数えない。"""
+    server = Server(failure, failure, _message(_write(job)), retries=0)
+    result = _run(job, budget, server, Contract("ok"))
+    assert result["reason"] == "api_error"
+    assert [r["usd"] for r in _records(tmp_path) if r["kind"] == "settle"] == ["0", "0"]
+
+
+def test_accepted_answer_ends_the_run_before_the_remaining_tools(
+    job: ev.Job, budget: b.Budget, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (job.root / "docs/long.md").write_text("a" * 60 + "b", encoding="utf-8")
+    monkeypatch.setattr(ev, "RUN_SECONDS", 1)
+    slow = _tool("Grep", pattern="(a+)+$", path="docs/long.md")
+    result = _run(job, budget, Server(_message(_write(job), slow)), Contract("ok"))
+    assert (result["status"], result["side"]) == ("ok", "api")
+
+
+def test_failed_settlement_blocks_the_api_until_repaired(
+    job: ev.Job, budget: b.Budget, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """実額か停止を記録に書けなかったら、次の起動で API を使わない（予約の 6 ドルでは足りない）。"""
+    append = b.Budget._append
+
+    def full_disk(self: b.Budget, *rows: Any) -> None:
+        if rows[0]["kind"] == "reserve":
+            append(self, *rows)
+        else:
+            raise b.RecordUnreadableError("架空の空き容量不足")
+
+    monkeypatch.setattr(b.Budget, "_append", full_disk)
+    result = _run(job, budget, Server(_error(402, "billing_error")), Contract("ok"))
+    assert result["reason"] == "billing_error" and "書けなかった" in result["notes"][0]
+    monkeypatch.undo()
+    again = Server(_message(_write(job)))
+    result = _run(job, budget, again, Contract("ok"))
+    assert (result["side"], result["reason"]) == ("contract", "record_unreadable")
+    assert again.requests == []
+    assert b.main(["init", "--folder", str(tmp_path / "budget")]) == 1
 
 
 def test_crash_keeps_the_reservation(job: ev.Job, budget: b.Budget, tmp_path: Path) -> None:
@@ -473,7 +543,7 @@ def test_crash_keeps_the_reservation(job: ev.Job, budget: b.Budget, tmp_path: Pa
 def test_unwritable_record_after_the_run_keeps_the_answer(
     job: ev.Job, budget: b.Budget, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def fail(*args: object) -> None:
+    def fail(*args: object, **kwargs: object) -> None:
         raise b.RecordUnreadableError("架空")
 
     monkeypatch.setattr(budget, "settle", fail)

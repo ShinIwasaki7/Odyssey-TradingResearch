@@ -85,6 +85,8 @@ def test_settling_more_than_reserved_is_recorded_in_full(budget: b.Budget) -> No
         budget.reserve("evaluator", SIX, HALF_HOUR)
     with pytest.raises(b.RecordUnreadableError):
         budget.settle(key, Decimal(1), {})
+    with pytest.raises(b.RecordUnreadableError):  # 置き換えに失敗したら、記録を閉じる
+        budget.reserve("design_audit", Decimal(1), HALF_HOUR)
 
 
 def test_rest_of_an_expired_grant_is_not_usable(
@@ -116,8 +118,7 @@ def test_grant_must_last_through_the_run(budget: b.Budget, clock: Clock, day: fl
 
 def test_stop_lasts_until_the_grant_expires(budget: b.Budget, tmp_path: Path, clock: Clock) -> None:
     key = budget.reserve("evaluator", Decimal(1), HALF_HOUR)
-    budget.stop("evaluator", key)
-    budget.settle(key, Decimal(0), {})
+    budget.settle(key, Decimal(0), {}, stop=True)
     with pytest.raises(b.StoppedError):
         budget.reserve("evaluator", Decimal(1), HALF_HOUR)
     budget.reserve("design_audit", Decimal(1), HALF_HOUR)
