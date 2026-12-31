@@ -51,6 +51,7 @@ from odyssey_fx.evaluation.application.run_experiment import TrialLedgerStop
 from odyssey_fx.evaluation.domain.path import PathSummary
 from odyssey_fx.evaluation.domain.search import (
     LedgerRowKind,
+    StageLedgerResult,
     TrialLedgerEntryV5,
     TrialLedgerEvent,
     TrialPhase,
@@ -61,7 +62,9 @@ from odyssey_fx.evaluation.domain.stage_run import (
     StageRefusal,
     StageRefusalReason,
     StageRow,
+    StageVariantResult,
 )
+from odyssey_fx.evaluation.domain.status import EvaluationStatus
 from odyssey_fx.evaluation.domain.variant import VARIANTS, Variant
 from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
 from odyssey_fx.strategy.declarations.digest import strategy_ref_for
@@ -133,6 +136,7 @@ class _Card:
             artifacts_root=self.out,
             snapshots_root=self.repo / "data/snapshots",
             repo_root=self.repo,
+            ledger_switched=True,
         )
 
     def ran(self, request: StageRequest) -> StageRunOutcome:
@@ -260,7 +264,8 @@ def test_a_stage_adds_two_ledger_lines_and_one_file(card: _Card) -> None:
     listed = "\n".join(
         composition.experiment_ledger(repo_root=card.repo, out_base=card.out, strategy=None)
     )
-    assert "段の比較（判定しない）" in listed
+    assert closing.stage_result is StageLedgerResult.AVAILABLE and opening.stage_result is None
+    assert "段の比較: 結果がある（判定しない）" in listed
 
 
 def _reduced(card: _Card) -> StageRequest:
@@ -346,6 +351,52 @@ def test_a_frozen_card_compares_its_stages_with_the_rerun_of_the_card(
     monkeypatch.setattr(stage_run, "code_digest", lambda: CodeDigest(digest("even later")))
     other = card.request(StageRow(1), compare_with_rerun=True)
     assert _refused(card, other) is StageRefusalReason.PROGRAM_DIFFERS
+
+
+def _failing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """最初の検証区間の評価が完了しなかった結果にする（計算はそのまま実行する）。"""
+    compute = stage_run.run_stage_variant  # type: ignore[attr-defined]
+
+    def failed(*given: Any) -> StageVariantResult:
+        side: StageVariantResult = compute(*given)
+        fold = side.folds[0]
+        assert fold.run is not None
+        run = replace(fold.run, evaluation_status=EvaluationStatus.FAILED)
+        return replace(side, folds=(replace(fold, run=run, metrics=()), *side.folds[1:]))
+
+    monkeypatch.setattr(stage_run, "run_stage_variant", failed)
+
+
+def test_a_failed_rerun_of_the_card_keeps_its_stages_from_running(
+    card: _Card, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """失敗した行も、終わり方「出せない」の終わりの行を残す。比べる相手が無いので、段は台帳に何も
+    書く前に断る。失敗した行は、同じ場所ではやり直せない（やり直しの決まりは B-3）。"""
+    with monkeypatch.context() as patch:
+        _failing(patch)
+        outcome = card.ran(card.rerun())
+    assert outcome.result.failure is not None
+    closing = card.entries()[-1]
+    assert closing.event is TrialLedgerEvent.FINISHED
+    assert closing.stage_result is StageLedgerResult.UNAVAILABLE
+    stage = card.request(compare_with_rerun=True)
+    assert _refused(card, stage) is StageRefusalReason.CARD_RERUN_FAILED
+    with pytest.raises(FileExistsError):
+        card.run(card.rerun())
+
+
+def test_nothing_runs_without_the_mark_of_the_ledger_switch(card: _Card) -> None:
+    already, before = card.entries(), card.files()
+    with pytest.raises(ConfigError, match="切り替えの手順"):
+        run_stage(
+            card.request(),
+            artifacts_root=card.out,
+            snapshots_root=card.repo / "data/snapshots",
+            repo_root=card.repo,
+            ledger_switched=False,
+        )
+    assert card.entries() == already and card.files() == before
+    assert not (card.directory / "stages").exists()
 
 
 def test_a_card_that_cannot_be_rebuilt_is_refused(

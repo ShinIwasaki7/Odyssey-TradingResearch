@@ -51,6 +51,7 @@ from odyssey_fx.evaluation.domain.search import (
     SearchPlan,
     SearchPlanKind,
     SearchVerdict,
+    StageLedgerResult,
     StandardPurpose,
     TrialLedgerBinding,
     TrialLedgerDefect,
@@ -71,6 +72,7 @@ from odyssey_fx.evaluation.domain.search import (
     screening_ledger_experiment_id,
     screening_result_of,
     stage_ledger_experiment_id,
+    stage_result_of,
     unmatched_binding,
 )
 from odyssey_fx.evaluation.domain.variant import VARIANTS, Variant
@@ -714,7 +716,9 @@ def test_the_screening_identity_depends_on_its_five_materials() -> None:
 
 
 def _stage_finished(opening: TrialLedgerEntryV5) -> TrialLedgerEntryV5:
-    return finished_stage_entry(opening, result_digest=digest("stage result"))
+    return finished_stage_entry(
+        opening, result=StageLedgerResult.AVAILABLE, result_digest=digest("stage result")
+    )
 
 
 def test_the_two_lines_of_a_stage_are_read_with_the_older_versions(tmp_path: Path) -> None:
@@ -744,6 +748,19 @@ def test_the_two_lines_of_a_stage_are_read_with_the_older_versions(tmp_path: Pat
     assert len(counts.same_strategy) == 2
 
 
+def test_a_failed_stage_is_told_from_the_ledger_alone(tmp_path: Path) -> None:
+    """計算が失敗した段は、状態は「完了」のまま、終わり方の欄が「出せない」になる。"""
+    opening = stage_started("a")
+    closing = finished_stage_entry(
+        opening, result=StageLedgerResult.UNAVAILABLE, result_digest=digest("failed result")
+    )
+    write_ledger(tmp_path, chain([opening, closing]))
+    read = _read(tmp_path).lines
+    assert read[1].entry.status is ExperimentStatus.COMPLETED
+    assert stage_result_of(read[1]) is StageLedgerResult.UNAVAILABLE
+    assert stage_result_of(read[0]) is None
+
+
 def test_the_other_rows_keep_the_schema_version_4() -> None:
     """形を変えるのは段の行だけ（探索・基準・事前スクリーニングの行は、今までと同じバイト列）。"""
     assert type(started("a")) is TrialLedgerEntryV4
@@ -762,6 +779,8 @@ def _stage_shapes() -> dict[str, list[TrialLedgerEntry]]:
         ],
         "a start with a result": [replace(opening, stage_result_digest=digest("early"))],
         "a finish without a result": [opening, replace(closing, stage_result_digest=None)],
+        "a start with an ending": [replace(opening, stage_result=StageLedgerResult.UNAVAILABLE)],
+        "a finish without an ending": [opening, replace(closing, stage_result=None)],
         "a finish without a status": [opening, replace(closing, status=None)],
         "a verdict": [opening, replace(closing, verdict=SearchVerdict.INSUFFICIENT_EVIDENCE)],
         "a screening result": [

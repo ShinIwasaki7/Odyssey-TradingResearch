@@ -8,7 +8,7 @@
     uv run python -m tools.ops.hypothesis_cards record-stages <カードの識別子>
     uv run python -m tools.ops.hypothesis_cards write-stage <カードの識別子> --stage 0 --out <場所>
     uv run python -m tools.ops.hypothesis_cards run-stage <カードの識別子> --stage 0 \\
-        --snapshots data/snapshots --out .
+        --snapshots data/snapshots --out . --ledger-switched
     uv run python -m tools.ops.hypothesis_cards order --ref origin/main
 
 - `check`: D25 §3.5 の検査 1〜7・5b（準備の検査を除く）を当て、合否・理由の識別子・食い違いを
@@ -26,7 +26,10 @@
 - `run-stage`: 固定済みのカードの段 1 つ（`--stage`）か、実行し直すカードの行（`--card-rerun`。固定
   済みの押し目の戦略だけ）を実行し、結果のファイルを最初の版のディレクトリの `stages/` に新しく書く
   （D45 §20.6）。段の要約値は、**main に入った**事前登録の記録（`--main-ref`）と比べる。実行
-  できない段は「出せない（理由）」と書いて 1 で終わる。画面には成績を出さない。
+  できない段は「出せない（理由）」と書いて 1 で終わる。画面には成績を出さない。`--main-ref` には
+  main の参照だけを渡す。`--ledger-switched` は、
+  台帳の版の切り替えの手順（D45 §20.6.3）を踏んだ印で、
+  無ければ何も実行しない。
 - `order`: 仮説カードキューのカードを取り出す順に、口と識別子を表示する（決定 151、仮置き 5）。
 
 終了コード: 0 = 合格（`order` は表示できた）、1 = 不合格（棄却の型。作れない段・出せない段）、2 =
@@ -234,6 +237,7 @@ def _run_stage(args: argparse.Namespace) -> int:
         artifacts_root=args.out,
         snapshots_root=args.snapshots,
         swap_tables_root=args.swap_tables,
+        ledger_switched=args.ledger_switched,
     )
 
 
@@ -285,7 +289,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=None,
         help="スワップの値の版の保存先（既定は --snapshots の親の下の swap_tables）",
     )
-    run.add_argument("--main-ref", default="origin/main", help="事前登録の記録を読む main の参照")
+    run.add_argument(
+        "--main-ref", default="origin/main", help="事前登録の記録を読む参照（main だけを渡す）"
+    )
+    run.add_argument(
+        "--ledger-switched",
+        action="store_true",
+        help=(
+            "試行台帳の版の切り替えの手順を踏んだ印（D45 §20.6.3）。Voyager Research Engine が"
+            "止まり、走っている計算が 0 本なことを確かめてから付ける。無ければ何も実行しない"
+        ),
+    )
     order = sub.add_parser("order", help="取り出しの順番（D25 §3.6）")
     order.add_argument("--ref", default="HEAD", help="main の first-parent の履歴を読む参照")
     args = parser.parse_args(argv)

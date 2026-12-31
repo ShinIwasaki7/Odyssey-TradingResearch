@@ -5,7 +5,9 @@
 
 - 始めの行を書けなければ `TrialLedgerStop`（何も実行しない）。
 - 終わりの行を書けなければ `TrialLedgerStop`（結果のファイルは残るが、使わない）。
-- 途中で失敗した段は、始めの行だけが残る（本番の実験・事前スクリーニングと同じ）。
+- 計算が失敗と記録された段（バックテストか評価が完了しなかった）も、結果のファイルと終わりの行を
+  書き、終わり方の欄を「出せない」にする。例外で止まった段は、始めの行だけが残る（本番の実験・
+  事前スクリーニングと同じ）。
 - 累計の表示では、段 1 つにつき実行 1・試行 1 と数える。カードの割り引きの試行の数には入らない
   （決定 D45-9）。
 """
@@ -31,6 +33,7 @@ from odyssey_fx.evaluation.domain.search import (
     TRIAL_LEDGER_SCHEMA_VERSION_5,
     ComparisonBasis,
     LedgerRowKind,
+    StageLedgerResult,
     TrialLedgerEntryV5,
     TrialLedgerEvent,
     TrialLedgerLine,
@@ -108,6 +111,7 @@ def start_stage(
         screening_result=None,
         screening_artifact_digest=None,
         stage_variants=tuple(item.variant for item in facts.plan.variants),
+        stage_result=None,
         stage_result_digest=None,
     )
     line = TrialLedgerLine.of(entry, last_digest(contents.lines))
@@ -116,7 +120,11 @@ def start_stage(
 
 
 def finish_stage(
-    ledger: TrialLedgerAccess, started: TrialLedgerLine, *, result_digest: ContentDigest
+    ledger: TrialLedgerAccess,
+    started: TrialLedgerLine,
+    *,
+    result: StageLedgerResult,
+    result_digest: ContentDigest,
 ) -> TrialLedgerLine:
     """終わりの行を足す（結果のファイルを書いた後）。書けなければ `TrialLedgerStop`。"""
     entry = started.entry
@@ -125,7 +133,7 @@ def finish_stage(
     return append_finished_line(
         ledger,
         started,
-        finished_stage_entry(entry, result_digest=result_digest),
+        finished_stage_entry(entry, result=result, result_digest=result_digest),
         "the stage failed: its result has no FINISHED line and is not used",
         _DESIGN,
     )

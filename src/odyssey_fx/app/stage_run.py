@@ -85,6 +85,7 @@ from odyssey_fx.evaluation.application.stage_ledger import (
 )
 from odyssey_fx.evaluation.domain.experiment import ExperimentManifest, ExperimentOutcome
 from odyssey_fx.evaluation.domain.metrics import METRIC_SET_VERSIONS
+from odyssey_fx.evaluation.domain.search import StageLedgerResult
 from odyssey_fx.evaluation.domain.splits import SplitSpec
 from odyssey_fx.evaluation.domain.stage_run import (
     CARD_RERUN,
@@ -174,6 +175,11 @@ def _program_refusal(
         if rerun is None:
             return StageRefusal(
                 StageRefusalReason.CARD_RERUN_MISSING, "カードの行をまだ実行し直していない"
+            )
+        if rerun.failure is not None:
+            return StageRefusal(
+                StageRefusalReason.CARD_RERUN_FAILED,
+                f"実行し直したカードの行が「出せない」で終わっている（{rerun.failure}）",
             )
         other, name = rerun.program, "実行し直したカードの行"
     else:
@@ -297,6 +303,7 @@ def run_stage(
     artifacts_root: Path,
     snapshots_root: Path,
     repo_root: Path,
+    ledger_switched: bool,
     swap_tables_root: Path | None = None,
     notify: Callable[[str], None] | None = None,
 ) -> StageRunOutcome | StageRefusal:
@@ -304,7 +311,15 @@ def run_stage(
 
     `artifacts_root` は最初の版の成果物の基点（`runs/` の親）、`swap_tables_root` はスワップの値の
     版の保存先（省くと `experiment run` と同じ既定）。試行台帳の行を書けなければ `TrialLedgerStop`。
+
+    `ledger_switched` は、試行台帳の版の切り替えの手順（D45 §20.6.3）を踏んだ印。段の行が 1 行でも
+    入ると、古いプログラムは台帳を読めなくなるので、偽なら何も読み書きせずに `ConfigError`。
     """
+    if ledger_switched is not True:
+        raise ConfigError(
+            "試行台帳の版の切り替えの手順を踏んだ印が無いので、何も実行しない（D45 第20.6.3節。"
+            "Voyager Research Engine が止まり、走っている計算が 0 本なことを確かめてから付ける）"
+        )
     started_at = time.monotonic()
     directory = experiment_directory(artifacts_root, request.experiment_name, _CARD_VERSION)
     if not directory.is_dir():
@@ -389,6 +404,9 @@ def run_stage(
         finish_stage(
             ledger,
             line,
+            result=StageLedgerResult.AVAILABLE
+            if result.failure is None
+            else StageLedgerResult.UNAVAILABLE,
             result_digest=ContentDigest.sha256(hashlib.sha256(path.read_bytes()).hexdigest()),
         )
     return StageRunOutcome(

@@ -117,6 +117,8 @@ class StageRefusalReason(Enum):
     CARD_NOT_REBUILT = "CARD_NOT_REBUILT"
     #: カードの行を実行し直して比べるカードなのに、その結果がまだ無い（D45 §20.6）。
     CARD_RERUN_MISSING = "CARD_RERUN_MISSING"
+    #: 実行し直したカードの行の計算が失敗していて、比べる相手が無い（D45 §20.6）。
+    CARD_RERUN_FAILED = "CARD_RERUN_FAILED"
 
 
 @dataclass(frozen=True, slots=True)

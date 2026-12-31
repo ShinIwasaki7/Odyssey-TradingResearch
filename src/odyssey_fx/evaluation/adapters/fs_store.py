@@ -267,6 +267,7 @@ from odyssey_fx.evaluation.domain.search import (
     SearchVerdict,
     SelectionDirection,
     SelectionRule,
+    StageLedgerResult,
     StandardPurpose,
     SufficiencyRule,
     SufficiencyShortfall,
@@ -4509,7 +4510,8 @@ def ledger_entry_of(payload: object) -> TrialLedgerEntry:
     screened = item["screening_result"]
     artifact = item["screening_artifact_digest"]
     if issubclass(shape, TrialLedgerEntryV5):
-        result = item["stage_result_digest"]
+        ending, result = item["stage_result"], item["stage_result_digest"]
+        common["stage_result"] = None if ending is None else StageLedgerResult(ending)
         common["stage_variants"] = tuple(
             Variant(_str_of(raw, "entry.stage_variants"))
             for raw in _list_of(item["stage_variants"], "entry.stage_variants")

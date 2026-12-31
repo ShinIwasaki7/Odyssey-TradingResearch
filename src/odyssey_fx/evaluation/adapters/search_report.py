@@ -176,6 +176,7 @@ from odyssey_fx.evaluation.domain.search import (
     SearchOutcome,
     SearchPlan,
     SearchVerdict,
+    StageLedgerResult,
     StandardPurpose,
     SufficiencyShortfallKind,
     TrialLedgerBinding,
@@ -201,6 +202,7 @@ from odyssey_fx.evaluation.domain.search import (
     longest_idle_period,
     median_of,
     screening_result_of,
+    stage_result_of,
     started_line_of,
 )
 from odyssey_fx.evaluation.domain.splits import Fold, SplitSpec, check_full_coverage
@@ -442,6 +444,14 @@ def _ledger_verdict_text(verdict: SearchVerdict | None) -> str:
     if verdict is None:
         return "結末の行なし"
     return f"{_VERDICT_NAMES[verdict]}（{_code(verdict.value)}）"
+
+
+def _stage_result_text(result: StageLedgerResult | None) -> str:
+    """段の行の判定の所の表示（終わりの行が無ければ「結末の行なし」。D45 §20.6.3）。"""
+    if result is None:
+        return "段の比較: 結末の行なし"
+    ending = "結果がある" if result is StageLedgerResult.AVAILABLE else "出せない"
+    return f"段の比較: {ending}（判定しない）"
 
 
 def _screening_result_text(result: ScreeningLedgerResult | None) -> str:
@@ -2184,7 +2194,7 @@ def _ledger_lines(inputs: _Inputs) -> list[str]:
                         item.search_plan_digest.hex,
                         _screening_result_text(item.screening_result)
                         if item.kind is LedgerRowKind.SCREENING
-                        else "段の比較（判定しない）"
+                        else _stage_result_text(item.stage_result)
                         if item.kind is LedgerRowKind.STAGE
                         else _ledger_verdict_text(item.verdict),
                     ]
@@ -4445,7 +4455,7 @@ def ledger_listing(
     中は台帳の順。比較の前提（組ごと。2026-10-21 改訂）がまとまりの最初の行と違うセルの先頭に
     `*` を付ける。判定は組の判定と組ごとの判定・頻度区分（行の形式版 2 以上の `results`。実装 PR
     の仮置き 55）。事前スクリーニングの行（D46 第6.3節）は、判定の所に種類と結果を出す。段の行
-    （D45 第20.6節）は、判定の所に種類だけを出す。累計は
+    （D45 第20.6節）は、判定の所に種類と終わり方を出す。累計は
     表示するだけで、実験を止めたり判定を変えたりしない（Q17 決定）。
     """
     lines = ["# 試行台帳の一覧", ""]
@@ -4507,7 +4517,7 @@ def ledger_listing(
                 verdict = _screening_result_text(screening_result_of(closing))
                 per_standard = per_candidate = "なし"
             elif ledger_kind(entry) is LedgerRowKind.STAGE:
-                verdict = "段の比較（判定しない）" if closing else "結末の行なし"
+                verdict = _stage_result_text(stage_result_of(closing))
                 per_standard = per_candidate = "なし"
             elif closing is None or closing.entry.verdict is None or results is None:
                 verdict = per_standard = per_candidate = "結末の行なし"

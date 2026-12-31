@@ -206,6 +206,7 @@ __all__ = [
     "SearchVerdict",
     "SelectionDirection",
     "SelectionRule",
+    "StageLedgerResult",
     "StandardPurpose",
     "SufficiencyRule",
     "SufficiencyShortfall",
@@ -3878,6 +3879,15 @@ class ScreeningLedgerResult(Enum):
     UNAVAILABLE = "UNAVAILABLE"
 
 
+class StageLedgerResult(Enum):
+    """段の終わりの行に書く、段の終わり方（D45 §20.6.3）。理由の文は、段の結果のファイルで見る。"""
+
+    #: 計算が最後まで正しく終わり、比べに使える結果がある。
+    AVAILABLE = "AVAILABLE"
+    #: 計算が途中で失敗し、比べに使えない（出せない）。
+    UNAVAILABLE = "UNAVAILABLE"
+
+
 class ChangeKind(Enum):
     """系譜の変更の種類（D13 §7.1、仮置き 9）。"""
 
@@ -4138,10 +4148,12 @@ class TrialLedgerEntryV5(TrialLedgerEntryV4):
 
     - `stage_variants`: 段が実行した組（標準の組だけか、標準と候補の順）。始めと終わりの両方の行が
       持つ。`basis` には、実行しない組の値も書く。
+    - `stage_result`: 段の終わり方（結果がある・出せない）。終わりの行だけが持つ。
     - `stage_result_digest`: 段の結果のファイルの SHA-256。終わりの行だけが持つ。
     """
 
     stage_variants: tuple[Variant, ...]
+    stage_result: StageLedgerResult | None
     stage_result_digest: ContentDigest | None
 
     def __post_init__(self) -> None:
@@ -4149,6 +4161,10 @@ class TrialLedgerEntryV5(TrialLedgerEntryV4):
         if self.stage_variants not in (VARIANTS, (Variant.STANDARD,)):
             raise KernelValueError(
                 "TrialLedgerEntryV5.stage_variants は、標準の組だけか、標準と候補の順"
+            )
+        if self.stage_result is not None and not isinstance(self.stage_result, StageLedgerResult):
+            raise KernelValueError(
+                "TrialLedgerEntryV5.stage_result must be a StageLedgerResult or None"
             )
         if self.stage_result_digest is not None and not isinstance(
             self.stage_result_digest, ContentDigest
@@ -4325,6 +4341,7 @@ _VARIANT_FIELDS: Final = frozenset(
         "results",
         "screening_result",
         "screening_artifact_digest",
+        "stage_result",
         "stage_result_digest",
     }
 )
@@ -4408,19 +4425,21 @@ def _screening_finish_defect(entry: TrialLedgerEntryV3) -> str | None:
 
 
 def _stage_defect(entry: TrialLedgerEntryV5) -> str | None:
-    """L5 の段の行: 判定の欄は空で、終わりの行だけが状態と結果のファイルのハッシュ値を持つ。"""
+    """L5 の段の行: 判定の欄は空で、終わりの行だけが状態・終わり方・結果のファイルのハッシュ値を
+    持つ。"""
     from odyssey_fx.evaluation.domain.experiment import ExperimentStatus
 
     if any(item is not None for item in (entry.verdict, entry.frequency_class, entry.results)):
         return "a stage is not judged: verdict / frequency_class / results are null"
     if entry.trial_count != 1 or entry.lineage is not None:
         return "a line of a stage has the trial_count 1 and no lineage"
+    ending = (entry.stage_result, entry.stage_result_digest)
     if entry.event is TrialLedgerEvent.STARTED:
-        if entry.status is not None or entry.stage_result_digest is not None:
-            return "the STARTED line of a stage has no status and no result digest"
+        if entry.status is not None or any(item is not None for item in ending):
+            return "the STARTED line of a stage has no status, no result and no result digest"
         return None
-    if entry.status is not ExperimentStatus.COMPLETED or entry.stage_result_digest is None:
-        return "the FINISHED line of a stage has the status COMPLETED and its result digest"
+    if entry.status is not ExperimentStatus.COMPLETED or any(item is None for item in ending):
+        return "the FINISHED line of a stage has the status COMPLETED, its result and the digest"
     return None
 
 
@@ -4582,10 +4601,10 @@ def finished_screening_entry(
 
 
 def finished_stage_entry(
-    started: TrialLedgerEntryV5, *, result_digest: ContentDigest
+    started: TrialLedgerEntryV5, *, result: StageLedgerResult, result_digest: ContentDigest
 ) -> TrialLedgerEntryV5:
-    """段の終わりの行: 始めの行の項目を写し、状態と結果のファイルの SHA-256 だけを足す（決定
-    B2-3。判定の欄は空のまま）。"""
+    """段の終わりの行: 始めの行の項目を写し、状態・終わり方・結果のファイルの SHA-256 だけを足す
+    （決定 B2-3。判定の欄は空のまま）。"""
     from odyssey_fx.evaluation.domain.experiment import ExperimentStatus
 
     if (
@@ -4598,6 +4617,7 @@ def finished_stage_entry(
         started,
         event=TrialLedgerEvent.FINISHED,
         status=ExperimentStatus.COMPLETED,
+        stage_result=result,
         stage_result_digest=result_digest,
     )
 
@@ -4662,6 +4682,14 @@ class PriorExecution:
     #: 事前スクリーニングの結果（事前スクリーニングの終わりの行があるときだけ。決定 D46-Q6 と軽い
     #: 確認 d）。
     screening_result: ScreeningLedgerResult | None = None
+    #: 段の終わり方（段の終わりの行があるときだけ。D45 §20.6.3）。
+    stage_result: StageLedgerResult | None = None
+
+
+def stage_result_of(line: TrialLedgerLine | None) -> StageLedgerResult | None:
+    """終わりの行の段の終わり方（行が無い・段でなければ `None`）。"""
+    entry = None if line is None else line.entry
+    return entry.stage_result if isinstance(entry, TrialLedgerEntryV5) else None
 
 
 def screening_result_of(line: TrialLedgerLine | None) -> ScreeningLedgerResult | None:
@@ -4737,6 +4765,7 @@ def count_prior_executions(
                     verdict=None if closing is None else closing.entry.verdict,
                     kind=ledger_kind(entry),
                     screening_result=screening_result_of(closing),
+                    stage_result=stage_result_of(closing),
                 )
             )
     return LedgerCounts(

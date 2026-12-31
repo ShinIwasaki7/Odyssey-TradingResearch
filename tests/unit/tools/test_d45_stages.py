@@ -1132,7 +1132,8 @@ def test_a_card_with_its_own_stages_is_matched_with_its_note(
 
 
 def _run_stage(root: Path, card: str, *which: str) -> int:
-    places = ["--snapshots", "snapshots", "--out", "out", "--main-ref", "main"]
+    """切り替えの手順を踏んだ印つきの実行。"""
+    places = ["--snapshots", "snapshots", "--out", "out", "--main-ref", "main", "--ledger-switched"]
     return cli.main(["--repo", str(root), "run-stage", card, *which, *places])
 
 
@@ -1151,8 +1152,10 @@ def test_a_stage_is_run_only_with_the_record_in_main(
 ) -> None:
     """段の要約値は、作業中のフォルダではなく main に入った記録と比べる（D45 §20.1 の仮決定 g）。"""
     asked: list[StageRequest] = []
+    marks: list[bool] = []
 
-    def fake(request: StageRequest, **_: Any) -> StageRefusal:
+    def fake(request: StageRequest, **given: Any) -> StageRefusal:
+        marks.append(given["ledger_switched"])
         asked.append(request)
         return StageRefusal(StageRefusalReason.CARD_RERUN_MISSING, "人工の理由")
 
@@ -1173,7 +1176,11 @@ def test_a_stage_is_run_only_with_the_record_in_main(
     assert _run_stage(root, FROZEN_ID, "--stage", "1") == 1
     assert "段 1: 出せない — 人工の理由（CARD_RERUN_MISSING）" in capsys.readouterr().out
     assert _run_stage(root, FROZEN_ID, "--card-rerun") == 1
-    stage, rerun = asked
+    # 印を付けなければ、付いていないことがそのまま届く（`run_stage` が何も書かずに断る）。
+    bare = ["--card-rerun", "--snapshots", "s", "--out", "o", "--main-ref", "main"]
+    assert cli.main(["--repo", str(root), "run-stage", FROZEN_ID, *bare]) == 1
+    assert marks == [True, True, False]
+    stage, rerun, _ = asked
     assert (stage.row, rerun.row) == (StageRow(1), CARD_RERUN)
     assert stage.compare_with_rerun and rerun.compare_with_rerun
     assert stage.strategy_text is not None and rerun.strategy_text is None

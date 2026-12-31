@@ -186,7 +186,7 @@ def stage_started(name: str = "a", execution: int = 1) -> TrialLedgerEntryV5:
         "kind": LedgerRowKind.STAGE,
     }
     return TrialLedgerEntryV5(
-        **values, stage_variants=(Variant.STANDARD,), stage_result_digest=None
+        **values, stage_variants=(Variant.STANDARD,), stage_result=None, stage_result_digest=None
     )
 
 

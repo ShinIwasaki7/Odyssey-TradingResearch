@@ -50,6 +50,7 @@ def run_card_stage(
     artifacts_root: Path,
     snapshots_root: Path,
     swap_tables_root: Path | None,
+    ledger_switched: bool,
 ) -> int:
     """段 1 つを実行し、終了コードを返す（0 = 結果がある、1 = 出せない、2 = 入力・ツールの
     誤り）。"""
@@ -60,6 +61,7 @@ def run_card_stage(
             artifacts_root=artifacts_root,
             snapshots_root=snapshots_root,
             repo_root=repo,
+            ledger_switched=ledger_switched,
             swap_tables_root=swap_tables_root,
             notify=lambda text: print(text, file=sys.stderr, flush=True),
         )
