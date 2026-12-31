@@ -220,7 +220,7 @@ def test_the_runner_without_cloud_ports_does_not_take_cards_under_auto(tmp_path:
         {QUEUE: RAW, COMPUTE_PATH: yaml.safe_dump(_setting("auto")).encode("utf-8")}
     )
     notes = rig.step()
-    assert any("place: auto" in note and "道具の失敗" in note for note in notes)
+    assert any("place: auto" in note and "ツールの失敗" in note for note in notes)
     assert rig.state()["cards"] == []
     assert not (rig.paths.cloud_dir / "places").exists()
 
@@ -244,7 +244,7 @@ def test_the_runner_does_not_take_cards_under_a_broken_auto_setting(
     rig = make_rig(tmp_path)
     rig.world.put_on_main({QUEUE: RAW, COMPUTE_PATH: yaml.safe_dump(setting).encode("utf-8")})
     notes = rig.step()
-    assert any("道具の失敗" in note and "auto" in note for note in notes)
+    assert any("ツールの失敗" in note and "auto" in note for note in notes)
     assert rig.state()["cards"] == []
     assert not (rig.paths.cloud_dir / "places").exists()
     assert not rig.wrapper.launched  # Mac の包みも呼ばない

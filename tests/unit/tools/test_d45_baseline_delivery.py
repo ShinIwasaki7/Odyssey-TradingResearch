@@ -1,6 +1,6 @@
 """比較の基準の実験をカードの run に渡す（D45 第18節。人間の決定 2026-12-19・12-20。実装 A-3a）。
 
-決まり 1 つにつき試験 1 つ（仮置きの番号は D45 第18.3節と同じ）:
+決まり 1 つにつきテスト 1 つ（仮置きの番号は D45 第18.3節と同じ）:
 
 1. どの基準を渡すか（仮置き A3a-9）: カードの実験設定から作る鍵の識別子は、`experiment run` が
    探す基準の実験の名前と同じ。`baseline_definition` が無ければ渡さない。
@@ -8,23 +8,25 @@
    仕事の書式の版 2 に書く。Mac の基準（B2）は、カードの場所が取り出しで AWS に決まった時と、
    仕事を作る時に完了の印が無ければ、上げる順番に入れる（仮置き A3a-2 = D）。完了の印があれば
    共有の接頭辞で渡し、無ければその仕事は版 1。B2 でない・定義が無い・作り直しの仕事は版 1。
-3. 実行器の 1 歩の中で上げる（仮置き A3a-3 = B）: 時間の枠を使い切るまで 1 つずつ上げて次の 1 歩で
-   続ける・届かなければ控えを残して次の 1 歩でやり直す・手元が変わればダイジェストを変えて上げ
-   直す・同じ SHA-256 の物は上げ直さない・完了の印は最後・完了でない基準は上げない。
+3. Voyager Research Engine の 1 歩の中で上げる（仮置き A3a-3 = B）: 時間の枠を使い切るまで 1 つ
+   ずつ上げて次の 1 歩で続ける・届かなければ記録を残して次の 1 歩でやり直す・手元が変われば
+   ダイジェストを変えて上げ直す・同じ SHA-256 の物は上げ直さない・完了の印は最後・完了でない基準は
+   上げない。
 4. Mac のカード（問い 2 = A、仮置き A3a-10 = B）: AWS の基準（B2）は、取ってくる前に大きさを数えて
-   空きの確かめに足し、使い捨ての写しを取ってきて包みに渡し、run が終わったら消す。空きが足りない
+   空きの検査に足し、使い捨ての写しを取ってきて包みに渡し、run が終わったら消す。空きが足りない
    ときは今の空きの守りのまま待つ（人間の答え 2026-12-20）。Mac の基準のときは渡さない。大きさを
    数えられない・取ってこられないときは、その 1 歩では起動せず（C3 のまま・起動の印なし）次の
-   1 歩で取り直し、`BASELINE_COPY_TRIES` 回目も失敗したら理由のファイルだけの写しの根を渡して
-   起動する（仮置き A3a-20 = B とその残り = B、人間の答え 2026-12-20）。試みの回数は版ごとで、
-   起動したら消す。渡す基準の実験が分からないときは今までどおり引数なしで起動する。
-5. 共有の写しの置き場（仮置き A3a-1 = C。研究の置き場の `runs/` の下）を、`runs/` を一覧する実行器の
-   道具（S3 の片づけ・束縛の記録の写し・S3 の run の索引・手元のディスクの片づけ・移す道具の振り
-   分け）が run や実験と取り違えない。
+   1 歩で取り直し、`BASELINE_COPY_TRIES` 回目も失敗したら、理由のファイルだけの写しの
+   ルートディレクトリを渡して起動する（仮置き A3a-20 = B とその残り = B、人間の答え 2026-12-20）。
+   試みの回数は版ごとで、起動したら消す。渡す基準の実験が分からないときは今までどおり引数なしで
+   起動する。
+5. 共有の写しの保存先（仮置き A3a-1 = C。研究の保存先の `runs/` の下）を、`runs/` を一覧する
+   Voyager Research Engine のツール（S3 の片づけ・束縛の記録の写し・S3 の run の索引・手元の
+   ディスクの片づけ・移すツールの振り分け）が run や実験と取り違えない。
 6. 実行の包みは `--baseline-root` を渡されたときだけ付ける。
 
 本物の run・GitHub・AWS は使わない（人工の世界と人工のファイル。成績の数値は扱わない）。経路の区間の
-run の識別子の読み（`baseline_path_run_ids`。本体の試験が確かめる）は人工の値に差し替える。
+run の識別子の読み（`baseline_path_run_ids`。本体のテストが確かめる）は人工の値に差し替える。
 """
 
 from __future__ import annotations
@@ -151,7 +153,7 @@ def test_a_config_without_a_baseline_definition_names_no_baseline() -> None:
 def _baseline_world(
     tmp_path: Path, *, place: str | None, phase: str = "B2", compute: bytes | None = None
 ) -> tuple[AwsWorld, str]:
-    """研究の置き場のある世界に、基準の定義と（`place` があれば）その鍵の基準の記録を置く。"""
+    """研究の保存先のある世界に、基準の定義と（`place` があれば）その鍵の基準の記録を置く。"""
     world = _aws_world(tmp_path)
     files = {DEFINITION: DEFINITION_BYTES}
     if compute is not None:
@@ -181,7 +183,7 @@ BASELINE_FILES = {"manifest.json": b'{"a": 1}', "search/outcome.json": b'{"b": 2
 
 
 def _put_aws_baseline(world: AwsWorld, experiment: str) -> str:
-    """研究の置き場の正本に基準の実験と run の詳細を置き、一覧のダイジェストを返す。"""
+    """研究の保存先の正本に基準の実験と run の詳細を置き、一覧のダイジェストを返す。"""
     for name, data in BASELINE_FILES.items():
         world.put(f"{_vd(experiment)}/{name}", data)
     world.put(f"runs/{RUN_ID}/manifest.json", b"{}")
@@ -352,7 +354,7 @@ def test_a_complete_mark_for_another_digest_does_not_count(
 def test_a_baseline_that_is_not_b2_is_not_handed_over(
     tmp_path: Path, run_ids: list[tuple[str, ...] | None]
 ) -> None:
-    """B4（止まった。カードの取り出しは止めない）の基準は、置き場に物があっても渡さない。"""
+    """B4（止まった。カードの取り出しは止めない）の基準は、保存先に物があっても渡さない。"""
     world, experiment = _baseline_world(tmp_path, place="aws", phase="B4")
     _put_aws_baseline(world, experiment)
     _to_c4(world)
@@ -398,7 +400,8 @@ def test_a_re_prepared_job_gets_no_baseline(
 
 
 def test_without_a_research_bucket_nothing_is_handed_over(tmp_path: Path) -> None:
-    """研究の置き場が無い実行器（仮置き A3a-12）: 写しも起動の引数も上げる順番も作らない。"""
+    """研究の保存先が無い Voyager Research Engine（仮置き A3a-12）: 写しも起動の引数も上げる順番も
+    作らない。"""
     rig = make_rig(tmp_path)
     rig.world.put_on_main({DEFINITION: DEFINITION_BYTES})
     runner = rig.runner()
@@ -417,8 +420,8 @@ def test_without_a_research_bucket_nothing_is_handed_over(tmp_path: Path) -> Non
 def test_the_disk_release_check_does_not_print_the_launch_without_baseline_line(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """`DISK_LOW` の解除の確かめ（`_disk_enough_for_head`）は起動しないので、「比較の基準の実験を
-    渡さずに起動する」の知らせの行を出さない（PR #517 の残りの小さい指摘）。起動の段の同じ確かめ
+    """`DISK_LOW` の解除の検査（`_disk_enough_for_head`）は起動しないので、「比較の基準の実験を
+    渡さずに起動する」の知らせの行を出さない（PR #517 の残りの小さい指摘）。起動の段の同じ検査
     （`_baseline_copy_plan` を `quiet` なしで呼ぶ）は今までどおり出す。返す計画は同じ。"""
     rig = make_rig(tmp_path)
     runner = rig.runner()
@@ -442,7 +445,7 @@ def test_the_disk_release_check_does_not_print_the_launch_without_baseline_line(
     ]
 
 
-# --- 3. 実行器の 1 歩の中で上げる（仮置き A3a-3 = B） -----------------------------------------
+# --- 3. Voyager Research Engine の 1 歩の中で上げる（仮置き A3a-3 = B） -----------------------
 
 
 #: 物の多い手元の基準（1 歩に上げきれない数）。
@@ -461,7 +464,7 @@ def _queued_world(
 
 
 def _slow_puts(monkeypatch: pytest.MonkeyPatch, world: AwsWorld, seconds: float) -> None:
-    """置き場への書き込み 1 つごとに時計を `seconds` 進める。"""
+    """保存先への書き込み 1 つごとに時計を `seconds` 進める。"""
     original = world.client.put_object
 
     def put_object(**kwargs: Any) -> Mapping[str, Any]:
@@ -612,7 +615,7 @@ def test_a_malformed_queue_entry_is_removed(tmp_path: Path) -> None:
 
 @dataclass
 class Recording:
-    """書き込みの順を残す置き場（中身は手元のディレクトリ）。"""
+    """書き込みの順を残す保存先（中身は手元のディレクトリ）。"""
 
     inner: LocalStore
     writes: list[str] = field(default_factory=list)
@@ -720,7 +723,8 @@ def test_the_share_step_puts_the_shared_copy_and_writes_the_complete_mark_last(
 def test_the_share_step_skips_objects_with_the_same_sha256_after_a_lost_record(
     tmp_path: Path, repo: Path, run_ids: list[tuple[str, ...] | None]
 ) -> None:
-    """控えを失った（実行器が保存の前に止まった）: 同じ SHA-256 の物は上げ直さない。"""
+    """記録を失った（Voyager Research Engine が保存の前に止まった）: 同じ SHA-256 の物は上げ
+    直さない。"""
     first = _bucket(tmp_path)
     pending = _new_pending()
     assert _step(repo, pending, first, out_of_time=True).status == "partial"
@@ -743,7 +747,7 @@ def test_the_share_step_stops_when_out_of_time_after_at_least_one_object(
         1,
         4,
     )
-    # 控えにある物は大きさと更新時刻が同じなら置き場に問い合わせずに飛ばす。
+    # 記録にある物は大きさと更新時刻が同じなら保存先に問い合わせずに飛ばす。
     result = _step(repo, pending, store, out_of_time=True)
     assert (result.uploaded, result.finished) == (1, 2)
     assert len(set(store.writes)) == 2
@@ -808,7 +812,7 @@ def _mac_compute() -> bytes:
 
 
 def _mac_card_world(tmp_path: Path, *, place: str) -> tuple[AwsWorld, str]:
-    """研究の置き場はあるが、カードは Mac で走る世界（基準は `place` で走った B2）。"""
+    """研究の保存先はあるが、カードは Mac で実行する世界（基準は `place` で実行した B2）。"""
     return _baseline_world(tmp_path, place=place, compute=_mac_compute())
 
 
@@ -820,7 +824,7 @@ def _launched_mac(world: AwsWorld) -> dict[str, Any]:
     raise AssertionError(f"Mac の run が起動しない: {world.phase()} {world.reasons()}")
 
 
-#: 研究の置き場の正本の基準の物の大きさの合計（版のディレクトリ ＋ run の詳細 2 つ）。
+#: 研究の保存先の正本の基準の物の大きさの合計（版のディレクトリ ＋ run の詳細 2 つ）。
 COPY_BYTES = sum(len(data) for data in BASELINE_FILES.values()) + len(b"{}") * 2
 
 
@@ -835,7 +839,7 @@ def test_a_mac_card_gets_a_disposable_copy_of_an_aws_baseline_and_it_is_removed_
     for name, data in BASELINE_FILES.items():
         assert (base / _vd(experiment) / name).read_bytes() == data
     assert (base / "runs" / RUN_ID / "result.json").is_file()
-    # 写しの大きさを、その run の見込みに足した（走っている重い処理の残りに数える）。
+    # 写しの大きさを、その run の見込みに足した（実行中の重い処理の残りに数える）。
     card = world.rig.card(CARD_ID)
     trials = int(card["trial_counts"][str(card["version"])])
     assert card["run"]["disk_estimate"] == BYTES_PER_TRIAL * trials + COPY_BYTES
@@ -854,7 +858,7 @@ def test_a_mac_card_waits_under_the_usual_disk_guard_when_the_copy_does_not_fit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, run_ids: list[tuple[str, ...] | None]
 ) -> None:
     """写しの大きさは今の空きの守りの式に足すだけ（決定 A3a-10 = B と、足りないときは待つという
-    人間の答え 2026-12-20）。足りなければ今の守りのとおり起動せず、ほかに走っている処理が無ければ
+    人間の答え 2026-12-20）。足りなければ今の守りのとおり起動せず、ほかに実行中の処理が無ければ
     下限の手前の削除の後に全体の停止（`DISK_LOW`）になる。空きが戻れば写しつきで起動する。"""
     world, experiment = _mac_card_world(tmp_path, place="aws")
     _put_aws_baseline(world, experiment)
@@ -918,7 +922,7 @@ def test_a_mac_card_retries_counting_the_copy_and_launches_with_the_full_copy(
     """大きさを数えられない 1 歩では起動せず、次の 1 歩で数え直す（仮置き A3a-20 の残り = B）。
     2 回失敗した後に数えられれば、3 歩目に写しつきで起動し、試みの回数を消す。"""
     world, experiment = _mac_card_world(tmp_path, place="aws")
-    # 研究の置き場にまだ基準の実験が無い: 大きさを数えられない。
+    # 研究の保存先にまだ基準の実験が無い: 大きさを数えられない。
     notes = _step_until_first_try(world)
     _assert_not_launched(world, tmp_path, notes, 1)
     notes = list(world.rig.step())
@@ -937,13 +941,13 @@ def test_a_mac_card_retries_counting_the_copy_and_launches_with_the_full_copy(
 
 
 def _failing_fetch(monkeypatch: pytest.MonkeyPatch) -> list[int]:
-    """写しを取ってくるところだけを失敗させる（研究の置き場の一覧で大きさは数えられる）。"""
+    """写しを取ってくるところだけを失敗させる（研究の保存先の一覧で大きさは数えられる）。"""
     calls: list[int] = []
 
     def fail(self: Runner, remote: ObjectStore, copy: Any, base: Path) -> None:
         calls.append(1)
         (base / "partial").mkdir(parents=True, exist_ok=True)  # 書きかけ（消されること）
-        raise ToolFailure("置き場に届かない")
+        raise ToolFailure("保存先に届かない")
 
     monkeypatch.setattr(Runner, "_fetch_baseline_copy", fail)
     return calls
@@ -966,8 +970,9 @@ def test_a_mac_card_whose_copy_cannot_be_fetched_launches_with_only_the_reason_a
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, run_ids: list[tuple[str, ...] | None]
 ) -> None:
     """取ってこられない 1 歩・2 歩では起動しない（C3 のまま・起動の印なし）。3 回目も失敗したら、
-    写しの根に理由のファイルだけを置いて `--baseline-root` で渡す（仮置き A3a-20 = B）。比べは
-    「出せない（基準の実験を渡せなかった（理由））」になり、run が終われば写しの根を消す。"""
+    写しのルートディレクトリに理由のファイルだけを置いて `--baseline-root` で渡す（仮置き
+    A3a-20 = B）。比べは「出せない（基準の実験を渡せなかった（理由））」になり、run が終われば写しの
+    ルートディレクトリを消す。"""
     world, experiment = _mac_card_world(tmp_path, place="aws")
     _put_aws_baseline(world, experiment)
     calls = _failing_fetch(monkeypatch)
@@ -984,13 +989,14 @@ def test_a_mac_card_whose_copy_cannot_be_fetched_launches_with_only_the_reason_a
     assert sorted(p.relative_to(base).as_posix() for p in base.rglob("*") if p.is_file()) == [
         reason_file.relative_to(base).as_posix()
     ]
-    reason = "Mac のカードに基準の写しを取ってこられなかった: 取ってこられない: 置き場に届かない"
+    reason = "Mac のカードに基準の写しを取ってこられなかった: 取ってこられない: 保存先に届かない"
     payload = {"schema_version": 1, "experiment": experiment, "reason": reason}
     assert reason_file.read_text(encoding="utf-8") == (
         json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
     )
     assert any("理由のファイルだけを渡して起動する" in note for note in notes), notes
-    # 比べる側は、写しの根でこの理由を読む（文はどちらの道にも当てはまる形。D45 第18節）。
+    # 比べる側は、写しのルートディレクトリでこの理由を読む（文はどちらの道にも当てはまる形。
+    # D45 第18節）。
     found = baseline_source.FileSystemBaselineSource(
         artifacts_root=base, key=_key_view(experiment)
     ).lookup(Variant.STANDARD)
@@ -1009,8 +1015,9 @@ def test_a_mac_card_whose_copy_cannot_be_fetched_launches_with_only_the_reason_a
 def test_a_mac_card_whose_copy_cannot_be_counted_launches_with_only_the_reason_after_the_tries(
     tmp_path: Path, run_ids: list[tuple[str, ...] | None]
 ) -> None:
-    """研究の置き場に基準の実験が無いまま（大きさを数えられないまま）3 回目になっても、理由の
-    ファイルだけの根を渡して起動する（仮置き A3a-20 = B。数えられないときも同じ扱い）。"""
+    """研究の保存先に基準の実験が無いまま（大きさを数えられないまま）3 回目になっても、理由の
+    ファイルだけのルートディレクトリを渡して起動する（仮置き A3a-20 = B。数えられないときも同じ
+    扱い）。"""
     world, experiment = _mac_card_world(tmp_path, place="aws")
     _step_until_first_try(world)
     world.rig.step()
@@ -1022,7 +1029,7 @@ def test_a_mac_card_whose_copy_cannot_be_counted_launches_with_only_the_reason_a
     )
     assert payload["experiment"] == experiment and payload["schema_version"] == 1
     assert payload["reason"].startswith(
-        "Mac のカードに基準の写しを取ってこられなかった: 大きさを数えられない: 研究の置き場に"
+        "Mac のカードに基準の写しを取ってこられなかった: 大きさを数えられない: 研究の保存先に"
     )
     assert world.phase() == "C4"
 
@@ -1100,10 +1107,10 @@ def test_a_refused_mac_launch_also_removes_the_copy(
     assert not (tmp_path / "workcopy" / "private" / f"{CARD_ID}--baseline").exists()
 
 
-# --- 5. 共有の写しの置き場を run や実験と取り違えない（仮置き A3a-1 = C） -----------------------
+# --- 5. 共有の写しの保存先を run や実験と取り違えない（仮置き A3a-1 = C） -----------------------
 
 
-#: 共有の写しの置き場の人工のダイジェスト。
+#: 共有の写しの保存先の人工のダイジェスト。
 SHARED_DIGEST = "e" * 64
 
 
@@ -1125,8 +1132,8 @@ def _shared_area_keys() -> list[str]:
 def test_the_shared_area_is_under_runs_and_names_no_run_or_experiment() -> None:
     prefix = shared_baseline_prefix(EXPERIMENT, SHARED_DIGEST)
     top, area = prefix.split("/")[:2]
-    assert top == "runs"  # 研究の置き場の `runs/` の下（人間の決定 2026-12-20 = C）
-    assert not is_run_id(area)  # run の詳細の置き場と取り違えない（手元・S3 の片づけ）
+    assert top == "runs"  # 研究の保存先の `runs/` の下（人間の決定 2026-12-20 = C）
+    assert not is_run_id(area)  # run の詳細の保存先と取り違えない（手元・S3 の片づけ）
     assert f"{area}/" != EXPERIMENTS_PREFIX.split("/", 1)[1] + "/"
     for key in _shared_area_keys():
         assert not is_binding_record(key), key
@@ -1188,8 +1195,8 @@ def test_the_binding_mirror_ignores_the_shared_area(tmp_path: Path) -> None:
 
 
 def test_the_migration_tool_routes_the_shared_area_to_the_same_name() -> None:
-    """移す道具は手元の `runs/` の下を名前のまま研究の置き場へ移す（共有の写しは手元に置かない
-    が、置かれても実行器の状態・最終検証の詳細とは取り違えない）。"""
+    """移すツールは手元の `runs/` の下を名前のまま研究の保存先へ移す（共有の写しは手元に置かない
+    が、置かれても Voyager Research Engine の状態・最終検証の詳細とは取り違えない）。"""
     facts = RouteFacts(swap_table=lambda _version: False, final_run=lambda _run: False)
     for key in _shared_area_keys():
         assert classify(key, facts=facts) == (Route(RESEARCH, key, "runs"),), key

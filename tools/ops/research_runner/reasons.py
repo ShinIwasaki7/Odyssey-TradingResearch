@@ -93,7 +93,7 @@ class Action(Enum):
     LEDGER_REDO = "台帳の検査からやり直す（T39 → C6）"
     REWRITE_REPORT = "報告をもう一度書き直させる（T39 → C8）"
     REDO_REVIEW = "審査をやり直す（T39 → C10）"
-    RECHECK = "確かめをやり直す（T39）"
+    RECHECK = "検査をやり直す（T39）"
     FINAL_RECOVERED = "回復した後に続ける"
     FINAL_RESTART = "状態 A なので最終検証を起動し直す"
     RETRY_MERGE = "確かめ直して merge を頼み直す（時計を 0 から）"
@@ -752,7 +752,7 @@ _ROWS: Final = (
         "候補の固定の前の検査で止まった",
         (
             Option("止めたまま（推奨）", "人間が状態を確かめる", Action.KEEP),
-            Option("確かめをやり直す", "固定の前の検査からやり直す", Action.RECHECK),
+            Option("検査をやり直す", "固定の前の検査からやり直す", Action.RECHECK),
             _END_CARD,
         ),
     ),
@@ -763,7 +763,7 @@ _ROWS: Final = (
         "最終検証の手前で、メインの worktree が汚れている・origin と食い違う（1 日待った）",
         (
             Option("止めたまま（推奨）", "人間がメインの worktree を確かめる", Action.KEEP),
-            Option("確かめをやり直す", "メインの worktree の検査からやり直す", Action.RECHECK),
+            Option("検査をやり直す", "メインの worktree の検査からやり直す", Action.RECHECK),
             Option("このカードを終える", "最終検証の前だけ選べる。カードを終える", Action.END_CARD),
         ),
     ),
@@ -781,7 +781,7 @@ _ROWS: Final = (
                 Action.KEEP,
             ),
             Option(
-                "確かめをやり直す",
+                "検査をやり直す",
                 "記録をもう一度確かめ、止まる物が無ければ最終検証を始める。あれば、"
                 "また止まって問う",
                 Action.RECHECK,

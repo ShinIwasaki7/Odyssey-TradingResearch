@@ -1,4 +1,4 @@
-"""確かめ・審査・関所 1・最終検証の段（表 2-1 の C9〜C12）と、止まる理由の扱い（D25 §4.6.1・§4.7）。
+"""検査・審査・関所 1・最終検証の段（表 2-1 の C9〜C12）と、止まる理由の扱い（D25 §4.6.1・§4.7）。
 
 状態のファイルを直接置いて、その段から「1 歩」を進める（人工の世界。成績は扱わない）。
 """
@@ -75,7 +75,7 @@ def _reasons(rig: Rig) -> set[str]:
     return {item["reason"] for item in rig.card(CARD_ID)["reasons"]}
 
 
-# --- C9 確かめ中 ----------------------------------------------------------------------
+# --- C9 報告の検査中 --------------------------------------------------------------------
 
 
 def test_the_gate_failure_rejects_the_card(rig: Rig) -> None:
@@ -96,7 +96,7 @@ def _gate_events(rig: Rig) -> list[dict[str, Any]]:
 def test_an_empty_prereg_record_is_named_when_the_gate_rejects(
     rig: Rig, commits: dict[str, str]
 ) -> None:
-    """控えが空で棄却したら、原因をログと出来事の記録に 1 行ずつ残す（決定 D46-U37）。棄却・数え・
+    """記録が空で棄却したら、原因をログと出来事の記録に 1 行ずつ残す（決定 D46-U37）。棄却・数え・
     問いは変えず、知らせの issue は出さない。空でなければ何も足さない。"""
     _inject(rig, "C9", place="taken", prereg_commits=commits)
     rig.gate.passed = False
@@ -110,7 +110,7 @@ def test_an_empty_prereg_record_is_named_when_the_gate_rejects(
         empty
     )
     assert not empty or events[1]["versions"] == empty
-    assert sum("控えが空" in note for note in notes) == bool(empty)
+    assert sum("記録が空" in note for note in notes) == bool(empty)
     assert not [issue for issue in rig.world.issues.values() if issue.label == "runner-notice"]
 
 
@@ -118,7 +118,7 @@ def test_a_git_failure_in_the_gate_asks_instead_of_rejecting(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """関門の git 自体の失敗: 1 回やり直し、2 回目でカードを止めて問う（棄却しない。決定 D46-U28）。
-    「1」と答えると、関門の確かめからやり直す。"""
+    「1」と答えると、関門の検査からやり直す。"""
     _inject(rig, "C9", place="taken")
     before = rig.state()["reject_streak"]
 
@@ -154,7 +154,7 @@ def test_the_verifier_rewrites_once_then_rejects(rig: Rig) -> None:
 
 
 class _NoWorkers:
-    """定義が無い作業役（`WorkerUnavailable`）。"""
+    """定義が無いエージェント（`WorkerUnavailable`）。"""
 
     def launch(self, request: WorkerRequest) -> None:
         raise WorkerUnavailable(f"試験: 作業役 {request.role} の定義が無い")
@@ -172,7 +172,7 @@ class _NoGate:
 
 
 def test_the_worker_not_yet_available_is_a_tool_failure(rig: Rig) -> None:
-    """作業役の定義が無ければ道具の失敗（1 回やり直した後に停止）。"""
+    """エージェントの定義が無ければツールの失敗（1 回やり直した後に停止）。"""
     _inject(rig, "C8", place="taken")
     runner = rig.runner()
     ports = runner.ports
@@ -316,7 +316,7 @@ def test_a_fixation_pr_that_failed_ci_resolves_when_it_is_merged(rig: Rig) -> No
     rig.step()
     fix = next(pr for pr in rig.world.prs.values() if pr.branch.startswith("candidate-fix/"))
     fix.forced_fail = 2
-    rig.step()  # 1 回目: 走らせ直す
+    rig.step()  # 1 回目: 再実行する
     rig.step()  # 2 回目: 停止
     assert _phase(rig) == "C13" and _reasons(rig) == {"CI_FAILED"}
     rig.world.merge(fix.number)  # 人間が直して merge した
@@ -336,7 +336,7 @@ def test_the_main_checkout_must_be_clean_and_on_main(rig: Rig) -> None:
     assert not rig.procs.spawned and not _reasons(rig)
     rig.step(minutes=25 * 60)  # 1 日待っても直らない（仮置き 32）
     assert _reasons(rig) == {"MAIN_CHECKOUT_NOT_READY"}
-    # 人間が主の作業木を直して「確かめ直す」: 予約を戻して最終検証を起動する。
+    # 人間がメインの worktree を直して「検査をやり直す」: 予約を戻して最終検証を起動する。
     rig.world.main_clean = True
     rig.world.answer(rig.world.issue_for("MAIN_CHECKOUT_NOT_READY").number, "2")
     rig.step()
@@ -346,7 +346,7 @@ def test_the_main_checkout_must_be_clean_and_on_main(rig: Rig) -> None:
 
 
 def test_a_review_ledger_check_failure_is_redone_as_a_review_record(rig: Rig) -> None:
-    """審査の行のコミットで台帳の確かめが落ちても、「確かめからやり直す」は審査の行の要求を
+    """審査の行のコミットで台帳の検査が落ちても、「検査からやり直す」は審査の行の要求を
     出し直し、入った後に審査の結果（進める → 関所 1）に従う。"""
     _inject(rig, "C10", reservations=["review"])
     rig.step()
@@ -416,7 +416,7 @@ def test_a_ledger_check_failure_stops_the_card_and_everything(rig: Rig) -> None:
     assert "LEDGER_CHECK_FAILED" in {item["reason"] for item in rig.state()["reasons"]}
     issue = rig.world.issue_for("LEDGER_CHECK_FAILED")
     rig.evaluation.ledger_code = 0
-    rig.world.answer(issue.number, "2")  # 確かめからやり直す
+    rig.world.answer(issue.number, "2")  # 検査からやり直す
     for _ in range(3):
         rig.step()
     assert "LEDGER_CHECK_FAILED" not in {item["reason"] for item in rig.state()["reasons"]}
@@ -436,9 +436,9 @@ def test_a_research_policy_before_version_five_stops_the_intake(rig: Rig) -> Non
 
 
 def test_a_registry_whose_current_version_is_four_stops_everything(rig: Rig) -> None:
-    """登録の前の振る舞い（仮置き 2）: 試験の中で作った登録簿から第 5 版の行を外し、現行を第 4 版に
-    すると、既定の下限（第 5 版）のまま何も起動せずに全体を止める（PR #198 で本物の登録簿は第 5 版が
-    現行になったので、登録の前の形は試験の中で作る）。"""
+    """登録の前の振る舞い（仮置き 2）: テストの中で作った登録簿から第 5 版の行を外し、現行を
+    第 4 版にすると、既定の下限（第 5 版）のまま何も起動せずに全体を止める（PR #198 で本物の登録簿は
+    第 5 版が現行になったので、登録の前の形はテストの中で作る）。"""
     registry = rig.world.workspace / "configs/policies/research/registry.yaml"
     lines = registry.read_text(encoding="utf-8").splitlines(keepends=True)
     # 第 7 版の登録（D50 第11節の PR 6）の後は、第 5 版〜第 7 版の行を外して現行を第 4 版にする。
@@ -476,11 +476,12 @@ def test_ending_a_running_card_terminates_its_process_groups(rig: Rig) -> None:
 
 
 class _Crash(BaseException):
-    """実行器のプロセスが途中で止まった（停電・強制終了の代わり。`ToolFailure` ではない）。"""
+    """Voyager Research Engine のプロセスが途中で止まった（停電・強制終了の代わり。`ToolFailure`
+    ではない）。"""
 
 
 def _fail_first_push(monkeypatch: pytest.MonkeyPatch, prefix: str) -> dict[str, int]:
-    """`prefix` の枝への最初の push だけを一時的に失敗させる。"""
+    """`prefix` のブランチへの最初の push だけを一時的に失敗させる。"""
     from tests.fixtures.research_runner import FakeGit
     from tools.ops.hypothesis_cards.repo import ToolFailure
 
@@ -523,8 +524,8 @@ def test_a_final_record_pr_is_sent_again_after_a_failed_push(
 def test_a_fixation_record_pr_is_sent_again_after_a_failed_push(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """固定の記録の PR の push が一時的に失敗しても、固定の前の確かめを走らせ直さずに、同じ
-    コミットを送り直す（固定の記録は作業木から消した後なので、作り直せない）。"""
+    """固定の記録の PR の push が一時的に失敗しても、固定の前の検査を実行し直さずに、同じ
+    コミットを送り直す（固定の記録は worktree から消した後なので、作り直せない）。"""
     _inject(rig, "C11")
     rig.step()
     record = rig.world.exec_dir / "research/candidate_fixes" / ("a" * 64) / "1" / "1.yaml"
@@ -560,8 +561,9 @@ def test_a_gate_failure_is_not_forgotten_after_a_failed_push(
 def test_a_detached_process_whose_pid_was_not_saved_is_found_by_its_pid_file(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """切り離した処理の PID を状態に保存する前に実行器が止まっても、包みの `pid.txt` から生きて
-    いるとわかり、猶予の 10 分の後も消えたと扱わない（Codex 3 巡目の指摘 3）。"""
+    """切り離した処理の PID を状態に保存する前に Voyager Research Engine が止まっても、包みの
+    `pid.txt` から生きているとわかり、猶予の 10 分の後も消えたと扱わない（Codex 3 巡目の
+    指摘 3）。"""
     from tests.fixtures.research_runner import FakeProcs
 
     _inject(rig, "C10", reservations=["review"])

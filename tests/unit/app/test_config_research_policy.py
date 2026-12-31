@@ -1,7 +1,7 @@
 """研究ポリシーファイル（版 1・2・3）と版の登録簿の読込（D07 §20.2、D09 §6.1・§7.1・§10.9）。
 
-段階5 実装 PR 1。版 3 は値が未決定（D09 §17.3 の Q19〜Q32）なので、試験用の版 3 をテストの中で
-作る（`tests/fixtures/evaluation/research_policies.py`。リポジトリの登録簿には載せない）。
+段階5 実装 PR 1。版 3 は値が未決定（D09 §17.3 の Q19〜Q32）なので、テスト用の版 3 をテストの中
+で作る（`tests/fixtures/evaluation/research_policies.py`。リポジトリの登録簿には載せない）。
 """
 
 from __future__ import annotations
