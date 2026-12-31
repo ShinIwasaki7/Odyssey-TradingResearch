@@ -605,8 +605,8 @@ def test_the_weekly_summary_counts_bypassed_and_unverified_merges() -> None:
     from tools.ops.research_runner.texts import WeeklyCounts, weekly_body
 
     quiet = weekly_body(start="a", end="b", counts=WeeklyCounts())
-    assert "merge の後の確かめ" not in quiet
+    assert "merge の後の検証" not in quiet
     noisy = weekly_body(
         start="a", end="b", counts=WeeklyCounts(merges_bypassed=1, merges_unverified=2)
     )
-    assert "merge の後の確かめ: 迂回 1、確かめられなかった 2" in noisy
+    assert "merge の後の検証: 迂回 1、確かめられなかった 2" in noisy

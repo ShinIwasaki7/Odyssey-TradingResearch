@@ -110,7 +110,10 @@ def test_the_written_axis_parameter_must_be_the_first_grid_value() -> None:
 def test_ai_cards_need_a_read_scope_inside_the_bundle() -> None:
     data = card_data(mouth="ai")
     parse_card(card_bytes(data), allowed_read_paths={"ledger/trial_ledger.jsonl"})
-    assert any("読む束" in item for item in _problems(data, allowed_read_paths={"other"}))
+    assert any(
+        "エージェント入力用ディレクトリ" in item
+        for item in _problems(data, allowed_read_paths={"other"})
+    )
     del data["read_scope"]
     assert any("read_scope" in item for item in _problems(data))
 

@@ -130,7 +130,7 @@ def test_each_definition_names_its_outputs_and_the_bundle(name: str) -> None:
     for output in OUTPUTS[name]:
         assert output in body
     assert "manifest.json" in body
-    assert "束の外を探さない" in body
+    assert "エージェント入力用ディレクトリの外を探さない" in body
 
 
 def test_the_analyst_knows_both_stages_it_is_launched_for() -> None:

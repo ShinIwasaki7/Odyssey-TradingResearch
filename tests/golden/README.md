@@ -14,6 +14,10 @@ PR 1-1。幅の表を使う run の 1 本は D50 の実装 PR 3）。比べる�
 
 ## 更新の記録
 
+- 2026-12-29（エージェントの定義と Voyager Research Engine の文の古い呼び名を、用語辞書 `docs/glossary.md` の語に置き換える PR。人間の決定 2026-12-29）: 探索の報告の行の名前「得意な局面の確かめ」を「得意な局面の検証」に変えたので、`search/expected/` と `search/expected_trending/` の `search_v5`・`search_v6_swap`・`search_v6_swap_mixed` の 12 ファイルと、`search/expected_both/` の `search_meets` の 2 ファイルを取り直した。違いは 2 種類だけ:
+  - 報告 `*_report.md`（7 ファイル）: この行の名前（1 ファイルに 1 行ずつ。両方の組を計算する `search_meets` だけ 2 行）。
+  - 保存物の一覧（`.json` の 7 ファイル）: `report.md` のダイジェスト 1 つずつ。ほかのファイルのダイジェストと試行台帳は変わっていない。
+  前の期待値の行の名前だけを置き換えて、報告の全文とダイジェストを先に作り、プログラムの出力がそれと一致することを確かめた。
 - 2026-12-29（`src/` の古い呼び名を、用語辞書 `docs/glossary.md` の語に置き換える PR。人間の決定 2026-12-29）: 出力の文の呼び名だけが変わったので、36 ファイルを取り直した。違いは 3 種類だけ:
   - `cli/expected/surface.json` と `cli/expected/help.txt`: 引数とコマンドの help の文 35 個（と、それに伴う help.txt の折り返し）。引数の名前・既定値・終了コードは変わっていない。
   - `search/expected/` と `search/expected_trending/` の報告 `*_report.md`（14 ファイル）: 「走り終えた」→「実行し終えた」、「走らせた」→「実行した」の 2 種類。

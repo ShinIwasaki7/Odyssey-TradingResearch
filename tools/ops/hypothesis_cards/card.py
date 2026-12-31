@@ -6,11 +6,12 @@
 本モジュールは第3.5節の検査 1（書式。`CARD_FORMAT`）を当てる:
 
 - 項目・型・語彙（第3.1節の表）、識別子の形と `<口の 1 文字>-<created_at の日付>-<title>` の一致、
-  ファイル名との一致（置き場のパスを渡したとき）。
+  ファイル名との一致（保存先のパスを渡したとき）。
 - 自由文（`prediction`・`inspiration`）に数字（Unicode の数字の分類 N。半角・全角を含む）が無い
   （仮置き 6）。`rule` の中の数は、戦略のパラメータか格子の値に現れる数だけ（仮置き 6）。
 - 格子の軸のパラメータを戦略に書いたなら、その値は格子の先頭の値（第3.1節の `strategy` の行）。
-- AI の口は `read_scope` を必ず書き、読む束の一覧が渡されたらその中のパスだけ（第5.2節）。
+- AI の口は `read_scope` を必ず書き、エージェント入力用ディレクトリの一覧が渡されたらその中の
+  パスだけ（第5.2節）。
 - 書式の版（D30 §3.2、D30 の仮置き 21〜23）: 版 1 と版 2 を受ける。版 2 = 版 1 の全項目 ＋
   `request`（人間が書いた日本語の原文。空でない文字列で必須）。版 2 は人間の口だけで、AI の口の
   版 2 は落とす。版 1 に `request` を書いたら書式に無い項目として落とす。`request` は人間の文を
@@ -18,16 +19,17 @@
   見る）の外に置く。
 - 書式の版 3（D47 §3、決定 D47-P2・D47-P3・D47-P4。D47 の実装 PR 1）: 版 3 = 版 1 の全項目 ＋
   理由の欄 `rationale`（3 つの文。両方の口で必須）＋ 種類の札 `idea_kind`（6 つの語彙の 1 つ。両方の
-  口で必須）＋ 発想の識別子 `idea_id`（AI の口だけ・任意。実行器が付ける。D47 §6）＋ `request`
-  （人間の口だけ必須。AI の口には書けない）。理由の欄の 3 つの文は、空でない・数字が無い・互いに同じ
-  文でない・`rule`・`prediction`・`inspiration` と同じ文でない、までを見る（文の質は人が読む）。
-  版 1・2 は過去のカードのために有効のまま。**新しく足すカード**（`new_card=True`。発想役のカードの
-  受け取りと、カードを置く前の `check`）には版 3 を求める。理由の欄・種類の札・発想の識別子は
-  生成の道具が写さず、重なりの検査（正規化。戦略だけを見る）の外。
+  口で必須）＋ 発想の識別子 `idea_id`（AI の口だけ・任意。Voyager Research Engine が付ける。
+  D47 §6）＋ `request`（人間の口だけ必須。AI の口には書けない）。理由の欄の 3 つの文は、空でない・
+  数字が無い・互いに同じ文でない・`rule`・`prediction`・`inspiration` と同じ文でない、
+  までを見る（文の質は人が読む）。版 1・2 は過去のカードのために有効のまま。**新しく足すカード**
+  （`new_card=True`。発想役のカードの受け取りと、カードを置く前の `check`）には版 3 を求める。
+  理由の欄・種類の札・発想の識別子は生成のツールが写さず、重なりの検査（正規化。戦略だけを見る）の
+  外。
 - 書式の版 4（D45 §4.2・§19、実装 B-1）: 版 4 = 版 3 の全項目 ＋ 段の一覧 `stages` か、段を書けない
   理由の 1 文 `no_stages_reason` のどちらか 1 つ（両方の口で必須。形は `stage_format`）。
-  読むだけで、**新しく足すカードに求める版は 3 のまま**（押し目の実例（B-4）が走り終わるまで版 4 は
-  受け取らない。人間の決定 2026-12-24）。段の欄も生成の道具が写さず、重なりの検査の外。
+  読むだけで、**新しく足すカードに求める版は 3 のまま**（押し目の実例（B-4）の実行が終わるまで
+  版 4 は受け取らない。人間の決定 2026-12-24）。段の欄も生成のツールが写さず、重なりの検査の外。
 
 カードの YAML は設定ファイルと同じ安全な読込（重複キー・anchor・alias・merge key を拒む。
 `app.config.loader`）で読む。
@@ -95,7 +97,7 @@ STAGES_SCHEMA_VERSION: Final = 4
 #: 理由の欄・種類の札を持つ版の全部。
 RATIONALE_SCHEMA_VERSIONS: Final = (RATIONALE_SCHEMA_VERSION, STAGES_SCHEMA_VERSION)
 #: 新しく足すカードに求める版（D47 §3.2、決定 D47-P3）。版 4 への切り替えは、押し目の実例（B-4）が
-#: 走り終わった後の小さい PR で、書き手への指示と一緒に行う（D45 §19 の決定）。
+#: 終わった後の小さい PR で、書き手への指示と一緒に行う（D45 §19 の決定）。
 LATEST_SCHEMA_VERSION: Final = RATIONALE_SCHEMA_VERSION
 #: 理由の欄の 3 つの文（D47 §3.1、決定 D47-P2）の項目の名前と、人に見せる名前。
 RATIONALE_KEYS: Final = ("counterparty", "persistence", "falsification")
@@ -113,8 +115,8 @@ IDEA_KINDS: Final[Mapping[str, str]] = {
     "CARRY": "キャリー",
     "OTHER": "その他",
 }
-#: 発想の識別子の形（D47 §6.2。AI の口だけ・任意で、実行器が付ける）。付け方と形の正本は D47 の
-#: 実装 PR 4（D47 §11.1 の 3）。この PR は英小文字・数字・`-` の 3〜64 字だけを見る
+#: 発想の識別子の形（D47 §6.2。AI の口だけ・任意で、Voyager Research Engine が付ける）。付け方と形の
+#: 正本は D47 の実装 PR 4（D47 §11.1 の 3）。この PR は英小文字・数字・`-` の 3〜64 字だけを見る
 #: （D47 §11.2 の PR1-7。2026-12-17 に人間が決定）。
 IDEA_ID_PATTERN: Final = re.compile(r"^[a-z0-9][a-z0-9-]{2,63}$")
 #: 口の値と識別子の 1 文字（D23 §5.1、仮置き 4）。
@@ -131,7 +133,7 @@ SYMBOLS: Final = frozenset(
     {"AUDJPY", "AUDUSD", "EURJPY", "EURUSD", "GBPJPY", "GBPUSD", "USDCHF", "USDJPY"}
 )
 #: カードの `strategy` に書く D04 の宣言の本体（第3.1節）。`schema_version`・`strategy_id`・
-#: `version` は生成の道具が入れる。
+#: `version` は生成のツールが入れる。
 STRATEGY_KEYS: Final = (
     "entry_policy",
     "opportunity_validity",
@@ -209,7 +211,7 @@ class Card:
     `request` は版 2 と版 3 の人間の口の人間の原文（ほかは `None`）。`rationale`・`idea_kind` は
     版 3 の理由の欄と種類の札、`idea_id` は版 3 の AI の口の発想の識別子（無ければ `None`。D47
     §3.2）。`stages`・`no_stages_reason` は版 4 の段の一覧と、段を書けない理由（どちらか 1 つ。版
-    1〜3 はどちらも `None`。D45 §19）。生成の道具はどれも写さない（生成物は同じ戦略と格子の版 1 の
+    1〜3 はどちらも `None`。D45 §19）。生成のツールはどれも写さない（生成物は同じ戦略と格子の版 1 の
     カードと同じ）。
     """
 
@@ -407,7 +409,7 @@ def _strategy(data: Mapping[str, Any], problems: list[str]) -> Mapping[str, Any]
     if extra:
         problems.append(
             f"`strategy`: 書式に無い項目（{', '.join(map(str, extra))}。"
-            "`schema_version`・`strategy_id`・`version` は生成の道具が入れる）"
+            "`schema_version`・`strategy_id`・`version` は生成のツールが入れる）"
         )
     components = strategy.get("components")
     if not isinstance(components, list) or not components:
@@ -481,7 +483,10 @@ def _read_scope(
             if path.startswith("/") or "\\" in path or ".." in path.split("/"):
                 problems.append(f"`read_scope`: 相対パスでない（{path!r}）")
             elif allowed is not None and path not in allowed:
-                problems.append(f"`read_scope`: 読む束の一覧に無いパス（{path!r}。第5.2節）")
+                problems.append(
+                    f"`read_scope`: エージェント入力用ディレクトリの一覧に無いパス（{path!r}。"
+                    "第5.2節）"
+                )
     return scope
 
 
@@ -573,9 +578,9 @@ def parse_card(
 
     `path` を渡すと、ファイル名（拡張子 `.yaml` を除く）がカードの識別子と同じことも確かめる。
     `allowed_read_paths` を渡すと、`read_scope` がその中のパスだけであることを確かめる（発想役の
-    読む束の一覧。第5.2節）。`new_card` は新しく足すカード（発想役のカードの受け取りと、カードを
-    置く前の `check`）で、版 3 を求める（D47 §3.2、決定 D47-P3）。段 1 の取り出しは版 1〜4 を
-    受ける（決定 D47-P11、D45 §19）。合わなければ `CardFormatError`。
+    エージェント入力用ディレクトリの一覧。第5.2節）。`new_card` は新しく足すカード（発想役のカードの
+    受け取りと、カードを置く前の `check`）で、版 3 を求める（D47 §3.2、決定 D47-P3）。
+    段 1 の取り出しは版 1〜4 を受ける（決定 D47-P11、D45 §19）。合わなければ `CardFormatError`。
     """
     try:
         text = raw.decode("utf-8")

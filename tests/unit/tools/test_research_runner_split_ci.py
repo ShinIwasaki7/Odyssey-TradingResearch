@@ -142,9 +142,9 @@ _CELLS: list[tuple[str, str, list[Row], bool, str | None]] = [
     ("起動していない", "落ち", [], True, None),
     ("起動していない", "待ち", [], False, "wait"),
     ("起動していない", "ほか", [], False, "end"),
-    ("走っている", "落ち", ONE_DOWN, True, "wait"),
-    ("走っている", "待ち", ONE_DOWN, False, "wait"),
-    ("走っている", "ほか", ONE_DOWN, False, "wait"),
+    ("実行中", "落ち", ONE_DOWN, True, "wait"),
+    ("実行中", "待ち", ONE_DOWN, False, "wait"),
+    ("実行中", "ほか", ONE_DOWN, False, "wait"),
     # 終わった: 今の読み方のまま（合格と落ちの両方を見る）。
     ("終わった・合格", "落ち", _split(FIRST, 18, PASSED, "SUCCESS"), True, None),
     ("終わった・合格", "待ち", _split(FIRST, 18, PASSED, "SUCCESS"), False, "wait"),
@@ -199,7 +199,7 @@ def test_the_summary_is_pending_while_the_shards_run_and_missing_before_they_sta
 
 
 def test_a_finished_summary_does_not_end_the_run_while_another_row_is_unsettled() -> None:
-    """まとめ役が終わっていても、同じ実行に終わっていない行があれば「走っている」（第15.2節の表の
+    """まとめ役が終わっていても、同じ実行に終わっていない行があれば「実行中」（第15.2節の表の
     「終わった」の後半）。"""
     for state in ("QUEUED", "IN_PROGRESS"):
         rollup = [*_split(FIRST, 18, ("SUCCESS", "SUCCESS", state), "FAILURE"), _ledger("SUCCESS")]
@@ -314,8 +314,8 @@ def test_a_different_shard_count_still_reads_as_a_failure(rig: Rig) -> None:
 
 
 def test_the_single_job_reading_does_not_change() -> None:
-    """ジョブが 1 つの形の一覧（本体の CI 0〜2 本 × 台帳 0〜1 本の、すべての様子の組）で、「走って
-    いる」の読みを足す前の読み（一覧のすべてを検査ごとに読む）と同じになる。"""
+    """ジョブが 1 つの形の一覧（本体の CI 0〜2 本 × 台帳 0〜1 本の、すべての様子の組）で、「実行中」
+    の読みを足す前の読み（一覧のすべてを検査ごとに読む）と同じになる。"""
     states = ("SUCCESS", "FAILURE", "CANCELLED", "SKIPPED", "QUEUED", "IN_PROGRESS")
     times = ("00:18:53", "00:20:15", "")
     single = [
@@ -424,7 +424,7 @@ def test_a_stale_failure_without_a_close_keeps_the_usual_text(rig: Rig) -> None:
     assert "2. 確かめ直して merge を頼み直す —" in issue.body
 
 
-# --- 受入 7: 「起動していない」と「走っている」が入れ替わると、時計は 0 から（決定 46） -----------
+# --- 受入 7: 「起動していない」と「実行中」が入れ替わると、時計は 0 から（決定 46） -----------
 
 
 def test_the_clock_restarts_when_the_body_starts_or_disappears(rig: Rig) -> None:

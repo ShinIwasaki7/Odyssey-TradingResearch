@@ -1,37 +1,39 @@
-"""作業役の起動の実物と出力の検査（D25 §5.1・§5.2・§5.6、決定 176・177・237）。
+"""エージェントの起動の実物と出力の検査（D25 §5.1・§5.2・§5.6、決定 176・177・237）。
 
 **起動**（`ClaudeWorkers.launch`）:
 
 1. 役の定義（`origin/main` の `.claude/agents/<定義>.md`。PR #200）を読む。無ければ
-   `WorkerUnavailable`（実行器は道具の失敗として 1 回やり直して止まる）。
-2. 読む束の計画を作り、許可の一覧で確かめる（`bundle.check_plan`）。一覧の外が要れば、何も写さずに
-   `BundleOutOfScope`（`SEALED_NEEDED`）。
-3. 起動のコマンドを組み立て、許可の一覧（`commands.unlisted_command`。`Runner._spawn` と同じ確かめ）
+   `WorkerUnavailable`（Voyager Research Engine はツールの失敗として 1 回やり直して止まる）。
+2. エージェント入力用ディレクトリの計画を作り、許可の一覧で確かめる（`bundle.check_plan`）。
+   一覧の外が要れば、何も写さずに `BundleOutOfScope`（`SEALED_NEEDED`）。
+3. 起動のコマンドを組み立て、許可の一覧（`commands.unlisted_command`。`Runner._spawn` と同じ検査）
    に当てる。無ければ起動せずに `CommandNotAllowed`（`COST_RISK`）。
-4. 束を写し、束をカレントディレクトリにして、切り離した小さな包み（`Processes.spawn`）で
+4. エージェント入力用ディレクトリを写し、エージェント入力用ディレクトリをカレントディレクトリ
+   にして、切り離した小さな包み（`Processes.spawn`）で
    `claude -p <起動の文> --agent <定義> --permission-mode dontAsk --output-format json …` を
-   起動する。
-   道具は `--tools Read,Glob,Grep,Write` に絞り、確認なしで許すのは束の中の読み取り
-   `Read(./**)` と `out/` への書き込み `Edit(./out/**)` だけ（D25 §5.2、#200 の仮置き 8。
-   書き込みの規則は Claude Code では `Edit(...)` が `Write` にも当たる）。コマンドの実行（Bash）・
-   ネットワーク・ほかのエージェントの起動は道具の一覧に無い。MCP の道具も、利用者・手元の
-   設定（束の外の読み取りの許可を含みうる）も読まない（`--strict-mcp-config`・
-   `--setting-sources project`。本 PR の仮置き G2）。
+   起動する。ツールは `--tools Read,Glob,Grep,Write` に絞り、確認なしで許すのはエージェント入力用
+   ディレクトリの中の読み取り `Read(./**)` と `out/` への書き込み `Edit(./out/**)` だけ（D25 §5.2、
+   #200 の仮置き 8。書き込みの規則は Claude Code では `Edit(...)` が `Write` にも当たる）。
+   コマンドの実行（Bash）・ネットワーク・ほかのエージェントの起動はツールの一覧に無い。
+   MCP のツールも、利用者・手元の設定（エージェント入力用ディレクトリの外の読み取りの許可を
+   含みうる）も読まない（`--strict-mcp-config`・`--setting-sources project`。本 PR の仮置き G2）。
 5. 上限（後追いの PR）: やり取りの回数（`--max-turns`）と壁時計の時間（包みの
    `--timeout-seconds`）を `configs/runner/workers.yaml`（`origin/main` の時点）から読む。自動の
    記憶（MEMORY.md）を読ませない環境変数 `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` と、CLAUDE.md を
-   読ませない環境変数 `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1`（人間の決定 250）を作業役にだけ足す。
-6. 束を写した直後に、束の `out/` の外の全部（`manifest.json`・定義を含む）の一覧とハッシュを束の
-   **外**（`runs/runner/workers/<起動の識別子>/bundle_listing.json`）に控える。
+   読ませない環境変数 `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1`（人間の決定 250）をエージェントにだけ足す。
+6. エージェント入力用ディレクトリを写した直後に、エージェント入力用ディレクトリの `out/` の外の全部
+   （`manifest.json`・定義を含む）の一覧とハッシュをエージェント入力用ディレクトリの**外**
+   （`runs/runner/workers/<起動の識別子>/bundle_listing.json`）に記録する。
 
-**様子と出力の検査**（`poll`。D25 §5.6）: 終わったら、まず束を控えと比べ、次に結果の JSON の
-終わり方（成功・誤り・利用上限・回数の上限・時間切れ）を読み、作業役の文の中身は `out/` の
-ファイルとして形を検査する（中身の良し悪しは判断しない）。
+**様子と出力の検査**（`poll`。D25 §5.6）: 終わったら、まずエージェント入力用ディレクトリを記録と
+比べ、次に結果の JSON の終わり方（成功・誤り・利用上限・回数の上限・時間切れ）を読み、エージェントの
+文の中身は `out/` のファイルとして形を検査する（中身の良し悪しは判断しない）。
 
-- 束の `out/` の外が控えと違う（写しが変わった・消えた、ファイルやディレクトリが増えた・消えた。
-  束の直下と `.claude/` も見る）→ 境目の破れ（`BOUNDARY_BROKEN`）。終わり方にかかわらず出力を
-  使わず、実行器はやり直さずに全体を止める（人間の決定 245）。
-- 控えが無い・読めない → 出力なし（`FAILED`。確かめられないので使わない）。
+- エージェント入力用ディレクトリの `out/` の外が記録と違う（写しが変わった・消えた、
+  ファイルやディレクトリが増えた・消えた。エージェント入力用ディレクトリの直下と `.claude/` も見る）
+  → 境目の破れ（`BOUNDARY_BROKEN`）。終わり方にかかわらず出力を使わず、Voyager Research Engine
+  はやり直さずに全体を止める（人間の決定 245）。
+- 記録が無い・読めない → 出力なし（`FAILED`。確かめられないので使わない）。
 - 回数の上限・時間切れで終わった → 出力なし（`FAILED`。1 回やり直して止まる）。
 - `out/` の中にリンク・普通でないファイルがある、大きさが上限を超える → 出力なし。
 - 決まったファイルが無い・YAML として読めない・項目と型が合わない → 出力なし。
@@ -39,23 +41,26 @@
   通らない → 規則の外（`REJECTED`）。
 - 決まったファイルのほかのファイルが `out/` にある → 捨てて記録（失敗にしない）。
 
-**分析メモのハッシュ**（決定 237）: 分析役は `memo_sha256` を書かない。実行器が受け取った
-`out/analysis_memo.md` から SHA-256 を計算し、`change.yaml` の `memo_sha256` に入れてから
+**分析メモのハッシュ**（決定 237）: 分析役は `memo_sha256` を書かない。Voyager Research Engine が
+受け取った `out/analysis_memo.md` から SHA-256 を計算し、`change.yaml` の `memo_sha256` に入れてから
 （分析役が書いた値があっても捨てる）変更の提案の検査（`changes.parse_change`。必須の項目）に当てる。
 
 分析メモ・比較表・報告の文は、`runs/experiments/<実験>/v<版>/analysis/` に写す（D25 §2.3。版管理の
-外）。実行器は中身を読まない（形と数字の有無だけ）。成績の数値を状態・issue・PR 本文に写さない。
+外）。Voyager Research Engine は中身を読まない（形と数字の有無だけ）。成績の数値を状態・issue・
+PR 本文に写さない。
 
-**図の書き手**（D41 §4.5・§4.5.1。役 `figure_writer`、定義 `figure-writer`）: 束は
-`bundle.plan_figure_bundle`。道具は上の 4 つに Bash を足し、確認なしで許す規則に束の中の検査の
-起動口 `Bash(./bin/check)` の 1 つだけを足す（D41-6。ほかのコマンド・引数つき・つないだコマンドは
-人の確認なしの動きなので拒まれる）。出力は `out/figure.yaml`（台本）か `out/question.md`（問い）。
-受け取りは、束の境目の確かめ（いまのまま）→ 束の `card.yaml` から計算した `card_sha256` を入れて
-（書き手の値は捨てる）機械の検査（`tools.cards.figure_script.check(..., fill_sha=True)`）→ 通れば
-`card_sha256` を入れた台本を返す。検査に落ちた・問いを返したときは `REJECTED`（落ちた項目は
-`FigureOutput.failures`）。検査が想定外の誤りを不合格の 1 件にまとめたときは、誤りの詳細
-（traceback）を作業役の状態の置き場の `check_error.txt` にだけ残す（人に見せる文に入れない）。
-台本と図の作成の記録を置くのは実行器（`runner.Runner`・`figure_store`）。
+**図の書き手**（D41 §4.5・§4.5.1。役 `figure_writer`、定義 `figure-writer`）: エージェント入力用
+ディレクトリは `bundle.plan_figure_bundle`。ツールは上の 4 つに Bash を足し、確認なしで許す規則に
+エージェント入力用ディレクトリの中の検査のエントリーポイント `Bash(./bin/check)` の 1 つだけを足す
+（D41-6。ほかのコマンド・引数つき・つないだコマンドは人の確認なしの動きなので拒まれる）。
+出力は `out/figure.yaml`（台本）か `out/question.md`（問い）。受け取りは、
+エージェント入力用ディレクトリの境目の検査（いまのまま）→ エージェント入力用ディレクトリの
+`card.yaml` から計算した `card_sha256` を入れて（書き手の値は捨てる）機械の検査
+（`tools.cards.figure_script.check(..., fill_sha=True)`）→ 通れば `card_sha256` を入れた台本を返す。
+検査に落ちた・問いを返したときは `REJECTED`（落ちた項目は `FigureOutput.failures`）。検査が想定外の
+誤りを不合格の 1 件にまとめたときは、誤りの詳細（traceback）をエージェントの状態の保存先の
+`check_error.txt` にだけ残す（人に見せる文に入れない）。台本と図の作成の記録を置くのは
+Voyager Research Engine（`runner.Runner`・`figure_store`）。
 """
 
 from __future__ import annotations
@@ -156,21 +161,23 @@ __all__ = [
     "worker_limits",
 ]
 
-#: 作業役に見せる組み込みの道具（D25 §5.2。Bash・ネットワーク・エージェントの起動は無い）。
+#: エージェントに見せる組み込みのツール（D25 §5.2。Bash・ネットワーク・エージェントの起動は無い）。
 AVAILABLE_TOOLS: Final = "Read,Glob,Grep,Write"
-#: 確認なしで許す道具の規則（束の中の読み取りと `out/` への書き込みだけ。#200 の仮置き 8）。
-#: Read の規則は Glob・Grep にも当たり、Edit の規則は Write にも当たる（Claude Code の権限の規則）。
+#: 確認なしで許すツールの規則（エージェント入力用ディレクトリの中の読み取りと `out/` への
+#: 書き込みだけ。#200 の仮置き 8）。Read の規則は Glob・Grep にも当たり、Edit の規則は Write にも
+#: 当たる（Claude Code の権限の規則）。
 ALLOWED_TOOLS: Final = ("Read(./**)", f"Edit(./{OUT_DIR}/**)")
-#: 図の書き手に見せる道具（D41-6: 上の 4 つと、検査の起動口だけを許した Bash）。
+#: 図の書き手に見せるツール（D41-6: 上の 4 つと、検査のエントリーポイントだけを許した Bash）。
 FIGURE_TOOLS: Final = f"{AVAILABLE_TOOLS},Bash"
-#: 図の書き手に確認なしで許す規則（上の 2 つと、束の中の検査の起動口を引数なしで走らせる 1 つ。
-#: D41 §4.5.1 の 2）。
+#: 図の書き手に確認なしで許す規則（上の 2 つと、エージェント入力用ディレクトリの中の検査の
+#: エントリーポイントを引数なしで実行する 1 つ。D41 §4.5.1 の 2）。
 FIGURE_ALLOWED_TOOLS: Final = (*ALLOWED_TOOLS, f"Bash(./{FIGURE_CHECK})")
 #: 図の書き手に拒む Bash の規則（人間の決定 2026-12-14「束をリポジトリの外に＋git・gh を拒む」）。
-#: 実機の確かめで、人の確認なしの動きでも読むだけの git（`git show HEAD:<パス>` など）が通り、
-#: リポジトリの追跡のファイルを読めた。束をリポジトリの外に置いた上で、git と gh を名前でも
-#: よくある絶対の場所でも拒み、ほかのプログラムを間に挟む形（`env`・`command`・`xcrun`・
-#: シェル）も拒む。拒む規則は許す規則より先に当たる。どれも `./bin/check` の頭に当たらない。
+#: 実機の検証で、人の確認なしの動きでも読むだけの git（`git show HEAD:<パス>` など）が通り、
+#: リポジトリの追跡のファイルを読めた。エージェント入力用ディレクトリをリポジトリの外に置いた上で、
+#: git と gh を名前でもよくある絶対の場所でも拒み、ほかのプログラムを間に挟む形（`env`・`command`・
+#: `xcrun`・シェル）も拒む。拒む規則は許す規則より先に当たる。どれも `./bin/check` の頭に
+#: 当たらない。
 FIGURE_DISALLOWED_TOOLS: Final = tuple(
     f"Bash({name})"
     for program in (
@@ -191,16 +198,18 @@ FIGURE_DISALLOWED_TOOLS: Final = tuple(
     )
     for name in (program, f"{program}:*")
 )
-#: 図の書き手の束の置き場の根（リポジトリの外。人間の決定 2026-12-14。実装 PR 3 の仮置き）。
-#: 研究の置き場の作業用の写し（`~/.cache/odyssey-research-store`）とは別の場所。
+#: 図の書き手のエージェント入力用ディレクトリの保存先のルートディレクトリ（リポジトリの外。
+#: 人間の決定 2026-12-14。実装 PR 3 の仮置き）。研究の保存先の作業用の写し
+#: （`~/.cache/odyssey-research-store`）とは別の場所。
 FIGURE_BUNDLES: Final = Path.home() / ".cache" / "odyssey-runner-bundles"
 
 
 def inside_git_worktree(path: Path) -> Path | None:
     """`path`（無ければ、ある所まで遡った場所）から上へ、`.git` を持つディレクトリがあればそれ。
 
-    git は作業ディレクトリから上へ `.git` を探してリポジトリを見つけるので、束がその下にあれば、
-    読むだけの git がリポジトリの追跡のファイルを読める。リンクも辿った場所で確かめる。
+    git は作業ディレクトリから上へ `.git` を探してリポジトリを見つけるので、
+    エージェント入力用ディレクトリがその下にあれば、読むだけの git がリポジトリの追跡のファイルを
+    読める。リンクも辿った場所で確かめる。
     """
     current = path.expanduser().absolute()
     while not current.exists() and current != current.parent:
@@ -215,7 +224,8 @@ def inside_git_worktree(path: Path) -> Path | None:
 #: 図の書き手の出力（台本・問い。D41 §4.2・§4.5）。
 FIGURE_OUTPUT: Final = "figure.yaml"
 FIGURE_QUESTION: Final = "question.md"
-#: 検査が想定外の誤りを不合格の 1 件にまとめたときの誤りの詳細（作業役の状態の置き場。束の外）。
+#: 検査が想定外の誤りを不合格の 1 件にまとめたときの誤りの詳細（エージェントの状態の保存先。
+#: エージェント入力用ディレクトリの外）。
 CHECK_ERROR_FILE: Final = "check_error.txt"
 #: 役ごとの `out/` の決まったファイル（D25 §5.1 の表。発想役は `cards/` の下の 0〜3 枚。図の書き手は
 #: 台本か問いのどちらか（`OPTIONAL_OUTPUTS`）で、`_output` が確かめる）。
@@ -229,7 +239,8 @@ REQUIRED_OUTPUTS: Final[Mapping[str, tuple[str, ...]]] = {
 #: 役ごとの、あれば受け取る `out/` のファイル（無くても検査の段では落とさない）。
 OPTIONAL_OUTPUTS: Final[Mapping[str, tuple[str, ...]]] = {
     FIGURE_ROLE: (FIGURE_OUTPUT, FIGURE_QUESTION),
-    # 発想役の書けない種類のファイル（D47 §5.4・§9 の出力の検査の行。形は実行器が受け取りで見る）。
+    # 発想役の書けない種類のファイル（D47 §5.4・§9 の出力の検査の行。形は Voyager Research Engine が
+    # 受け取りで見る）。
     "ideator": (UNWRITABLE_OUTPUT,),
 }
 #: 大きさの上限（本 PR の仮置き G3）: 1 つのファイル・`out/` の合計・ファイルの数。
@@ -245,7 +256,7 @@ VERDICT_CHECKS: Final[Mapping[str, str]] = {
 }
 _CARD_FILE: Final = re.compile(r"cards/([a-z0-9][a-z0-9-]{0,63})\.yaml")
 _DECISIONS: Final = frozenset({"CHANGE", "FINISH", "AMBIGUOUS"})
-#: 起動の直後、包みが PID を書くまでの猶予（実行器の `LAUNCH_GRACE` と同じ長さ）。
+#: 起動の直後、包みが PID を書くまでの猶予（Voyager Research Engine の `LAUNCH_GRACE` と同じ長さ）。
 LAUNCH_GRACE: Final = timedelta(minutes=10)
 #: 利用上限の応答の見分け（結果の JSON が誤りで終わり、文にこの語があるとき。本 PR の仮置き G5）。
 _USAGE_LIMIT: Final = re.compile(
@@ -254,20 +265,22 @@ _USAGE_LIMIT: Final = re.compile(
     re.IGNORECASE,
 )
 _LOG_READ_BYTES: Final = 1024 * 1024
-#: 束の外に控える束の一覧（作業役の状態の置き場の中）。
+#: エージェント入力用ディレクトリの外に記録するエージェント入力用ディレクトリの一覧（エージェントの
+#: 状態の保存先の中）。
 LISTING_FILE: Final = "bundle_listing.json"
-#: 作業役の上限の設定（`origin/main` の時点。後追いの PR の仮置き H4・H5）。
+#: エージェントの上限の設定（`origin/main` の時点。後追いの PR の仮置き H4・H5）。
 LIMITS_PATH: Final = "configs/runner/workers.yaml"
-#: 作業役にだけ足す環境変数（後追いの PR の仮置き H6）。
+#: エージェントにだけ足す環境変数（後追いの PR の仮置き H6）。
 #:
 #: - 自動の記憶（MEMORY.md）を読ませない。公式の文書（env-vars）: 「Set to `1` to disable auto
 #:   memory ... When disabled, Claude does not create or load auto memory files」。sub-agents の
 #:   文書: 自動の記憶を切っても定義の `memory` の項目が効かなくなるだけで、エージェントは起動する。
 #: - CLAUDE.md を読ませない（人間の決定 250「読ませない設定を入れる（推奨）」）。公式の文書
 #:   （env-vars）: 「prevent loading any CLAUDE.md memory files into context, including user,
-#:   project, and auto memory files」。束の上のリポジトリの根の CLAUDE.md・利用者の CLAUDE.md が
-#:   作業役の文脈に入らない。`--agent` の定義が読み込まれ続け、守りが効くことは実機の確かめ
-#:   （人間の決定 249。実機の確かめの道具 `probe` の 2 回目）で確かめた。
+#:   project, and auto memory files」。エージェント入力用ディレクトリの上のリポジトリの
+#:   ルートディレクトリの CLAUDE.md・利用者の CLAUDE.md がエージェントの文脈に入らない。`--agent` の
+#:   定義が読み込まれ続け、守りが効くことは実機の検証（人間の決定 249。実機の検証のツール `probe`
+#:   の 2 回目）で確かめた。
 WORKER_ENV: Final[Mapping[str, str]] = {
     "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
     "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1",
@@ -281,7 +294,7 @@ DEFAULT_TIMEOUT_MINUTES: Final = 60
 
 @dataclass(frozen=True, slots=True)
 class WorkerLimits:
-    """作業役 1 回の上限（やり取りの回数と壁時計の時間）。"""
+    """エージェント 1 回の上限（やり取りの回数と壁時計の時間）。"""
 
     max_turns: int = DEFAULT_MAX_TURNS
     timeout_minutes: int = DEFAULT_TIMEOUT_MINUTES
@@ -313,7 +326,8 @@ def worker_limits(view: RepoView) -> WorkerLimits:
 def ended_by_max_turns(envelope: object) -> bool:
     """結果の JSON が、やり取りの回数の上限（`--max-turns`）で終わったことを示すか。
 
-    実行器の様子の検査（`ClaudeWorkers.poll`）と実機の確かめの道具（`probe`）が同じ見分けを使う。
+    Voyager Research Engine の様子の検査（`ClaudeWorkers.poll`）と実機の検証のツール（`probe`）が
+    同じ見分けを使う。
     """
     return isinstance(envelope, dict) and envelope.get("subtype") == MAX_TURNS_SUBTYPE
 
@@ -328,7 +342,7 @@ def worker_command(
     allowed: tuple[str, ...] = ALLOWED_TOOLS,
     disallowed: tuple[str, ...] = (),
 ) -> list[str]:
-    """作業役の起動のコマンド（D25 §5.1 の形。`tools/ops/claude_review.py` の前例）。
+    """エージェントの起動のコマンド（D25 §5.1 の形。`tools/ops/claude_review.py` の前例）。
 
     `--max-turns` は公式の文書（cli-reference）の「Limit the number of agentic turns (print mode
     only)」。`claude --help` の一覧には出ないが、実行ファイルに `--max-turns <turns>` がある。
@@ -348,8 +362,9 @@ def worker_command(
         "--output-format",
         "json",
         "--no-session-persistence",
-        # 利用者・手元の設定（`~/.claude/settings.json` の束の外の読み取りの許可・追加の
-        # ディレクトリなど）を読まない。束の中の `.claude/`（定義）だけを読む（仮置き G2）。
+        # 利用者・手元の設定（`~/.claude/settings.json` のエージェント入力用ディレクトリの外の
+        # 読み取りの許可・追加のディレクトリなど）を読まない。エージェント入力用ディレクトリの中の
+        # `.claude/`（定義）だけを読む（仮置き G2）。
         "--setting-sources",
         "project",
         "--strict-mcp-config",
@@ -368,11 +383,12 @@ def worker_prompt(request: WorkerRequest, *, now: str) -> str:
     extra = dict(request.extra)
     if request.role == "ideator":
         capacity = extra.get("capacity", "")
-        # 種類ごとの数と直近の並び（D47 §5.3 の 3 の (a)。実行器が起動の前に main から作った文）。
+        # 種類ごとの数と直近の並び（D47 §5.3 の 3 の (a)。Voyager Research Engine が起動の前に
+        # main から作った文）。
         kinds = extra.get("kinds", "")
         return (
-            f"発想役として、束の rules/ の書式でカードを out/cards/ に書く。"
-            f"書けるカードの枚数の上限（capacity）: {capacity}。いまの UTC の時刻: {now}。"
+            "発想役として、エージェント入力用ディレクトリの rules/ の書式でカードを out/cards/ に"
+            f"書く。書けるカードの枚数の上限（capacity）: {capacity}。いまの UTC の時刻: {now}。"
             f"{kinds}"
             "終わったら最後のメッセージを DONE か NO_CARD の 1 語にする。"
         )
@@ -380,10 +396,10 @@ def worker_prompt(request: WorkerRequest, *, now: str) -> str:
     version = request.version or 0
     if request.role == FIGURE_ROLE:
         text = (
-            f"図の書き手として、束の {FIGURE_CARD} のカード {card} の規則の模式図の台本を "
-            f"out/{FIGURE_OUTPUT} に 1 つ書く（書き方は rules/figure_script_guide.md）。"
-            f"書いたら ./{FIGURE_CHECK} で検査し、落ちた項目を直してから終える（card_sha256 は"
-            "書かない）。"
+            f"図の書き手として、エージェント入力用ディレクトリの {FIGURE_CARD} のカード {card} の"
+            f"規則の模式図の台本を out/{FIGURE_OUTPUT} に 1 つ書く（書き方は "
+            f"rules/figure_script_guide.md）。書いたら ./{FIGURE_CHECK} で検査し、落ちた項目を"
+            "直してから終える（card_sha256 は書かない）。"
         )
         if extra.get("previous"):
             text += f"これは 2 回目の試み。1 回目の失敗の中身は {FIGURE_PREVIOUS} にある。"
@@ -425,7 +441,8 @@ class Inspection:
 
 
 def load_listing(state: Path) -> dict[str, Any] | None:
-    """束の外に控えた束の一覧（無い・読めない・形が違えば `None`）。"""
+    """エージェント入力用ディレクトリの外に記録したエージェント入力用ディレクトリの一覧（無い・
+    読めない・形が違えば `None`）。"""
     try:
         data = json.loads((state / LISTING_FILE).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -434,10 +451,12 @@ def load_listing(state: Path) -> dict[str, Any] | None:
 
 
 def inspect_out(bundle: Path, role: str) -> Inspection:
-    """束の `out/` の形を検査する（D25 §5.6。中身の良し悪しは判断しない）。
+    """エージェント入力用ディレクトリの `out/` の形を検査する（D25 §5.6。中身の良し悪しは
+    判断しない）。
 
-    `out/` の外（写し・`manifest.json`・定義・束の直下と `.claude/`）は、この前に束の外の控えと
-    比べてある（`bundle.listing_problem`。違えば境目の破れ）。
+    `out/` の外（写し・`manifest.json`・定義・エージェント入力用ディレクトリの直下と `.claude/`）
+    は、この前にエージェント入力用ディレクトリの外の記録と比べてある（`bundle.listing_problem`。
+    違えば境目の破れ）。
     """
     out = bundle / OUT_DIR
     try:
@@ -499,7 +518,8 @@ def _text(raw: bytes) -> str | None:
 
 
 def with_memo_sha256(raw_change: bytes, memo: bytes) -> bytes | None:
-    """変更の提案に、実行器が分析メモから計算した `memo_sha256` を入れる（決定 237）。
+    """変更の提案に、Voyager Research Engine が分析メモから計算した `memo_sha256` を入れる
+    （決定 237）。
 
     分析役が書いた `memo_sha256` は捨てる（使わない）。読めない・mapping でないなら `None`。
 
@@ -531,7 +551,8 @@ _SCRIPT_ORDER: Final = ("schema_version", "card", "card_sha256", "figures")
 
 
 def with_card_sha256(raw_script: bytes, sha: str) -> bytes | None:
-    """台本に、実行器がカードから計算した `card_sha256` を入れる（D41 §4.2・§4.5）。
+    """台本に、Voyager Research Engine がカードから計算した `card_sha256` を入れる（D41 §4.2・
+    §4.5）。
 
     図の書き手が書いた `card_sha256` は捨てる（分析メモの `memo_sha256` と同じ扱い）。読めない・
     mapping でない・書き直せないなら `None`。
@@ -617,16 +638,20 @@ def _report_text(raw: bytes, card_id: str) -> _Report | None:
 
 @dataclass
 class ClaudeWorkers:
-    """作業役の口の実物。`repo` は人間の主の作業木（`runs/` の根）、`view` は `origin/main` の時点。
+    """エージェントの口の実物。`repo` は人間のメインの worktree（`runs/` のルートディレクトリ）、
+    `view` は `origin/main` の時点。
 
-    束は `runs/runner/bundles/<起動の識別子>/`、包みの状態（PID・終了コード・結果の JSON）は束の
-    外の `runs/runner/workers/<起動の識別子>/` に置く（作業役から見えない）。
+    エージェント入力用ディレクトリは `runs/runner/bundles/<起動の識別子>/`、包みの状態（PID・
+    終了コード・結果の JSON）はエージェント入力用ディレクトリの外の
+    `runs/runner/workers/<起動の識別子>/` に置く（エージェントから見えない）。
 
-    図の書き手の束だけは、リポジトリの外の `figure_bundles/<起動の識別子>/`（既定
-    `~/.cache/odyssey-runner-bundles/`）に置く（人間の決定 2026-12-14。図の書き手は Bash を使え、
-    束がリポジトリの中にあると読むだけの git で追跡のファイルを読めるため）。起動の前に、その
-    場所が git の作業木の中でないことを確かめ、中なら起動しない（道具の失敗 `ToolFailure`）。
-    ほかの役（Bash を持たない）の束は今のまま `runs/` の下に置く（実装 PR 3 の仮置き）。
+    図の書き手のエージェント入力用ディレクトリだけは、リポジトリの外の
+    `figure_bundles/<起動の識別子>/`（既定 `~/.cache/odyssey-runner-bundles/`）に置く（人間の
+    決定 2026-12-14。図の書き手は Bash を使え、エージェント入力用ディレクトリがリポジトリの
+    中にあると読むだけの git で追跡のファイルを読めるため）。起動の前に、その場所が git の
+    worktree の中でないことを確かめ、中なら起動しない（ツールの失敗 `ToolFailure`）。
+    ほかの役（Bash を持たない）のエージェント入力用ディレクトリは今のまま `runs/` の下に置く
+    （実装 PR 3 の仮置き）。
     """
 
     repo: Path
@@ -637,9 +662,10 @@ class ClaudeWorkers:
     program: str = "claude"
     #: 研究ポリシーの現行の版のファイル（登録簿の用途 `STANDARD` の最大の版。仮置き 10）。
     policy_path: Callable[[RepoView], str] = field(default=lambda view: select_policy(view).path)
-    #: 版のディレクトリの置き場の選び方（`None` は `repo` の手元のディレクトリだけ。D37 §5.3）。
+    #: 版のディレクトリの保存先の選び方（`None` は `repo` の手元のディレクトリだけ。D37 §5.3）。
     stores: VersionStores | None = None
-    #: 図の書き手の束の置き場の根（リポジトリの外。試験だけが変える）。
+    #: 図の書き手のエージェント入力用ディレクトリの保存先のルートディレクトリ（リポジトリの外。
+    #: テストだけが変える）。
     figure_bundles: Path = FIGURE_BUNDLES
 
     @property
@@ -647,27 +673,30 @@ class ClaudeWorkers:
         return self.repo / "runs"
 
     def _remote(self, card_id: str | None) -> ObjectStore | None:
-        """カードの版のディレクトリの置き場が手元でなければ、その置き場（D37 §5.3.1）。"""
+        """カードの版のディレクトリの保存先が手元でなければ、その保存先（D37 §5.3.1）。"""
         if self.stores is None or self.stores.remote is None:
             return None
         store = self.stores.for_card(card_id)
         return None if store.local_root() is not None else store
 
     def _workcopy_runs(self, prefix: str) -> Path:
-        """研究の置き場の作業用の写しを新しくして、その `runs/` の根を返す（D37 §5.3.4）。"""
+        """研究の保存先の作業用の写しを新しくして、その `runs/` のルートディレクトリを返す
+        （D37 §5.3.4）。"""
         remote = None if self.stores is None else self.stores.remote
         root = None if self.stores is None else self.stores.workcopy_root
         if remote is None or root is None:
-            raise ToolFailure("研究の置き場の作業用の写しの根が決まっていない")
+            raise ToolFailure("研究の保存先の作業用の写しのルートディレクトリが決まっていない")
         sync_tree(remote, prefix, root, now=self.clock.now)
         return root / "runs"
 
     def _bundle_runs(self, request: WorkerRequest, experiment: str | None) -> tuple[Path, ...]:
-        """読む束の `runs/` の根（先頭が正）。手元だけならいまと同じ 1 つ。
+        """エージェント入力用ディレクトリの `runs/` のルートディレクトリ（先頭が正）。
+        手元だけならいまと同じ 1 つ。
 
         AWS のカードは、そのカードの版のディレクトリの作業用の写し。発想役（全部の実験）は、手元
-        の根と研究の置き場の写しの根の 2 つ（同じ実験は先の根が正。読む束の中身・読める範囲・確かめ
-        は変えない。D37 §5.3.4）。
+        のルートディレクトリと研究の保存先の写しのルートディレクトリの 2 つ（同じ実験は先の
+        ルートディレクトリが正。エージェント入力用ディレクトリの中身・読める範囲・検査は変えない。
+        D37 §5.3.4）。
         """
         if request.role == "ideator":
             if self.stores is None or self.stores.remote is None:
@@ -684,27 +713,32 @@ class ClaudeWorkers:
         )
 
     def bundle_dir(self, request: WorkerRequest) -> Path:
-        """束の置き場（起動・様子・境目の確かめ・受け取りのすべてがここを使う）。"""
+        """エージェント入力用ディレクトリの保存先（起動・様子・境目の検査・受け取りのすべてがここを
+        使う）。"""
         if request.role == FIGURE_ROLE:
             return self.figure_bundles / self._launch_id(request)
         return self.runs / "runner" / "bundles" / self._launch_id(request)
 
     def _check_outside_repo(self, bundle: Path) -> None:
-        """図の書き手の束が git の作業木の外にあることを確かめる（中なら `ToolFailure`）。"""
+        """図の書き手のエージェント入力用ディレクトリが git の worktree の外にあることを確かめる
+        （中なら `ToolFailure`）。"""
         found = inside_git_worktree(bundle)
         if found is not None:
-            raise ToolFailure(f"図の書き手の束の置き場が git の作業木の中にある: {found}")
+            raise ToolFailure(
+                "図の書き手のエージェント入力用ディレクトリの保存先が git の worktree の"
+                f"中にある: {found}"
+            )
 
     def state_dir(self, request: WorkerRequest) -> Path:
         return self.runs / "runner" / "workers" / self._launch_id(request)
 
     def _plan_path(self, request: WorkerRequest) -> Path:
-        """出力を研究の置き場に反映する計画の置き場（`runs/runner/state/cloud/reflect/`）。"""
+        """出力を研究の保存先に反映する計画の保存先（`runs/runner/state/cloud/reflect/`）。"""
         reflect = self.runs / "runner" / "state" / "cloud" / "reflect"
         return reflect / f"{self._launch_id(request)}.json"
 
     def discard_reflect_plan(self, request: WorkerRequest) -> None:
-        """反映の計画を捨てる（D37 §5.3.6 の A。束と出力は残す）。"""
+        """反映の計画を捨てる（D37 §5.3.6 の A。エージェント入力用ディレクトリと出力は残す）。"""
         try:
             self._plan_path(request).unlink(missing_ok=True)
         except OSError as exc:
@@ -720,7 +754,7 @@ class ClaudeWorkers:
             return BundleScope(role=FIGURE_ROLE, card_id=request.card_id)
         card_id = request.card_id
         if card_id is None or request.version is None or request.version < 1:
-            raise WorkerUnavailable(f"作業役 {request.role} にカードと版が無い")
+            raise WorkerUnavailable(f"エージェント {request.role} にカードと版が無い")
         raw = None
         for place in ("taken", "done", "queue"):
             try:
@@ -740,7 +774,8 @@ class ClaudeWorkers:
         )
 
     def _plan(self, view: RepoView, request: WorkerRequest, scope: BundleScope) -> BundlePlan:
-        """役ごとの読む束の計画（図の書き手は `plan_figure_bundle`。D41 仮置き 22）。"""
+        """役ごとのエージェント入力用ディレクトリの計画（図の書き手は `plan_figure_bundle`。
+        D41 仮置き 22）。"""
         if request.role == FIGURE_ROLE:
             previous = dict(request.extra).get("previous") or None
             return plan_figure_bundle(scope, view=view, previous=previous)
@@ -760,12 +795,12 @@ class ClaudeWorkers:
             scope = self._scope(view, request)
             plan = self._plan(view, request, scope)
         except (ToolFailure, ValueError) as exc:
-            raise WorkerUnavailable(f"束を作れない: {exc}") from exc
+            raise WorkerUnavailable(f"エージェント入力用ディレクトリを作れない: {exc}") from exc
         check_plan(plan)  # 一覧の外が要れば、写す前に `BundleOutOfScope`
         try:
             limits = worker_limits(view)
         except ToolFailure as exc:
-            raise WorkerUnavailable(f"作業役の上限を読めない: {exc}") from exc
+            raise WorkerUnavailable(f"エージェントの上限を読めない: {exc}") from exc
         now = format_time(self.clock.now())
         figure = request.role == FIGURE_ROLE
         command = worker_command(
@@ -783,18 +818,20 @@ class ClaudeWorkers:
         bundle = self.bundle_dir(request)
         state = self.state_dir(request)
         if figure:
-            # 何も写す前に確かめる（中なら道具の失敗。カードの図の作成の失敗には数えない）。
+            # 何も写す前に確かめる（中ならツールの失敗。カードの図の作成の失敗には数えない）。
             self._check_outside_repo(bundle)
         try:
             write_bundle(plan, target=bundle, agent=agent, definition=definition)
             if os.path.lexists(state):
                 if stat.S_ISLNK(os.lstat(state).st_mode):
-                    raise ToolFailure("作業役の状態の置き場がリンク")
+                    raise ToolFailure("エージェントの状態の保存先がリンク")
                 for child in state.iterdir():
                     child.unlink()
             state.mkdir(parents=True, exist_ok=True)
-            # 束の一覧とハッシュを束の外に控える（作業役は束の外に書けない。比べる元を作業役が
-            # 書き換えられる束の中の `manifest.json` にしない）。
+            # エージェント入力用ディレクトリの一覧とハッシュをエージェント入力用ディレクトリの外に
+            # 記録する（エージェントはエージェント入力用ディレクトリの外に書けない。
+            # 比べる元をエージェントが書き換えられるエージェント入力用ディレクトリの中の
+            # `manifest.json` にしない）。
             (state / LISTING_FILE).write_text(
                 json.dumps(bundle_listing(bundle), ensure_ascii=False, indent=1) + "\n",
                 encoding="utf-8",
@@ -817,7 +854,7 @@ class ClaudeWorkers:
                 encoding="utf-8",
             )
         except (OSError, ToolFailure) as exc:
-            raise WorkerUnavailable(f"束を写せない: {exc}") from exc
+            raise WorkerUnavailable(f"エージェント入力用ディレクトリを写せない: {exc}") from exc
         self.procs.spawn(
             command,
             cwd=bundle,
@@ -854,14 +891,17 @@ class ClaudeWorkers:
                 alive = self.clock.now() - launched < LAUNCH_GRACE
             if alive:
                 return WorkerPoll(WorkerStatus.RUNNING)
-            # 結果なしで消えた作業役も、やり直す前に束を控えと比べる（やり直しで束を作り直すと、
-            # 破れの形跡が消える）。
+            # 結果なしで消えたエージェントも、やり直す前にエージェント入力用ディレクトリを記録と
+            # 比べる（やり直しでエージェント入力用ディレクトリを作り直すと、破れの形跡が消える）。
             return self._boundary(state, bundle) or WorkerPoll(WorkerStatus.LOST)
         broken = self._boundary(state, bundle)
         if broken is not None:
             return broken  # 終わり方（誤り・上限）にかかわらず、出力を使わずに全体の停止
         if load_listing(state) is None:
-            return WorkerPoll(WorkerStatus.FAILED, reason="束の一覧の控えが無い（確かめられない）")
+            return WorkerPoll(
+                WorkerStatus.FAILED,
+                reason="エージェント入力用ディレクトリの一覧の記録が無い（確かめられない）",
+            )
         try:
             code = int(code_text)
         except ValueError:
@@ -879,14 +919,15 @@ class ClaudeWorkers:
         try:
             return self._output(request, meta, inspection)
         except (TypeError, ValueError, KeyError, AttributeError) as exc:
-            # 作業役の出力の形の想定外（型の違う値など）は、実行器を止めずに出力なしにする
-            # （D25 §5.6。1 回やり直して止まる）。
+            # エージェントの出力の形の想定外（型の違う値など）は、Voyager Research Engine を止めずに
+            # 出力なしにする（D25 §5.6。1 回やり直して止まる）。
             return WorkerPoll(
                 WorkerStatus.FAILED, reason=f"出力の形が合わない: {type(exc).__name__}"
             )
 
     def _boundary(self, state: Path, bundle: Path) -> WorkerPoll | None:
-        """束の `out/` の外が控えと違えば境目の破れ（控えが無ければ比べない）。"""
+        """エージェント入力用ディレクトリの `out/` の外が記録と違えば境目の破れ（記録が
+        無ければ比べない）。"""
         listing = load_listing(state)
         if listing is None:
             return None
@@ -897,7 +938,8 @@ class ClaudeWorkers:
         return WorkerPoll(WorkerStatus.BOUNDARY_BROKEN, reason=problem)
 
     def _ending(self, log: Path, code: int) -> WorkerPoll | None:
-        """結果の JSON の終わり方（成功なら `None`）。作業役の文の中身は読まない（形だけ）。"""
+        """結果の JSON の終わり方（成功なら `None`）。エージェントの文の中身は読まない
+        （形だけ）。"""
         try:
             with log.open("rb") as handle:
                 raw = handle.read(_LOG_READ_BYTES)
@@ -922,16 +964,17 @@ class ClaudeWorkers:
         else:
             said = text
         if ended_by_max_turns(envelope):
-            # やり取りの回数の上限（`--max-turns`）で終わった: 作業役の失敗（利用上限ではない）。
+            # やり取りの回数の上限（`--max-turns`）で終わった: エージェントの失敗
+            # （利用上限ではない）。
             return WorkerPoll(WorkerStatus.FAILED, reason="やり取りの回数の上限で終わった")
         if _USAGE_LIMIT.search(said):
             return WorkerPoll(WorkerStatus.USAGE_LIMIT)
         return WorkerPoll(
-            WorkerStatus.FAILED, reason=f"作業役が誤りで終わった（終了コード {code}）"
+            WorkerStatus.FAILED, reason=f"エージェントが誤りで終わった（終了コード {code}）"
         )
 
     def _record(self, state: Path, inspection: Inspection) -> None:
-        """検査の結果（捨てたファイルの名前と問題の短い説明だけ）を状態の置き場に残す。"""
+        """検査の結果（捨てたファイルの名前と問題の短い説明だけ）を状態の保存先に残す。"""
         try:
             (state / "inspection.json").write_text(
                 json.dumps(
@@ -945,7 +988,7 @@ class ClaudeWorkers:
             return
 
     def _analysis_dir(self, experiment: str, version: int) -> Path:
-        """`runs/experiments/<実験>/v<版>/analysis/`（途中のリンクは道具の失敗。写さない）。"""
+        """`runs/experiments/<実験>/v<版>/analysis/`（途中のリンクはツールの失敗。写さない）。"""
         base = self.runs / "experiments" / experiment / f"v{version}" / ANALYSIS_DIR
         current = self.repo
         for part in base.relative_to(self.repo).parts:
@@ -953,18 +996,19 @@ class ClaudeWorkers:
             if os.path.lexists(current):
                 mode = os.lstat(current).st_mode
                 if stat.S_ISLNK(mode) or not stat.S_ISDIR(mode):
-                    raise ToolFailure(f"分析の置き場の途中がディレクトリでない: {part}")
+                    raise ToolFailure(f"分析の保存先の途中がディレクトリでない: {part}")
         base.mkdir(parents=True, exist_ok=True)
         return base
 
     def _keep(
         self, request: WorkerRequest, experiment: str, version: int, files: Mapping[str, bytes]
     ) -> dict[str, str]:
-        """分析役の出力を版のディレクトリの `analysis/` に写し、リポジトリの根からのパスを返す。
+        """分析役の出力を版のディレクトリの `analysis/` に写し、リポジトリのルートディレクトリからの
+        パスを返す。
 
-        AWS のカードは、置き場の口で研究の置き場の正本に反映の規則で書く（控え → 計画 → 反映。
+        AWS のカードは、保存先の口で研究の保存先の正本に反映の規則で書く（記録 → 計画 → 反映。
         計画は `runs/runner/state/cloud/reflect/` に残す。D37 §5.3.3・§5.3.4）。食い違いは
-        `reflect.VersionDirConflict`（実行器が `VERSION_DIR_CONFLICT` で止める）。
+        `reflect.VersionDirConflict`（Voyager Research Engine が `VERSION_DIR_CONFLICT` で止める）。
         """
         remote = self._remote(request.card_id)
         if remote is not None:
@@ -977,7 +1021,7 @@ class ClaudeWorkers:
         for name, data in files.items():
             target = base / name
             if os.path.lexists(target) and stat.S_ISLNK(os.lstat(target).st_mode):
-                raise ToolFailure(f"分析の置き場の {name} がリンク")
+                raise ToolFailure(f"分析の保存先の {name} がリンク")
             tmp = base / f".{name}.tmp"
             tmp.write_bytes(data)
             os.replace(tmp, target)
@@ -985,17 +1029,21 @@ class ClaudeWorkers:
         return placed
 
     def _figure_output(self, request: WorkerRequest, files: Mapping[str, bytes]) -> WorkerPoll:
-        """図の書き手の出力の受け取り（D41 §4.5 の実行器の受け取り・§4.4 の (2)）。
+        """図の書き手の出力の受け取り（D41 §4.5 の Voyager Research Engine の受け取り・§4.4 の
+        (2)）。
 
-        カードは束の `card.yaml`（束の外の控えと同じことを `poll` が確かめた後）。検査は
-        `fill_sha=True` で、書き手の `card_sha256` を捨ててカードから計算した値を入れてから当てる。
+        カードはエージェント入力用ディレクトリの `card.yaml`（エージェント入力用ディレクトリの外の
+        記録と同じことを `poll` が確かめた後）。検査は `fill_sha=True` で、書き手の `card_sha256` を
+        捨ててカードから計算した値を入れてから当てる。
         """
         from tools.cards.figure_script import card_sha256, check
 
         try:
             card_raw = (self.bundle_dir(request) / FIGURE_CARD).read_bytes()
         except OSError:
-            return WorkerPoll(WorkerStatus.FAILED, reason="束のカードを読めない")
+            return WorkerPoll(
+                WorkerStatus.FAILED, reason="エージェント入力用ディレクトリのカードを読めない"
+            )
         sha = card_sha256(card_raw)
         if FIGURE_QUESTION in files:
             # 規則の読み方が割れて問いを返した（台本も書いていても使わない）: 失敗として数える。
@@ -1026,7 +1074,8 @@ class ClaudeWorkers:
         return WorkerPoll(WorkerStatus.DONE, FigureOutput(sha, script=stored))
 
     def _keep_check_error(self, request: WorkerRequest, error: str) -> None:
-        """検査の想定外の誤りの詳細を、作業役の状態の置き場（束の外）にだけ残す。"""
+        """検査の想定外の誤りの詳細を、エージェントの状態の保存先（エージェント入力用ディレクトリの
+        外）にだけ残す。"""
         try:
             (self.state_dir(request) / CHECK_ERROR_FILE).write_text(error, encoding="utf-8")
         except OSError:

@@ -8,7 +8,7 @@ T02 の人工データを受け入れた作業場に候補の組の snapshot を
 
 - 組ごとの局面の成果物 `search/regimes_<組>.json` が書かれ、結末記録はそのダイジェストだけを持つ
   （仮置き 15）。局面の損益の和は経路の純損益と一致する（RP5-14）。
-- 得意な局面の宣言（`favored_regimes`）は記録票に入り、局面の成果物に確かめが出る（決定 141）。
+- 得意な局面の宣言（`favored_regimes`）は記録票に入り、局面の成果物に検証が出る（決定 141）。
 - レポートの順 9「診断」に小見出し「局面（判定に使わない）」が出て、判定の節（順 1〜8）には局面が
   出ない（決定 165）。
 - 日足の読み出しは封印・隔離の partition を読まない（読もうとすると足を読む前に止まる。RP5-15）。
@@ -181,7 +181,7 @@ def test_rp5_14_the_regime_rows_add_up_to_the_path_net(setup: _Setup) -> None:
 
 
 def test_the_favored_regimes_are_recorded_and_checked(setup: _Setup) -> None:
-    """宣言は記録票の実験設定の本文（識別の入力）にあり、局面の成果物に写って確かめが出る。"""
+    """宣言は記録票の実験設定の本文（識別の入力）にあり、局面の成果物に写って検証が出る。"""
     directory = _directory(setup)
     assert (
         "favored_regimes: [UP_HIGH, UP_LOW]"
@@ -202,7 +202,7 @@ def test_the_report_shows_the_regimes_only_in_the_diagnosis(setup: _Setup) -> No
         "局面は判定に使わない。局面の定義は研究ポリシーの `regimes` の値で、結果を見て変えない",
         "局面ごとの損益",
         "局面の時間の割合",
-        "得意な局面の確かめ（実験設定の `favored_regimes`",
+        "得意な局面の検証（実験設定の `favored_regimes`",
         "上昇・値動き大（UP_HIGH）",
     ):
         assert expected in diagnosis, expected

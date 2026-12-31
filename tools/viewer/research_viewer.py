@@ -500,9 +500,8 @@ def net_signs(outcome: Mapping[str, Any]) -> tuple[int | None, ...]:
 
 #: 事前スクリーニングで終えた版の状態の文（D46 §9.2、決定 D46-P22）。
 SCREENED_OUT_LABEL = "事前スクリーニングで終えた（未実行）"
-#: `src/` の `screening.md`・レポートの見出しと同じ字句にそろえている（呼び名は `src/` の
-#: 文と一緒に直す）。
-_SCREENING_SECTION = "## 前さばき（判定に使わない）"
+#: `src/` の `screening.md`・レポートの見出しと同じ字句にそろえている（直すときは一緒に直す）。
+_SCREENING_SECTION = "## 事前スクリーニング（判定に使わない）"
 
 
 def _screened_out_report(directory: Path, name: str) -> Document | None:

@@ -17,9 +17,9 @@ tools: Read, Grep, Glob, Bash, Agent(review-verifier)
   `docs/pr_review_policy.md` §3（優先度 P0 / P1 / P2 の定義）、範囲表や差分が参照する設計文書（`docs/design/`、`docs/decisions/`）。
 - 作業セッションの会話や作者の説明は**受け取らないし、探しに行かない**。PR 本文のうち範囲表と仮置き以外の説明文も根拠にしない。
 
-## 道具の制限
+## ツールの制限
 
-- 読み取り専用として振る舞う。ファイルを書き換えない（`uv run python -c` や `git diff --output` による書き込みも禁止。起動側の許可は先頭一致なので、道具の制限だけでは書き込みを完全には止められない）。
+- 読み取り専用として振る舞う。ファイルを書き換えない（`uv run python -c` や `git diff --output` による書き込みも禁止。起動側の許可は先頭一致なので、ツールの制限だけでは書き込みを完全には止められない）。
 - Bash は次の形だけ使う（起動側の `--allowedTools` でも同じ制限がかかる）:
   `git diff ...` / `git log ...` / `gh pr view ...` / `uv run pytest ...` / `uv run python -c ...`。
 

@@ -1,11 +1,11 @@
-"""元の実験の再現を、元の計算と同じコミットで走らせるための部品（D56）。
+"""元の実験の再現を、元の計算と同じコミットで実行するための部品（D56）。
 
-実行器の本体（`runner.py`）が使う、状態を持たない部品だけを置く。
+Voyager Research Engine の本体（`runner.py`）が使う、状態を持たない部品だけを置く。
 
 - **元のコミット**（D56 §4.1、D65 §5.2）: 版 1 の計算の結末の記録（`experiment_outcome.json`）から、
-  コミット・未コミットの変更の印・プログラムと依存の要約値だけを読む（`read_origin`）。再現のコマンドが
-  いまのプログラムと比べる相手と同じ記録である。記録票（`experiment_manifest.json`）は、走らせ直しても
-  最初の起動の物が残るので使わない。
+  コミット・未コミットの変更の印・プログラムと依存の要約値だけを読む（`read_origin`）。
+  再現のコマンドがいまのプログラムと比べる相手と同じ記録である。記録票（`experiment_manifest.json`）
+  は、実行し直しても最初の起動の物が残るので使わない。
 - **終わり方の読み方**（D56 §5.7 の表が正本）: 終了コードと、再現の報告 `reproduction.json` の
   `verdict` の 1 項目だけから決める（`parse_verdict`・`classify_end`）。照合の行は読まない。
 - **出力のフォルダ**（D56 §6.2）: 前の報告か計算の写しが残る `v1/` には書かず、`redo-<n>/` に書く
@@ -57,7 +57,7 @@ SEARCH_DIR: Final = "search"
 #: 環境違いを不一致と分ける前（D56 の 1 本目の実装の前）の `REPRO_MISMATCH` の細部の文の形。分けた
 #: 後の細部には、報告を読んだ結果か時間の上限が続くので、当たらない。
 OLD_MISMATCH_DETAIL: Final = re.compile(r"終了コード \d+")
-#: 再現だけの作業木の名前の頭（`.claude/worktrees/runner-repro-<カード>`。D56 §4.2、仮置き 3）。
+#: 再現だけの worktree の名前の頭（`.claude/worktrees/runner-repro-<カード>`。D56 §4.2、仮置き 3）。
 WORKTREE_PREFIX: Final = "runner-repro-"
 #: AWS の再現の仕事が版のフォルダを書き戻さなくなった変更（PR #405、2026-12-14）のコミット。これを
 #: 含まない元のコミットでは、計算機を起こさない（D56 §4.4、仮置き 12）。
@@ -77,7 +77,8 @@ _VERDICT_WORDS: Final = {
 
 _COMMIT: Final = re.compile(r"[0-9a-f]{40}")
 _DIGEST: Final = re.compile(r"[0-9a-f]{64}")
-#: 計算機の中の出力の根の置き換えの印（仕事の書式の引数。`tools/cloud/compute_agent`）。
+#: 計算機の中の出力のルートディレクトリの置き換えの印（仕事の書式の引数。
+#: `tools/cloud/compute_agent`）。
 _OUT_MARK: Final = "{out}/"
 
 
@@ -124,7 +125,7 @@ def read_origin(raw: bytes | None) -> Origin:
 
 
 def snapshot_missing(names: Iterable[str]) -> bool:
-    """研究の置き場の snapshot（`names` は snapshot のフォルダからの相対の名前）が足りないか。
+    """研究の保存先の snapshot（`names` は snapshot のフォルダからの相対の名前）が足りないか。
     `manifest.json` と、研究期間の区分の物が 1 つ以上あればよい。"""
     from odyssey_fx.marketdata.domain.access import AccessClass
 
@@ -134,12 +135,12 @@ def snapshot_missing(names: Iterable[str]) -> bool:
 
 
 def swap_table_missing(names: Iterable[str]) -> bool:
-    """研究の置き場のスワップの値の版（`names` は版のフォルダからの相対の名前）が足りないか。"""
+    """研究の保存先のスワップの値の版（`names` は版のフォルダからの相対の名前）が足りないか。"""
     return not {"manifest.json", "table.csv"} <= set(names)
 
 
 def spread_table_missing(names: Iterable[str]) -> bool:
-    """研究の置き場の幅の表の版（`names` は版のフォルダからの相対の名前）が足りないか。"""
+    """研究の保存先の幅の表の版（`names` は版のフォルダからの相対の名前）が足りないか。"""
     return not TRANSFER_FILES <= set(names)
 
 
@@ -232,7 +233,7 @@ def latest_out(names: Iterable[str]) -> str:
 
 
 def job_out(argv: Sequence[str]) -> str | None:
-    """AWS の再現の仕事の引数の `--out` から、研究の置き場の中の出力のフォルダの名前。"""
+    """AWS の再現の仕事の引数の `--out` から、研究の保存先の中の出力のフォルダの名前。"""
     parts = list(argv)
     if "--out" not in parts[:-1]:
         return None

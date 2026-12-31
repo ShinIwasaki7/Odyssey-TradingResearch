@@ -3,18 +3,19 @@
 人間の口・AI の口のそれぞれから、何枚まで仮説カードを取り出すか。
 
 - **設定**（D27 の仮置き 20）: `configs/runner/intake.yaml` の
-  `max_cards_per_mouth: {human: <正の整数か null>, ai: <正の整数か null>}`。実行器は 1 歩ごとに
-  `origin/main` の時点のファイルを読む（`configs/runner/workers.yaml` と同じ扱い）。
+  `max_cards_per_mouth: {human: <正の整数か null>, ai: <正の整数か null>}`。Voyager Research Engine
+  は 1 歩ごとに `origin/main` の時点のファイルを読む（`configs/runner/workers.yaml` と同じ扱い）。
   ファイルが無い・`max_cards_per_mouth` のキーが無い・口のキーが無い・値が null の口は上限なし
   （いまの動きと同じ。D27 の仮置き 20・23）。
 - **壊れた設定**: YAML として読めない、知らないキー、値が範囲（1〜`MAX_CARDS_LIMIT`）の外の整数・
-  整数でない（真偽値を含む）は `ToolFailure`。上限なしに倒さない。実行器はその 1 歩で取り出しと
-  発想役の起動をせず、次の 1 歩で読み直す（`workers.yaml` の前例。本 PR の仮置き K1・K2）。
-- **数え方**（D27 の仮置き 21）: 実行器の状態に取り出されたカード（C1 に入ったもの）すべてを、
-  口ごとに数える。棄却（T3）・途中で終えたカードも数える。状態のファイルから数えるので、落ちた後の
-  再開でも数はずれない。
+  整数でない（真偽値を含む）は `ToolFailure`。上限なしに倒さない。Voyager Research Engine
+  はその 1 歩で取り出しと発想役の起動をせず、次の 1 歩で読み直す（`workers.yaml` の前例。
+  本 PR の仮置き K1・K2）。
+- **数え方**（D27 の仮置き 21）: Voyager Research Engine の状態に取り出されたカード（C1 に
+  入ったもの）すべてを、口ごとに数える。棄却（T3）・途中で終えたカードも数える。
+  状態のファイルから数えるので、落ちた後の再開でも数はずれない。
 
-人間が PR の merge で値を変える（定型 PR が変えられる置き場の外。D25 §6.2・§6.3 の 3）。
+人間が PR の merge で値を変える（定型 PR が変えられる保存先の外。D25 §6.2・§6.3 の 3）。
 """
 
 from __future__ import annotations

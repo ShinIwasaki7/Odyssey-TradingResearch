@@ -203,7 +203,7 @@ def test_the_figure_writer_has_its_own_definition() -> None:
     # card-writer の「絶対の制約」の形（D41 §4.5）。
     for sentence in (
         "成績を読まない",
-        "コマンドは検査の起動口の 1 つだけ",
+        "コマンドは検査のエントリーポイントの 1 つだけ",
         "価格を作らない",
         "2024 年以降と封印データを開かない",
         "取得・AWS・費用・外部への問い合わせをしない",
@@ -291,7 +291,7 @@ def test_a_bundle_place_inside_a_repository_is_refused(
     (repo / ".git").mkdir(parents=True)
     runner_workers.figure_bundles = repo / "deep" / "bundles"
     request = _request()
-    with pytest.raises(ToolFailure, match="git の作業木の中"):
+    with pytest.raises(ToolFailure, match="git の worktree の中"):
         runner_workers.launch(request)
     assert procs.spawned == []
     assert not runner_workers.bundle_dir(request).exists()
@@ -311,11 +311,13 @@ def test_the_runner_treats_a_bundle_in_a_repository_as_a_tool_failure(
     def refuse(request: WorkerRequest) -> None:
         if request.role != FIGURE_ROLE:
             raise WorkerUnavailable("試験: 発想役の台本が無い")
-        raise ToolFailure("図の書き手の束の置き場が git の作業木の中にある: /x")
+        raise ToolFailure(
+            "図の書き手のエージェント入力用ディレクトリの保存先が git の worktree の中にある: /x"
+        )
 
     monkeypatch.setattr(rig.workers, "launch", refuse)
     notes = rig.step()
-    assert any("git の作業木の中" in note for note in notes)
+    assert any("git の worktree の中" in note for note in notes)
     # カードの図の作成の失敗に数えない（記録は起動の前に戻す）。止まる理由も立てない。
     assert not (rig.paths.figures_dir / f"{CARD_ID}.status.json").exists()
     assert rig.state()["reasons"] == []
@@ -736,7 +738,7 @@ def test_a_launch_failure_keeps_error_details_out_of_the_record(
     rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def refuse(request: WorkerRequest) -> None:
-        raise WorkerUnavailable("束を写せない: [Errno 13] /秘密の/場所")
+        raise WorkerUnavailable("エージェント入力用ディレクトリを写せない: [Errno 13] /秘密の/場所")
 
     monkeypatch.setattr(rig.workers, "launch", refuse)
     notes = rig.step()

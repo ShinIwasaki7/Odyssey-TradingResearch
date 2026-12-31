@@ -1,21 +1,21 @@
 """外の仕事の口と AWS の口（D37 §5.1・§5.5・§5.8・§4.6、決定 8〜13、仮置き 15・16・18・27〜29・
 61・62）。
 
-実行器（Mac）が AWS の計算機に出す 1 つの仕事（1 仕事 = 1 台）の記録と状態×出来事表、計算機を
-起こす・読む・消す口、台数と月の費用の数えを置く。実行器の本体（`runner`）は、AWS のカードの
-起動と終了の拾い方だけをここに通す。
+Voyager Research Engine（Mac）が AWS の計算機に出す 1 つの仕事（1 仕事 = 1 台）の記録と
+状態×出来事表、計算機を起こす・読む・消す口、台数と月の費用の数えを置く。Voyager Research Engine の
+本体（`runner`）は、AWS のカードの起動と終了の拾い方だけをここに通す。
 
-- **AWS の口**（仮置き 15・61）: 実行器の AWS の呼び出しは EC2 の 3 つの操作
-  （`EC2_OPERATIONS`: 起こす・状態を読む・消す）と、置き場の口（`store.S3_OPERATIONS`）と試行台帳の
+- **AWS の口**（仮置き 15・61）: Voyager Research Engine の AWS の呼び出しは EC2 の 3 つの操作
+  （`EC2_OPERATIONS`: 起こす・状態を読む・消す）と、保存先の口（`store.S3_OPERATIONS`）と試行台帳の
   読み（`LEDGER_OPERATIONS`）だけ。boto3 の client を `GuardedClient` で包み、一覧の外の操作は
-  呼ぶ前に断る（試験で固定）。外のコマンドの許可の一覧（`commands`）に `aws` は足さない。
+  呼ぶ前に断る（テストで固定）。外のコマンドの許可の一覧（`commands`）に `aws` は足さない。
 - **費用の守り**（D37 §4.6 の 2・3）: 計算機を起こすのは `plan_launch` が「台数（3 台）・審査
-  （1 本）・月の費用（50 ドル。走っている仕事の残りの予約つき）」の確かめを通したときだけ。
+  （1 本）・月の費用（50 ドル。実行中の仕事の残りの予約つき）」の検査を通したときだけ。
 - **外の仕事の記録**（仮置き 62）: `runs/runner/state/cloud/jobs/<仕事の識別子>.json`。カードの
   状態のファイルと全体の状態のファイルには項目を足さない。
 - **状態×出来事表**（D37 §5.8。必須表）: `TRANSITIONS`。表の「—」の組は `Effect.INVALID`
-  （道具の失敗として記録し、状態は変えない）。
-- **取り残しの確かめ**（D37 §5.6・§7、仮置き 28。実装 PR 7）: `find_strays` が目印の計算機の一覧と
+  （ツールの失敗として記録し、状態は変えない）。
+- **取り残しの検査**（D37 §5.6・§7、仮置き 28。実装 PR 7）: `find_strays` が目印の計算機の一覧と
   仕事の記録を突き合わせる（記録にあり終わった・捨てた仕事の計算機は消す、記録に無いものは知らせ
   だけ）。
 - **月の費用の数え**（仮置き 29）: `month_spend`。月の上限の判定（`plan_launch`）と週の要約の
@@ -95,9 +95,9 @@ __all__ = [
 ]
 
 REGION: Final = "ap-northeast-1"
-#: 実行器が呼ぶ EC2 の操作（D37 の仮置き 61。起こす・状態を読む・消す）。
+#: Voyager Research Engine が呼ぶ EC2 の操作（D37 の仮置き 61。起こす・状態を読む・消す）。
 EC2_OPERATIONS: Final = frozenset({"run_instances", "describe_instances", "terminate_instances"})
-#: 実行器が試行台帳の置き場に呼ぶ操作（読むだけ。D37 §5.4.3 の 1、仮置き 50）。
+#: Voyager Research Engine が試行台帳の保存先に呼ぶ操作（読むだけ。D37 §5.4.3 の 1、仮置き 50）。
 LEDGER_OPERATIONS: Final = frozenset({"head_object", "get_object"})
 #: S3・EC2 に届かないとき「変化なし」で待つ長さ（D37 の仮置き 19）。
 UNREACHABLE_LIMIT: Final = timedelta(hours=6)
@@ -120,14 +120,14 @@ _TRANSIENT_STATUS: Final = frozenset({500, 502, 503, 504})
 DONE_STATUS_FAILED: Final = STATUS_FAILED
 DONE_STATUS_OK: Final = STATUS_OK
 _DONE_STATUSES: Final = frozenset({STATUS_OK, STATUS_FAILED})
-#: `done.json` の `failures[].kind` のうち、実行器が名前のまま問いの文に出す種類。ほかの値は
-#: `other` と書く（場所と説明は読まない。成績を含まない形に保つ）。
+#: `done.json` の `failures[].kind` のうち、Voyager Research Engine が名前のまま問いの文に出す種類。
+#: ほかの値は `other` と書く（場所と説明は読まない。成績を含まない形に保つ）。
 _FAILURE_KINDS: Final = frozenset({FAILURE_INCOMPLETE_RUN, FAILURE_UNSUPPORTED_FILE})
 _FAILURE_OTHER: Final = "other"
 
 
 class CloudUnavailable(ToolFailure):
-    """AWS（EC2・試行台帳の置き場）に届かない・読めない（D37 §5.3.5・仮置き 19。6 時間まで
+    """AWS（EC2・試行台帳の保存先）に届かない・読めない（D37 §5.3.5・仮置き 19。6 時間まで
     待つ）。"""
 
 
@@ -146,7 +146,8 @@ class LaunchRefused(Exception):
 class GuardedClient:
     """boto3 の client を包み、許した操作だけを通す（D37 の仮置き 61）。
 
-    許していない操作の名前を引くと、呼ぶ前に `PermissionError`（実行器の誤り。費用を発生させない）。
+    許していない操作の名前を引くと、呼ぶ前に `PermissionError`（Voyager Research Engine の誤り。
+    費用を発生させない）。
     """
 
     __slots__ = ("_allowed", "_client")
@@ -165,7 +166,7 @@ class GuardedClient:
 class Machine:
     instance_id: str
     state: str
-    #: 目印の仕事の識別子（タグ `OdysseyJobId`。無ければ `None`。取り残しの確かめが使う）。
+    #: 目印の仕事の識別子（タグ `OdysseyJobId`。無ければ `None`。取り残しの検査が使う）。
     job_id: str | None = None
 
     @property
@@ -189,7 +190,7 @@ class LaunchRequest:
 
 
 class Machines(Protocol):
-    """計算機の口（実物は `Ec2Machines`。試験は偽物）。"""
+    """計算機の口（実物は `Ec2Machines`。テストは偽物）。"""
 
     def launch(self, request: LaunchRequest) -> str:
         """1 台を起こし、計算機の識別子を返す。断られたら `LaunchRefused`、届かなければ
@@ -206,12 +207,13 @@ class Machines(Protocol):
 
     def tagged(self) -> tuple[Machine, ...]:
         """目印（`Project`）のある、終わっていない計算機すべて（仕事の識別子のタグつき。取り残しの
-        確かめ。D37 の仮置き 28）。届かなければ `CloudUnavailable`。"""
+        検査。D37 の仮置き 28）。届かなければ `CloudUnavailable`。"""
         ...
 
 
 def run_instances_request(request: LaunchRequest) -> dict[str, Any]:
-    """計算機を 1 台起こす要求（手で 1 本出す道具 `tools.cloud.one_job` と同じ目印・ディスク）。"""
+    """計算機を 1 台起こす要求（手で 1 本出すツール `tools.cloud.one_job` と同じ目印・
+    ディスク）。"""
     tags = [
         {"Key": PROJECT_TAG[0], "Value": PROJECT_TAG[1]},
         {"Key": "OdysseyJobId", "Value": request.job_id},
@@ -256,7 +258,8 @@ def _transient(error: BaseException) -> bool:
 
 @dataclass
 class Ec2Machines:
-    """EC2 の実物（boto3。名乗りは実行器専用の利用者のプロファイル。D37 §4.4、決定 18）。
+    """EC2 の実物（boto3。名乗りは Voyager Research Engine 専用の利用者のプロファイル。D37 §4.4、
+    決定 18）。
 
     client は最初に呼ぶときに 1 回だけ作る（作るだけでは AWS を呼ばない）。
     """
@@ -366,7 +369,7 @@ class Ec2Machines:
 
 
 class LedgerSource(Protocol):
-    """試行台帳の置き場（S3）の正本を読む口（D37 §5.4.3。書かない）。"""
+    """試行台帳の保存先（S3）の正本を読む口（D37 §5.4.3。書かない）。"""
 
     def etag(self) -> str | None:
         """物の ETag（無ければ `None`）。届かなければ `CloudUnavailable`。"""
@@ -379,7 +382,7 @@ class LedgerSource(Protocol):
 
 @dataclass
 class S3LedgerSource:
-    """試行台帳の置き場の 1 つの物を読む実物（`head_object`・`get_object` だけ）。"""
+    """試行台帳の保存先の 1 つの物を読む実物（`head_object`・`get_object` だけ）。"""
 
     bucket: str
     key: str
@@ -442,7 +445,7 @@ class JobState(Enum):
 
     J0 = "J0 起こす前（起動の印だけ）"
     J1 = "J1 起こした（started.json 待ち）"
-    J2 = "J2 走っている"
+    J2 = "J2 実行中"
     J3 = "J3 反映し終わり（done.json あり）"
     J4 = "J4 失われた"
     J5 = "J5 拾い終わり"
@@ -467,20 +470,20 @@ class JobEvent(Enum):
 
 
 class Effect(Enum):
-    """遷移で実行器がすること。"""
+    """遷移で Voyager Research Engine がすること。"""
 
     NONE = "何もしない（変化なし）"
     RETRY_LAUNCH = "次の 1 歩で起こし直す（1 時間で TOOL_FAILURE。権限の拒否は CLOUD_BUDGET）"
     RECONCILE = "目印と重複よけの値で探す（あれば J1、無ければ起こし直す）"
     ADOPT = "起こした計算機を記録する"
-    RESULT = "done.json を読む（実行器の終了の拾い方へ）"
+    RESULT = "done.json を読む（Voyager Research Engine の終了の拾い方へ）"
     TIMED_OUT = "done.json を読み、時間の上限で消した run の失敗（RUN_FAILED）にする"
     LOST = "失われた（e9 で扱う）"
     LOST_DECIDE = "開始の行があれば RUN_FAILED、無ければ TOOL_FAILURE（1 回やり直し）"
     TERMINATE = "計算機を消す"
     END = "終わりの処理（起こさない・消した・読んだ）"
     WAIT_UNREACHABLE = "6 時間まで変化なし、超えたら TOOL_FAILURE"
-    INVALID = "起きない組（道具の失敗として記録し、状態は変えない）"
+    INVALID = "起きない組（ツールの失敗として記録し、状態は変えない）"
 
 
 @dataclass(frozen=True, slots=True)
@@ -624,7 +627,7 @@ class JobRecord:
 
     @property
     def active(self) -> bool:
-        """計算機の台数に数える（起こす前の印〜走っている）。"""
+        """計算機の台数に数える（起こす前の印〜実行中）。"""
         return self.state in {JobState.J0.name, JobState.J1.name, JobState.J2.name}
 
     def to_json(self) -> dict[str, Any]:
@@ -637,7 +640,8 @@ class JobRecord:
 
 @dataclass(frozen=True, slots=True)
 class DoneMarks:
-    """`done.json` のうち実行器が読む項目（D37 §5.2.1 の「実行器が読む項目」の表）。
+    """`done.json` のうち Voyager Research Engine が読む項目（D37 §5.2.1 の「実行器が読む項目」の
+    表）。
 
     読むのは `status`・`failures[].kind`・`exit_code`・`timed_out`・`conflicts[].kind` だけ。
     `s3_trial_ledger`（台帳の前後の比べ。記録だけ）・`incomplete_runs`・`charts_exit_code`・
@@ -653,7 +657,7 @@ class DoneMarks:
 
 def parse_done(raw: bytes, job_id: str) -> DoneMarks:
     """`done.json` の中身を読む。読めない・対応表でない・`status` が無いか知らない値なら
-    `ToolFailure`（読めない印は道具の失敗。その版の失敗と取り違えない。D37 §5.2.1）。
+    `ToolFailure`（読めない印はツールの失敗。その版の失敗と取り違えない。D37 §5.2.1）。
 
     計算機の係（PR #324）は `status` を必ず書くので、`status` の無い古い書式は受け付けない。
     `exit_code` が整数でなければ 1 とみなす。`failures` の種類は名前の分かる 2 つ
@@ -744,14 +748,14 @@ def _hourly(prices: Prices, disk_gib: int) -> float:
 def window_cost(time_limit_seconds: int, disk_gib: int, prices: Prices) -> float:
     """起こす仕事 1 つの枠の見込み（ドル。枠の長さ × 1 時間の単価）。
 
-    起こす前の月の費用の確かめ（`plan_launch`）と、取り出しの振り分けの予算の空きの見込み（D40
+    起こす前の月の費用の検査（`plan_launch`）と、取り出しの振り分けの予算の空きの見込み（D40
     §3.1.2 の b）が同じ式を使う。
     """
     return window_seconds(time_limit_seconds) / 3600 * _hourly(prices, disk_gib)
 
 
 def job_cost(record: JobRecord, now: datetime, prices: Prices) -> tuple[float, float]:
-    """仕事 1 つの（使った分、走っているなら枠の終わりまでの残りの予約）のドル。"""
+    """仕事 1 つの（使った分、実行中なら枠の終わりまでの残りの予約）のドル。"""
     if record.launched_at is None:
         return 0.0, 0.0
     start = parse_time(record.launched_at)
@@ -770,11 +774,11 @@ class MonthSpend:
     """1 か月の費用の数え（ドル。仮置き 29）。合計は `total`（起こす仕事の見込みは含まない）。"""
 
     month: str
-    #: 終わった仕事と走っている仕事のいままでの分。
+    #: 終わった仕事と実行中の仕事のいままでの分。
     used: float
-    #: 走っている仕事の、枠の終わりまでの残りの予約。
+    #: 実行中の仕事の、枠の終わりまでの残りの予約。
     reserved: float
-    #: 研究の置き場の保管などの月の見込み（設定の `storage_month`）。
+    #: 研究の保存先の保管などの月の見込み（設定の `storage_month`）。
     storage: float
 
     @property
@@ -797,22 +801,24 @@ def month_spend(
     return MonthSpend(month=month, used=used, reserved=reserved, storage=prices.storage_month)
 
 
-#: 取り残しの確かめで、記録にあれば消す仕事の状態（終わった・捨てた。D37 の仮置き 28）。
+#: 取り残しの検査で、記録にあれば消す仕事の状態（終わった・捨てた。D37 の仮置き 28）。
 _FINISHED_JOB_STATES: Final = frozenset({JobState.J3.name, JobState.J4.name, JobState.J5.name})
 
 
 @dataclass(frozen=True, slots=True)
 class Strays:
-    """取り残しの確かめの結果（D37 §5.6・§7、仮置き 28）。"""
+    """取り残しの検査の結果（D37 §5.6・§7、仮置き 28）。"""
 
-    #: 実行器の記録にあり、仕事が終わったか捨てた（J3〜J5）のに、まだ終わっていない計算機。消す。
+    #: Voyager Research Engine の記録にあり、仕事が終わったか捨てた（J3〜J5）のに、
+    #: まだ終わっていない計算機。消す。
     finished: tuple[Machine, ...] = ()
-    #: 実行器の記録に無い目印の計算機（仕事の識別子のタグが無い・記録に無い）。消さずに知らせる。
+    #: Voyager Research Engine の記録に無い目印の計算機（仕事の識別子のタグが無い・記録に無い）。
+    #: 消さずに知らせる。
     unknown: tuple[Machine, ...] = ()
 
 
 def find_strays(machines: Iterable[Machine], records: Iterable[JobRecord]) -> Strays:
-    """目印の計算機の一覧と仕事の記録を突き合わせる。記録にあって起こす前〜走っている（J0〜J2）の
+    """目印の計算機の一覧と仕事の記録を突き合わせる。記録にあって起こす前〜実行中（J0〜J2）の
     計算機は、いまの拾い方（`_cloud_observe`・e3）に任せて何もしない。"""
     states = {record.job_id: record.state for record in records}
     finished: list[Machine] = []
@@ -833,7 +839,7 @@ class LaunchPlan:
     allowed: bool
     #: 断る理由（`machines`・`reviews`・`budget`）。
     blocked_by: str | None = None
-    #: 今月の数え（使った分 ＋ 残りの予約 ＋ 起こす仕事の見込み ＋ 置き場の見込み。ドル）。
+    #: 今月の数え（使った分 ＋ 残りの予約 ＋ 起こす仕事の見込み ＋ 保存先の見込み。ドル）。
     month_total: float = 0.0
 
 

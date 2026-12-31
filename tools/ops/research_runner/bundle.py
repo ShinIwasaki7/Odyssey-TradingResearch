@@ -1,40 +1,47 @@
-"""作業役に渡す読む束（D25 §5.2、決定 152・177、ADR-0041 第2項）。
+"""エージェントに渡すエージェント入力用ディレクトリ（D25 §5.2、決定 152・177、ADR-0041 第2項）。
 
-実行器は作業役を起動する前に `runs/runner/bundles/<起動の識別子>/` を作り、許可の一覧のファイル
-だけを**写す**（リンクにしない）。どの役の束にも、封印データと `data/` の配下、2024 年以降のデータ、
-最終検証・前向き検証の出力と台帳、手元の旧データの CSV、`console.log`、`docs/status/` を入れない。
+Voyager Research Engine はエージェントを起動する前に `runs/runner/bundles/<起動の識別子>/` を作り、
+許可の一覧のファイルだけを**写す**（リンクにしない）。どの役のエージェント入力用ディレクトリにも、
+封印データと `data/` の配下、2024 年以降のデータ、最終検証・前向き検証の出力と台帳、
+手元の旧データの CSV、`console.log`、`docs/status/` を入れない。
 
 手順は 3 段で、写すのは最後の段だけ:
 
-1. **計画**（`plan_bundle`）: 役ごとに、D25 §5.2 の表の「写すもの」の出どころから、写す元と束の中の
-   置き場の組を並べる。出どころは 2 つ: 版管理のファイル（`origin/main` の時点。`RepoView`）と、
-   版管理の外の `runs/experiments/<実験>/v<版>/` の決まった名前のファイル。
-2. **確かめ**（`check_plan`）: 計画の各組を**場所と名前だけで**判定する（中身を開かない）。役の表の
+1. **計画**（`plan_bundle`）: 役ごとに、D25 §5.2 の表の「写すもの」の出どころから、写す元と
+   エージェント入力用ディレクトリの中の保存先の組を並べる。出どころは 2 つ: 版管理のファイル
+   （`origin/main` の時点。`RepoView`）と、版管理の外の `runs/experiments/<実験>/v<版>/` の
+   決まった名前のファイル。
+2. **検査**（`check_plan`）: 計画の各組を**場所と名前だけで**判定する（中身を開かない）。役の表の
    外・写さないもの（封印・`data/`・最終検証と前向き検証・CSV など）が 1 つでもあれば、
    **何も写さずに** `BundleOutOfScope` を出す（D25 §4.6 の `SEALED_NEEDED`。PR #201 の
    仮置き F3 の約束）。
-3. **写す**（`write_bundle`）: 束を作り直し、各ファイルをバイト列で書き（リンクを作らない）、定義を
-   `.claude/agents/` に写し、`out/` を作り、`manifest.json`（パスと SHA-256）を書く。
+3. **写す**（`write_bundle`）: エージェント入力用ディレクトリを作り直し、各ファイルをバイト列で書き
+   （リンクを作らない）、定義を `.claude/agents/` に写し、`out/` を作り、`manifest.json`（パスと
+   SHA-256）を書く。
 
-`runs/` の下は、置き場までの途中にリンク（と普通でないファイル）が 1 つでもあれば、そのファイルを
+`runs/` の下は、保存先までの途中にリンク（と普通でないファイル）が 1 つでもあれば、そのファイルを
 写さない（先を読まない。写さない側に倒す。本 PR の仮置き G4）。実験名と版のディレクトリの名前が
-字種に合わなければ、その置き場を見ない。
+字種に合わなければ、その保存先を見ない。
 
-**発想役の束だけ**に、版管理の外部知識の要約（`research/knowledge/<識別子>.md`）を全部、置き場
-`knowledge/` として写す（D47 §4.5、決定 D47-P7）。置き場の README と版管理の外のものは写さない。
+**発想役のエージェント入力用ディレクトリだけ**に、版管理の外部知識の要約
+（`research/knowledge/<識別子>.md`）を全部、保存先 `knowledge/` として写す（D47 §4.5、
+決定 D47-P7）。保存先の README と版管理の外のものは写さない。
 
 中身を読むのは、README の研究期間の節の切り出し（見出しだけで判定。D25 の仮置き 34）と、設計書の
-第3.1節・第3.9節の切り出しと、発想役の束で前さばき（D46）で落ちた版 1 を見分ける `screening.json` の
-識別と分類の名前・終わったカードの識別子と通貨だけである。成績の数値の入ったファイル（レポート・分析メモ・台帳）は
-バイト列のまま写し、実行器は中身を読まない。
+第3.1節・第3.9節の切り出しと、発想役のエージェント入力用ディレクトリで事前スクリーニング（D46）で
+落ちた版 1 を見分ける `screening.json` の識別と分類の名前・終わったカードの識別子と通貨だけである。
+成績の数値の入ったファイル（レポート・分析メモ・台帳）はバイト列のまま写し、Voyager Research Engine
+は中身を読まない。
 
-**図の書き手の束**（D41 §4.5・§4.5.1、仮置き 22。`plan_figure_bundle`）は、ほかの役と形が違う。
-写すのは決まった名前のファイルだけ（`FIGURE_FILES`）: カード 1 枚 `card.yaml`、そのカードから
-作る機械の文 `sentences.md`（`tools.cards.figure_script.card_sentences`）、部品のカタログの一覧
-`catalog/components.json`（発想役の束と同じもの）、台本の書き方 `rules/figure_script_guide.md`、
-検査の起動口 `bin/check`、2 回目の試みだけ 1 回目の失敗の中身 `previous_check.md`。`runs/` の下は
-何も写さない（成績・読み戻しのページを含まない）。起動口は束の `out/` の外にあるので、作業役が
-書き換えれば束の外の控えとの比べで境目の破れになる。
+**図の書き手のエージェント入力用ディレクトリ**（D41 §4.5・§4.5.1、仮置き 22。`plan_figure_bundle`）
+は、ほかの役と形が違う。写すのは決まった名前のファイルだけ（`FIGURE_FILES`）: カード 1 枚
+`card.yaml`、そのカードから作る機械の文 `sentences.md`
+（`tools.cards.figure_script.card_sentences`）、部品のカタログの一覧 `catalog/components.json`
+（発想役のエージェント入力用ディレクトリと同じもの）、台本の書き方 `rules/figure_script_guide.md`、
+検査のエントリーポイント `bin/check`、2 回目の試みだけ 1 回目の失敗の中身 `previous_check.md`。
+`runs/` の下は何も写さない（成績・読み戻しのページを含まない）。エントリーポイントは
+エージェント入力用ディレクトリの `out/` の外にあるので、エージェントが書き換えればエージェント入力用
+ディレクトリの外の記録との比べで境目の破れになる。
 """
 
 from __future__ import annotations
@@ -103,8 +110,8 @@ __all__ = [
 
 #: 図の書き手の役（`WorkerRequest.role`。D41 §4.5）。
 FIGURE_ROLE: Final = "figure_writer"
-#: 実行器の役（`WorkerRequest.role`）→ 定義の名前（D25 §5.1。分析役は段 5・段 7 の 2 つの役。
-#: 図の書き手は D41 §4.5）。
+#: Voyager Research Engine の役（`WorkerRequest.role`）→ 定義の名前（D25 §5.1。分析役は段 5・
+#: 段 7 の 2 つの役。図の書き手は D41 §4.5）。
 AGENT_OF_ROLE: Final[Mapping[str, str]] = {
     "ideator": "ideator",
     "analyst_change": "analyst",
@@ -112,7 +119,7 @@ AGENT_OF_ROLE: Final[Mapping[str, str]] = {
     "verifier": "verifier",
     FIGURE_ROLE: "figure-writer",
 }
-#: 図の書き手の束の中の決まった名前（D41 §4.5.1 の 1、仮置き 22）。
+#: 図の書き手のエージェント入力用ディレクトリの中の決まった名前（D41 §4.5.1 の 1、仮置き 22）。
 FIGURE_CARD: Final = "card.yaml"
 FIGURE_SENTENCES: Final = "sentences.md"
 FIGURE_CATALOG: Final = "catalog/components.json"
@@ -121,8 +128,8 @@ FIGURE_CHECK: Final = "bin/check"
 FIGURE_PREVIOUS: Final = "previous_check.md"
 #: 台本の書き方（版管理の文書。`origin/main` の時点から写す。実装 PR 3 の仮置き）。
 FIGURE_GUIDE: Final = "tools/cards/figure_script_guide.md"
-#: 図の書き手の束に写してよい名前と出どころ（`origin` の種類・名前）の組。カードの出どころは
-#: 置き場（queue・taken・done）ごとに `_allowed_figure` が確かめる。
+#: 図の書き手のエージェント入力用ディレクトリに写してよい名前と出どころ（`origin` の種類・名前）の
+#: 組。カードの出どころは保存先（queue・taken・done）ごとに `_allowed_figure` が確かめる。
 FIGURE_FILES: Final[Mapping[str, str]] = {
     FIGURE_CARD: "repo:card",
     FIGURE_SENTENCES: "made:sentences",
@@ -131,11 +138,13 @@ FIGURE_FILES: Final[Mapping[str, str]] = {
     FIGURE_CHECK: "made:check",
     FIGURE_PREVIOUS: "made:previous_check",
 }
-#: 実行器のコードの根（`tools/` の親。検査の起動口が同じコードの検査の関数を呼ぶ）。
+#: Voyager Research Engine のコードのルートディレクトリ（`tools/` の親。検査のエントリーポイントが
+#: 同じコードの検査の関数を呼ぶ）。
 CODE_ROOT: Final = Path(__file__).resolve().parents[3]
 OUT_DIR: Final = "out"
 MANIFEST: Final = "manifest.json"
-#: 束の中の置き場（D25 §5.2 の表の行と、発想役だけの外部知識の要約 `knowledge/`。D47 §4.5）。
+#: エージェント入力用ディレクトリの中の保存先（D25 §5.2 の表の行と、発想役だけの外部知識の
+#: 要約 `knowledge/`。D47 §4.5）。
 PLACES: Final = (
     "ledger",
     "reports",
@@ -146,18 +155,20 @@ PLACES: Final = (
     "rules",
     "knowledge",
 )
-#: 役ごとに写す置き場（D25 §5.2 の表の「写さない」の行を除いたもの）。
+#: 役ごとに写す保存先（D25 §5.2 の表の「写さない」の行を除いたもの）。
 ROLE_PLACES: Final[Mapping[str, frozenset[str]]] = {
     "ideator": frozenset(PLACES),
     "analyst_change": frozenset({"ledger", "reports", "analysis", "records", "catalog", "rules"}),
     "analyst_report": frozenset({"ledger", "reports", "analysis", "records", "catalog", "rules"}),
     "verifier": frozenset({"reports", "analysis", "records", "rules"}),
 }
-#: 分析役の出力を実行器が写す、版のディレクトリの中の置き場（D25 §2.3 の `analysis/`）。
+#: 分析役の出力を Voyager Research Engine が写す、版のディレクトリの中の保存先（D25 §2.3 の
+#: `analysis/`）。
 ANALYSIS_DIR: Final = "analysis"
-#: `analysis/` から束に写すファイル（分析メモ・比較表。D25 §5.2）。
+#: `analysis/` からエージェント入力用ディレクトリに写すファイル（分析メモ・比較表。D25 §5.2）。
 ANALYSIS_FILES: Final = ("analysis_memo.md", "comparison.md")
-#: 段 7 の報告の文（実行器が `analysis/` に写す。確かめ役の束では `records/` に置く。仮置き G6）。
+#: 段 7 の報告の文（Voyager Research Engine が `analysis/` に写す。確かめ役のエージェント入力用
+#: ディレクトリでは `records/` に置く。仮置き G6）。
 REPORT_TEXT: Final = "report_text.yaml"
 TRIAL_LEDGER: Final = "research/trial_ledger.jsonl"
 REVIEW_LEDGER: Final = "research/adoption_reviews.jsonl"
@@ -175,7 +186,8 @@ _HEADING: Final = re.compile(r"^(#{1,6})\s")
 
 @dataclass(frozen=True, slots=True)
 class BundleScope:
-    """1 回の起動の束の範囲（役・カード・実験・版）。発想役はカードを持たない。"""
+    """1 回の起動のエージェント入力用ディレクトリの範囲（役・カード・実験・版）。発想役はカードを
+    持たない。"""
 
     role: str
     card_id: str | None = None
@@ -186,19 +198,21 @@ class BundleScope:
 
 @dataclass(frozen=True, slots=True)
 class Entry:
-    """写すファイル 1 つ。`dest` は束の中の相対パス、`origin` は出どころ（判定に使う）。
+    """写すファイル 1 つ。`dest` はエージェント入力用ディレクトリの中の相対パス、`origin` は出どころ
+    （判定に使う）。
 
     `origin` は版管理のファイルなら `repo:<パス>`、`runs/` の下なら `runs:<runs からの相対パス>`、
-    実行器が作るもの（部品のカタログ・設計書の節の写し）なら `made:<名前>`。
+    Voyager Research Engine が作るもの（部品のカタログ・設計書の節の写し）なら `made:<名前>`。
     """
 
     dest: str
     origin: str
     data: bytes | None = None
     source: Path | None = None
-    #: `runs/` の根（`runs:` の出どころだけ）。写すときに根から 1 段ずつリンクを辿らずに開く。
+    #: `runs/` のルートディレクトリ（`runs:` の出どころだけ）。写すときにルートディレクトリから
+    #: 1 段ずつリンクを辿らずに開く。
     root: Path | None = None
-    #: 実行できるファイルとして写すか（図の書き手の検査の起動口 `bin/check` だけ）。
+    #: 実行できるファイルとして写すか（図の書き手の検査のエントリーポイント `bin/check` だけ）。
     executable: bool = False
 
 
@@ -206,7 +220,7 @@ class Entry:
 class BundlePlan:
     scope: BundleScope
     entries: tuple[Entry, ...]
-    #: 途中にリンクなどがあって写さなかった `runs/` の下の置き場（名前だけ。中身は読んでいない）。
+    #: 途中にリンクなどがあって写さなかった `runs/` の下の保存先（名前だけ。中身は読んでいない）。
     skipped: tuple[str, ...] = ()
 
 
@@ -221,7 +235,7 @@ def forbidden_reason(origin: str) -> str | None:
     if kind not in {"repo", "runs", "made"}:
         return "出どころの種類が無い"
     if path.startswith("/") or ".." in parts or "" in path.split("/"):
-        return "束の外に届くパス"
+        return "エージェント入力用ディレクトリの外に届くパス"
     if kind == "repo":
         if parts and parts[0] == "data":
             return "data/ の配下（封印データ・snapshot）"
@@ -251,20 +265,22 @@ def _allowed(scope: BundleScope, entry: Entry) -> str | None:
         return found
     dest = PurePosixPath(entry.dest)
     if entry.dest.startswith("/") or ".." in dest.parts or not dest.parts:
-        return "束の中の置き場が束の外に届く"
+        return (
+            "エージェント入力用ディレクトリの中の保存先がエージェント入力用ディレクトリの外に届く"
+        )
     if scope.role == FIGURE_ROLE:
         return _allowed_figure(scope, entry)
     if entry.executable:
-        return "実行できるファイルは図の書き手の検査の起動口だけ"
+        return "実行できるファイルは図の書き手の検査のエントリーポイントだけ"
     place = dest.parts[0]
     if place not in ROLE_PLACES.get(scope.role, frozenset()):
-        return f"この役に写さない置き場 {place}/"
+        return f"この役に写さない保存先 {place}/"
     kind, _, path = entry.origin.partition(":")
     if place == "ledger":
         return (
             None
             if (kind, path) in {("repo", TRIAL_LEDGER), ("repo", REVIEW_LEDGER)}
-            else ("台帳の置き場に台帳でないもの")
+            else ("台帳の保存先に台帳でないもの")
         )
     if place in {"reports", "analysis", "reviews"}:
         if kind != "runs":
@@ -279,7 +295,8 @@ def _allowed(scope: BundleScope, entry: Entry) -> str | None:
         if place == "reports":
             if len(parts) == 4 and name == "report.md":
                 return None
-            # 前さばきで落ちた版 1 の短いレポート（発想役だけ。D46 §9.2、決定 D46-P18・D46-N8）。
+            # 事前スクリーニングで落ちた版 1 の短いレポート（発想役だけ。D46 §9.2、決定 D46-P18・
+            # D46-N8）。
             screened = parts[2] == "v1" and parts[3:] == (SCREENING_DIR, ARTIFACT_MD)
             return None if scope.role == "ideator" and screened else "レポートでない"
         if place == "analysis":
@@ -299,7 +316,7 @@ def _allowed(scope: BundleScope, entry: Entry) -> str | None:
         return None if entry.origin == "made:catalog" else "カタログでない"
     if place == "knowledge":
         # 外部知識の要約（D47 §4.5、決定 D47-P7）: 版管理の `research/knowledge/<識別子>.md` を
-        # 同じ名前で写すものだけ。置き場の README・版管理の外（`runs:`・`made:`）は入れない。
+        # 同じ名前で写すものだけ。保存先の README・版管理の外（`runs:`・`made:`）は入れない。
         if kind != "repo" or SUMMARY_PATH.fullmatch(path) is None:
             return "版管理の要約集の要約でない"
         expected = f"knowledge/{PurePosixPath(path).name}"
@@ -315,12 +332,13 @@ def _allowed(scope: BundleScope, entry: Entry) -> str | None:
 
 
 def _allowed_figure(scope: BundleScope, entry: Entry) -> str | None:
-    """図の書き手の束の許可の一覧（D41 §4.5.1、仮置き 22）。決まった名前と出どころの組だけ。"""
+    """図の書き手のエージェント入力用ディレクトリの許可の一覧（D41 §4.5.1、仮置き 22）。
+    決まった名前と出どころの組だけ。"""
     expected = FIGURE_FILES.get(entry.dest)
     if expected is None:
-        return "図の書き手の束に写さない名前"
+        return "図の書き手のエージェント入力用ディレクトリに写さない名前"
     if entry.executable != (entry.dest == FIGURE_CHECK):
-        return "実行できるファイルは検査の起動口だけ"
+        return "実行できるファイルは検査のエントリーポイントだけ"
     if entry.dest == FIGURE_CARD:
         card = scope.card_id
         allowed = {
@@ -329,7 +347,11 @@ def _allowed_figure(scope: BundleScope, entry: Entry) -> str | None:
         return (
             None if card is not None and entry.origin in allowed else "このカードのファイルでない"
         )
-    return None if entry.origin == expected else "図の書き手の束の出どころが違う"
+    return (
+        None
+        if entry.origin == expected
+        else "図の書き手のエージェント入力用ディレクトリの出どころが違う"
+    )
 
 
 def _allowed_record(scope: BundleScope, kind: str, path: str) -> str | None:
@@ -343,7 +365,7 @@ def _allowed_record(scope: BundleScope, kind: str, path: str) -> str | None:
             and parts[4] == REPORT_TEXT
         ):
             return None
-        return "記録の置き場に runs/ のもの"
+        return "記録の保存先に runs/ のもの"
     if kind != "repo":
         return "記録の出どころでない"
     card = scope.card_id
@@ -354,7 +376,7 @@ def _allowed_record(scope: BundleScope, kind: str, path: str) -> str | None:
             return None
         return None if _RESEARCH_LOOP_README.fullmatch(path) else "数値なしの記録でない"
     if card is None or scope.experiment is None:
-        return "カードの無い束"
+        return "カードの無いエージェント入力用ディレクトリ"
     if path.startswith(f"{LOOPS_DIR}/{card}/"):
         return None
     if any(path == f"{HYPOTHESES_DIR}/{place}/{card}.yaml" for place in ("queue", "taken", "done")):
@@ -378,7 +400,7 @@ def check_plan(plan: BundlePlan) -> None:
         if reason is not None:
             raise BundleOutOfScope(f"{entry.dest}: {reason}")
         if entry.dest in seen:
-            raise BundleOutOfScope(f"{entry.dest}: 同じ置き場に 2 つ写す")
+            raise BundleOutOfScope(f"{entry.dest}: 同じ保存先に 2 つ写す")
         seen.add(entry.dest)
 
 
@@ -408,7 +430,8 @@ _FILE_FLAGS: Final = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
 
 
 def read_plain_runs_file(root: Path, relative: str) -> bytes | None:
-    """`runs/<relative>` を、根から 1 段ずつリンクを辿らずに開いて読む（後追いの PR の仮置き H8）。
+    """`runs/<relative>` を、ルートディレクトリから 1 段ずつリンクを辿らずに開いて読む（後追いの
+    PR の仮置き H8）。
 
     計画の段の `lstat` から読むまでの間に、途中のディレクトリやファイルがリンクに差し替えられて
     いたら開けない（`O_NOFOLLOW`）。開いたものが普通のファイルでない・リンクの数が 1 でない
@@ -489,7 +512,8 @@ def _ended_experiments(view: RepoView) -> frozenset[str]:
 
 
 def _screened_out(runs: Path, base: str, experiment: str) -> bool:
-    """版 1 が走っておらず（記録票も探索の記録も無い）、前さばきの分類が「落とす」か。"""
+    """版 1 が実行されておらず（記録票も探索の記録も無い）、事前スクリーニングの分類が「落とす」
+    か。"""
     if any(os.path.lexists(runs / base / name) for name in ("search", "experiment_manifest.json")):
         return False
     return is_dropped(
@@ -504,8 +528,9 @@ def _runs_entries(
     versions: frozenset[int] | None,
     ended: Callable[[], frozenset[str]] | None = None,
 ) -> tuple[list[Entry], list[str]]:
-    """`runs/` の下から写す物。`ended` は終わったカードの実験の名前（発想役の束だけ。前さばきで
-    落ちた版 1 の `screening.md` を写すかを決める。要るときだけ呼ぶ）。"""
+    """`runs/` の下から写す物。`ended` は終わったカードの実験の名前（発想役のエージェント入力用
+    ディレクトリだけ。事前スクリーニングで落ちた版 1 の `screening.md` を写すかを決める。
+    要るときだけ呼ぶ）。"""
     entries: list[Entry] = []
     skipped: list[str] = []
 
@@ -619,7 +644,7 @@ def _plain(value: object, depth: int = 0) -> object:
 
 
 def catalog_document() -> bytes:
-    """部品のカタログの一覧（D25 §5.2 の `catalog/`。実行器がコードから作る）。"""
+    """部品のカタログの一覧（D25 §5.2 の `catalog/`。Voyager Research Engine がコードから作る）。"""
     from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
 
     components: list[dict[str, Any]] = []
@@ -651,22 +676,26 @@ def plan_bundle(
 ) -> BundlePlan:
     """役ごとの写す一覧（D25 §5.2 の表）。中身は開かない（README と設計書の節の切り出しを除く）。
 
-    `view` は版管理のファイル（`origin/main` の時点）、`runs` は版管理の外の `runs/` の根、
-    `policy_path` は研究ポリシーの現行の版のファイル（登録簿で選んだもの）。`more_runs` は発想役の
-    束で足す `runs/` の根（研究の置き場の作業用の写し。D37 §5.3.4）で、`runs` に無い実験だけを
-    そこから写す（同じ実験は先の根が正。写す名前・確かめは同じ）。カードの束で実験名が
+    `view` は版管理のファイル（`origin/main` の時点）、`runs` は版管理の外の `runs/` の
+    ルートディレクトリ、`policy_path` は研究ポリシーの現行の版のファイル（登録簿で選んだもの）。
+    `more_runs` は発想役のエージェント入力用ディレクトリで足す `runs/` のルートディレクトリ（研究の
+    保存先の作業用の写し。D37 §5.3.4）で、`runs` に無い実験だけをそこから写す（同じ実験は先の
+    ルートディレクトリが正。写す名前・検査は同じ）。カードのエージェント入力用ディレクトリで実験名が
     字種に合わないときは、`runs/` の外に届きうるので `BundleOutOfScope`（写す前）。
     """
     if scope.role not in ROLE_PLACES:
-        # 図の書き手の束は形が違う（`plan_figure_bundle`）。役の表に無い役も写さない。
+        # 図の書き手のエージェント入力用ディレクトリは形が違う（`plan_figure_bundle`）。
+        # 役の表に無い役も写さない。
         raise BundleOutOfScope(f"役 {scope.role} の許可の一覧が無い")
     places = ROLE_PLACES[scope.role]
     entries: list[Entry] = []
     if scope.role != "ideator":
         if scope.card_id is None or not _CARD_ID.fullmatch(scope.card_id):
-            raise BundleOutOfScope("カードの識別子が置き場の名前でない")
+            raise BundleOutOfScope("カードの識別子が保存先の名前でない")
         if scope.experiment is None or not _EXPERIMENT_NAME.fullmatch(scope.experiment):
-            raise BundleOutOfScope("実験名が置き場の名前でない（束の外に届きうる）")
+            raise BundleOutOfScope(
+                "実験名が保存先の名前でない（エージェント入力用ディレクトリの外に届きうる）"
+            )
     if "ledger" in places:
         for path in (TRIAL_LEDGER, REVIEW_LEDGER):
             found = _repo_entry(view, "ledger", path)
@@ -711,8 +740,8 @@ def plan_bundle(
 def _knowledge_entries(view: RepoView) -> list[Entry]:
     """外部知識の要約（D47 §4.5、決定 D47-P7・D47-P8）。`origin/main` の要約を全部写す。
 
-    写すのは `research/knowledge/<識別子>.md` の形のファイルだけ（置き場の README は写さない）。
-    量の上限は CI の試験が落とすので、ここでは選ばない（中身は開かない）。
+    写すのは `research/knowledge/<識別子>.md` の形のファイルだけ（保存先の README は写さない）。
+    量の上限は CI のテストが落とすので、ここでは選ばない（中身は開かない）。
     """
     entries: list[Entry] = []
     for path in view.list(f"{KNOWLEDGE_DIR}/"):
@@ -788,16 +817,18 @@ def _rule_entries(view: RepoView, policy_path: str) -> list[Entry]:
     return entries
 
 
-# --- 図の書き手の束（D41 §4.5・§4.5.1、仮置き 22） -------------------------------------------
+# --- 図の書き手のエージェント入力用ディレクトリ（D41 §4.5・§4.5.1、仮置き 22） -------------------
 
 
 def check_launcher(python: str = sys.executable, code_root: Path = CODE_ROOT) -> bytes:
-    """検査の起動口 `bin/check` の中身（D41 §4.5.1 の 1。実装 PR 3 の仮置き）。
+    """検査のエントリーポイント `bin/check` の中身（D41 §4.5.1 の 1。実装 PR 3 の仮置き）。
 
-    引数を受け取らず（渡されても使わない）、束の直下に移ってから、実行器が動いている Python で
-    描く道具の `check`（カードから SHA-256 を入れてから検査する。`fill_sha=True`）を、束の中の
-    `card.yaml` と `out/figure.yaml` に当てる。`-P` で束の直下を import の道筋に入れない
-    （束の中のファイルを道具のコードとして読まない）。`out/figure.yaml` は書き換えない。
+    引数を受け取らず（渡されても使わない）、エージェント入力用ディレクトリの直下に移ってから、
+    Voyager Research Engine が動いている Python で描くツールの `check`（カードから SHA-256 を
+    入れてから検査する。`fill_sha=True`）を、エージェント入力用ディレクトリの中の `card.yaml` と
+    `out/figure.yaml` に当てる。`-P` でエージェント入力用ディレクトリの直下を import の道筋に
+    入れない（エージェント入力用ディレクトリの中のファイルをツールのコードとして読まない）。
+    `out/figure.yaml` は書き換えない。
     """
     command = " ".join(
         shlex.quote(part)
@@ -817,14 +848,16 @@ def check_launcher(python: str = sys.executable, code_root: Path = CODE_ROOT) ->
     )
     text = (
         "#!/bin/sh\n"
-        "# 図の書き手の検査の起動口（D41 §4.5.1）。引数は使わない。実行器が束を作るときに書く。\n"
+        "# 図の書き手の検査のエントリーポイント（D41 §4.5.1）。引数は使わない。"
+        "Voyager Research Engine がエージェント入力用ディレクトリを作るときに書く。\n"
         f'cd -- "$(dirname -- "$0")/.." || exit 2\nexec {command}\n'
     )
     return text.encode("utf-8")
 
 
 def _figure_card(view: RepoView, card_id: str) -> tuple[str, bytes]:
-    """カードの置き場とバイト列（taken → done → queue の順。作業役の束と同じ）。"""
+    """カードの保存先とバイト列（taken → done → queue の順。エージェント入力用ディレクトリと
+    同じ）。"""
     for place in ("taken", "done", "queue"):
         path = f"{HYPOTHESES_DIR}/{place}/{card_id}.yaml"
         raw = view.read(path)
@@ -845,7 +878,7 @@ def card_sentences_document(raw: bytes) -> bytes:
 
     try:
         sections = card_sentence_sections(parse_card(raw))
-    except Exception as exc:  # noqa: BLE001 - カードの中身の想定外も束を作れないとして返す
+    except Exception as exc:  # noqa: BLE001 - カードの中身の想定外も、作れないとして返す
         raise ToolFailure(f"カードから機械の文を作れない（{type(exc).__name__}）") from exc
     lines = [
         "# カードの機械の文",
@@ -868,15 +901,16 @@ def plan_figure_bundle(
     python: str = sys.executable,
     code_root: Path = CODE_ROOT,
 ) -> BundlePlan:
-    """図の書き手の束の計画（D41 仮置き 22）。`previous` は 2 回目の試みの 1 回目の失敗の中身。
+    """図の書き手のエージェント入力用ディレクトリの計画（D41 仮置き 22）。`previous` は 2 回目の
+    試みの 1 回目の失敗の中身。
 
     `view` は `origin/main` の時点。カード・台本の書き方が無ければ `ToolFailure`（起動しない）。
-    カードの識別子が置き場の名前でなければ `BundleOutOfScope`（写す前）。
+    カードの識別子が保存先の名前でなければ `BundleOutOfScope`（写す前）。
     """
     if scope.role != FIGURE_ROLE:
         raise BundleOutOfScope(f"役 {scope.role} は図の書き手でない")
     if scope.card_id is None or not _CARD_ID.fullmatch(scope.card_id):
-        raise BundleOutOfScope("カードの識別子が置き場の名前でない")
+        raise BundleOutOfScope("カードの識別子が保存先の名前でない")
     path, raw = _figure_card(view, scope.card_id)
     guide = view.read(FIGURE_GUIDE)
     if guide is None:
@@ -897,11 +931,14 @@ def plan_figure_bundle(
 
 
 def _safe_remove(target: Path) -> None:
-    """前の束を消す（束の置き場そのものがリンクなら消さずに道具の失敗）。"""
+    """前のエージェント入力用ディレクトリを消す（エージェント入力用ディレクトリの保存先そのものが
+    リンクなら消さずにツールの失敗）。"""
     if not os.path.lexists(target):
         return
     if stat.S_ISLNK(os.lstat(target).st_mode) or not target.is_dir():
-        raise ToolFailure(f"束の置き場 {target.name} がディレクトリでない")
+        raise ToolFailure(
+            f"エージェント入力用ディレクトリの保存先 {target.name} がディレクトリでない"
+        )
     shutil.rmtree(target)
 
 
@@ -910,8 +947,9 @@ def write_bundle(
 ) -> dict[str, Any]:
     """確かめた計画を `target` に写し、`manifest.json` の中身を返す。
 
-    写す前にもう一度 `check_plan` を当てる（確かめを通らない計画を写す経路を作らない）。前の束は
-    消してから作り直す（同じ起動をやり直すとき、前の出力を捨てる。`Workers` の約束）。
+    写す前にもう一度 `check_plan` を当てる（検査を通らない計画を写す経路を作らない）。
+    前のエージェント入力用ディレクトリは消してから作り直す（同じ起動をやり直すとき、前の出力を
+    捨てる。`Workers` の約束）。
     """
     check_plan(plan)
     _safe_remove(target)
@@ -934,7 +972,8 @@ def write_bundle(
         with destination.open("xb") as handle:  # 新しいファイルとして書く（リンクを辿らない）
             handle.write(data)
         if entry.executable:
-            # 検査の起動口（D41 §4.5.1 の 1）。書き換えられないよう、書く権限は持たせない。
+            # 検査のエントリーポイント（D41 §4.5.1 の 1）。書き換えられないよう、書く権限は
+            # 持たせない。
             destination.chmod(0o555)
         files.append({"path": entry.dest, "sha256": _sha(data)})
     agents = target / ".claude" / "agents"
@@ -958,7 +997,7 @@ def write_bundle(
     return manifest
 
 
-# --- 束の一覧の控え（束の外に置く。後追いの PR の項目 2） ------------------------------------
+# --- エージェント入力用ディレクトリの一覧の記録（その外に置く。後追いの PR の項目 2） ------------
 
 
 def _outside_out(relative: str) -> bool:
@@ -966,13 +1005,16 @@ def _outside_out(relative: str) -> bool:
 
 
 def bundle_listing(bundle: Path) -> dict[str, Any]:
-    """束の `out/` の中を除く全部（`manifest.json`・定義・束の直下と `.claude/` を含む）の一覧。
+    """エージェント入力用ディレクトリの `out/` の中を除く全部（`manifest.json`・定義・
+    エージェント入力用ディレクトリの直下と `.claude/` を含む）の一覧。
 
-    ファイルはパスと SHA-256、ディレクトリはパスだけ。実行器は起動の前にこれを束の**外**（作業役の
-    状態の置き場）に控え、作業役の後に `listing_problem` で比べる（束の中の `manifest.json` は
-    作業役が書き換えうるので、比べる元にしない）。リンク・普通でないファイルがあれば道具の失敗。
-    読めないディレクトリも黙って飛ばさず道具の失敗にする（起動の前なら起動しない、作業役の後なら
-    `listing_problem` が境目の破れとして全体を止める。破れ側に倒す。仮置き J3）。
+    ファイルはパスと SHA-256、ディレクトリはパスだけ。Voyager Research Engine は起動の前にこれを
+    エージェント入力用ディレクトリの**外**（エージェントの状態の保存先）に記録し、エージェントの
+    後に `listing_problem` で比べる（エージェント入力用ディレクトリの中の `manifest.json` は
+    エージェントが書き換えうるので、比べる元にしない）。リンク・普通でないファイルがあればツールの
+    失敗。読めないディレクトリも黙って飛ばさずツールの失敗にする（起動の前なら起動しない、
+    エージェントの後なら `listing_problem` が境目の破れとして全体を止める。破れ側に倒す。
+    仮置き J3）。
     """
     files: dict[str, str] = {}
     dirs: list[str] = []
@@ -982,7 +1024,9 @@ def bundle_listing(bundle: Path) -> dict[str, Any]:
             where = Path(exc.filename).relative_to(bundle).as_posix()
         except (TypeError, ValueError):
             where = "?"
-        raise ToolFailure(f"束の中に読めないディレクトリ: {where}") from exc
+        raise ToolFailure(
+            f"エージェント入力用ディレクトリの中に読めないディレクトリ: {where}"
+        ) from exc
 
     for root, names_dirs, names in os.walk(bundle, onerror=unreadable, followlinks=False):
         base = Path(root)
@@ -996,8 +1040,10 @@ def bundle_listing(bundle: Path) -> dict[str, Any]:
                 if _outside_out(relative):
                     files[relative] = _sha(full.read_bytes())
             else:
-                raise ToolFailure(f"束の中にリンク・普通でないファイル: {relative}")
-        # `out/` の中は作業役の出力なので一覧に入れない（`out/` そのものは入れる）。
+                raise ToolFailure(
+                    f"エージェント入力用ディレクトリの中にリンク・普通でないファイル: {relative}"
+                )
+        # `out/` の中はエージェントの出力なので一覧に入れない（`out/` そのものは入れる）。
         names_dirs[:] = [
             name
             for name in names_dirs
@@ -1011,34 +1057,36 @@ def bundle_listing(bundle: Path) -> dict[str, Any]:
 
 
 def listing_problem(bundle: Path, listing: Mapping[str, Any]) -> str | None:
-    """束の `out/` の外が控えと違えば、その短い説明（書き込みの絞りが効いていない形跡）。
+    """エージェント入力用ディレクトリの `out/` の外が記録と違えば、その短い説明（書き込みの絞りが
+    効いていない形跡）。
 
-    見るもの: 控えのファイルが消えた・中身が変わった・普通のファイルでなくなった、控えに無い
-    ファイル・ディレクトリが増えた（束の直下・`.claude/`・写しの置き場のどこでも）、控えの
-    ディレクトリが消えた、リンク・普通でないファイルがある。`out/` の中だけは増えてよい。
+    見るもの: 記録のファイルが消えた・中身が変わった・普通のファイルでなくなった、記録に無い
+    ファイル・ディレクトリが増えた（エージェント入力用ディレクトリの直下・`.claude/`・写しの
+    保存先のどこでも）、記録のディレクトリが消えた、リンク・普通でないファイルがある。
+    `out/` の中だけは増えてよい。
     """
     expected_files = listing.get("files")
     expected_dirs = listing.get("dirs")
     if not isinstance(expected_files, dict) or not isinstance(expected_dirs, list):
-        return "束の一覧の控えの形が違う"
+        return "エージェント入力用ディレクトリの一覧の記録の形が違う"
     try:
         current = bundle_listing(bundle)
     except ToolFailure as exc:
         return str(exc)
     except OSError as exc:
-        return f"束を読めない: {type(exc).__name__}"
+        return f"エージェント入力用ディレクトリを読めない: {type(exc).__name__}"
     now_files: dict[str, str] = current["files"]
     now_dirs = set(current["dirs"])
     for path in sorted(set(expected_files) - set(now_files)):
         return f"写しが消えた: {path}"
     for path in sorted(set(now_files) - set(expected_files)):
-        return f"束に増えたファイル: {path}"
+        return f"エージェント入力用ディレクトリに増えたファイル: {path}"
     for path in sorted(expected_files):
         if now_files[path] != expected_files[path]:
             return f"写しが変わった: {path}"
     for path in sorted(set(map(str, expected_dirs)) - now_dirs):
-        return f"束のディレクトリが消えた: {path}"
+        return f"エージェント入力用ディレクトリの中のディレクトリが消えた: {path}"
     for path in sorted(now_dirs - set(map(str, expected_dirs))):
         if _outside_out(path):
-            return f"束に増えたディレクトリ: {path}"
+            return f"エージェント入力用ディレクトリに増えたディレクトリ: {path}"
     return None

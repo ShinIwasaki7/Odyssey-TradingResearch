@@ -38,7 +38,8 @@ DROPPED: Final[dict[str, Any]] = {
     "verdict": "DROP",
 }
 TEXT: Final = (
-    "# 前さばき（判定に使わない）— 線で落とす\n\n前置き\n\n## 試行ごとのまとめ\n\n架空の表\n"
+    "# 事前スクリーニング（判定に使わない）— 線で落とす\n\n"
+    "前置き\n\n## 試行ごとのまとめ\n\n架空の表\n"
 )
 BROKEN: Final = [
     b"",
@@ -165,7 +166,7 @@ def test_the_strategy_page_shows_the_screening_as_the_result(tmp_path: Path) -> 
     version = _screen(tmp_path)
     assert version["statusLabel"] == "事前スクリーニングで終えた（未実行）"
     (section,) = version["sections"]
-    assert section["title"] == "前さばき（判定に使わない）"
+    assert section["title"] == "事前スクリーニング（判定に使わない）"
     assert "試行ごとのまとめ" in section["html"] and "架空の表" in section["html"]
     assert version["verdict"] is None
 
@@ -209,7 +210,7 @@ def _progress(root: Path, phase: str, **fields: Any) -> str:
 def test_a_screening_card_shows_elapsed_time_and_estimate(tmp_path: Path) -> None:
     launched = format_time(NOW - timedelta(minutes=25))
     page = _progress(tmp_path, "CS2", screening={"launched_at": launched, "estimate_seconds": 4080})
-    assert "前さばき中" in page and "25 分" in page and "見積もり 1 時間 8 分" in page
+    assert "事前スクリーニング中" in page and "25 分" in page and "見積もり 1 時間 8 分" in page
     assert "（目安）" not in page
 
 
@@ -222,7 +223,7 @@ def test_a_malformed_screening_state_does_not_break_the_page(
     tmp_path: Path, screening: Any
 ) -> None:
     page = _progress(tmp_path, "CS2", screening=screening)
-    assert "前さばき中" in page and "見積もり" not in page
+    assert "事前スクリーニング中" in page and "見積もり" not in page
 
 
 def test_a_dropped_card_is_marked_in_the_finished_table(tmp_path: Path) -> None:
@@ -253,8 +254,8 @@ def test_the_agents_carry_the_reading_rules() -> None:
         assert text in analyst
     ideator = "".join((REPO / ".claude/agents/ideator.md").read_text(encoding="utf-8").split())
     for text in (
-        "前さばきの順位だけを根拠に新しいカードを書かない",
-        "前さばきで落ちた案と同じ合図の考え方を、出口を変えただけで書き直さない",
+        "事前スクリーニングの順位だけを根拠に新しいカードを書かない",
+        "事前スクリーニングで落ちた案と同じ合図の考え方を、出口を変えただけで書き直さない",
         "同じ起動で兄弟のカードを書くこと（下の「兄弟のカード」）は妨げない",
     ):
         assert "".join(text.split()) in ideator

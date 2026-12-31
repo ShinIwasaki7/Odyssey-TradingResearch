@@ -81,7 +81,7 @@ def test_an_unavailable_artifact_writes_only_its_reason() -> None:
 
 def test_the_markdown_has_the_mockup_sections(card: ScreeningArtifact) -> None:
     text = screening_markdown(card)
-    assert text.startswith("# 前さばき（判定に使わない）— 表示だけ（線はまだ無い）\n")
+    assert text.startswith("# 事前スクリーニング（判定に使わない）— 表示だけ（線はまだ無い）\n")
     for heading in (
         "## 試行ごと・時点ごとの比べ",
         "## 試行ごとのまとめ",

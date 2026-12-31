@@ -149,7 +149,7 @@ def test_ending_a_card_after_its_run_record_pr_was_closed_sends_the_rows_again(
 
 def test_a_run_record_that_cannot_be_made_does_not_block_the_queue(rig: Rig) -> None:
     """実行記録を作れない（包みのファイルが欠けた）ときは、要求を待ちから外して問う。答え
-    「確かめからやり直す」で同じ要求を出し直す（後ろの要求を止めない）。"""
+    「検査からやり直す」で同じ要求を出し直す（後ろの要求を止めない）。"""
     _launch(rig)
     rig.wrapper.finish(0, 0, lines=2)
     finished = rig.world.repo / "runs/experiments" / EXPERIMENT / "v1" / "finished_at_utc.txt"
@@ -399,7 +399,7 @@ def test_a_final_validation_that_consumed_before_failing_is_not_restarted(rig: R
 
 
 def test_a_binding_repaired_after_the_stop_is_read_again(rig: Rig) -> None:
-    """run の終わりに束縛の記録が読めずに止まり、人間が直して「確かめからやり直す」と答えたら、
+    """run の終わりに束縛の記録が読めずに止まり、人間が直して「検査からやり直す」と答えたら、
     束縛を読み直して実行記録を作る（Codex 5 巡目の指摘 2）。"""
     _launch(rig)
     key = f"{EXPERIMENT}/v1"
@@ -1199,7 +1199,11 @@ def _tool_global(rig: Rig) -> dict[str, Any]:
 
 @pytest.mark.parametrize(
     "found",
-    ["写しが変わった: rules/d25_3_1.md", "束に増えたファイル: notes.md", "写しが消えた: x.md"],
+    [
+        "写しが変わった: rules/d25_3_1.md",
+        "エージェント入力用ディレクトリに増えたファイル: notes.md",
+        "写しが消えた: x.md",
+    ],
 )
 def test_a_boundary_breach_stops_everything_without_a_retry(rig: Rig, found: str) -> None:
     """エージェントの後に読むだけのエージェント入力用ディレクトリが

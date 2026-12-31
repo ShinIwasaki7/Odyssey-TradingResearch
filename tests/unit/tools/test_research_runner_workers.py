@@ -467,7 +467,7 @@ def test_a_missing_listing_is_no_output(world: World) -> None:
     (world.workers.state_dir(request) / "bundle_listing.json").unlink()
     _finish(world, request)
     poll = world.workers.poll(request)
-    assert poll.status is WorkerStatus.FAILED and "控え" in str(poll.reason)
+    assert poll.status is WorkerStatus.FAILED and "記録" in str(poll.reason)
 
 
 # --- 上限（回数・時間）と文脈の絞り -------------------------------------------------------------
