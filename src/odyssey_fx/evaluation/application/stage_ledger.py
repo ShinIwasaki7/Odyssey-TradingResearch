@@ -4,7 +4,8 @@
 カードの行（決定 B2-1）も、1 つの段と同じに書く。
 
 - 始めの行を書けなければ `TrialLedgerStop`（何も実行しない）。
-- 終わりの行を書けなければ `TrialLedgerStop`（結果のファイルは残るが、使わない）。
+- 終わりの行を書けなければ `TrialLedgerStop`（結果のファイルは残るが、使わない。使う側は
+  `stage_is_recorded` で確かめる）。
 - 計算が失敗と記録された段（バックテストか評価が完了しなかった）も、結果のファイルと終わりの行を
   書き、終わり方の欄を「出せない」にする。例外で止まった段は、始めの行だけが残る（本番の実験・
   事前スクリーニングと同じ）。
@@ -19,6 +20,7 @@ from typing import Final
 
 from odyssey_fx.common.canonical import digest
 from odyssey_fx.common.errors import KernelValueError
+from odyssey_fx.common.ids import ExperimentId
 from odyssey_fx.common.refs import ContentDigest
 from odyssey_fx.common.time import Interval
 from odyssey_fx.evaluation.application.screening_ledger import (
@@ -45,7 +47,7 @@ from odyssey_fx.evaluation.domain.search import (
 from odyssey_fx.evaluation.domain.stage_run import StagePlan, StageRow
 from odyssey_fx.evaluation.domain.variant import Paired
 
-__all__ = ["StageLedgerFacts", "finish_stage", "start_stage"]
+__all__ = ["StageLedgerFacts", "finish_stage", "stage_is_recorded", "start_stage"]
 
 _DESIGN: Final = "D45 §20.6"
 
@@ -136,4 +138,23 @@ def finish_stage(
         finished_stage_entry(entry, result=result, result_digest=result_digest),
         "the stage failed: its result has no FINISHED line and is not used",
         _DESIGN,
+    )
+
+
+def stage_is_recorded(
+    ledger: TrialLedgerAccess, experiment_id: ExperimentId, result_digest: ContentDigest
+) -> bool:
+    """段の結果のファイルを使ってよいか: 終わり方が「結果がある」で、ファイルの SHA-256 が
+    `result_digest` と同じ終わりの行が、台帳にあるか。台帳を読めなければ `TrialLedgerStop`。
+
+    `experiment_id` は段の行の実験の識別子（`stage_ledger_experiment_id`）。
+    """
+    contents = read_ledger_lines(ledger, "the stage did not start (no run started)", _DESIGN)
+    return any(
+        isinstance(entry := line.entry, TrialLedgerEntryV5)
+        and entry.event is TrialLedgerEvent.FINISHED
+        and entry.experiment_id == experiment_id
+        and entry.stage_result is StageLedgerResult.AVAILABLE
+        and entry.stage_result_digest == result_digest
+        for line in contents.lines
     )

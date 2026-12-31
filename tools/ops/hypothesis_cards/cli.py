@@ -25,10 +25,9 @@
   新しく書く（D45 §20.2）。段は実行しない。作れない段と、事前登録と違う段は書かずに 1 で終わる。
 - `run-stage`: 固定済みのカードの段 1 つ（`--stage`）か、実行し直すカードの行（`--card-rerun`。固定
   済みの押し目の戦略だけ）を実行し、結果のファイルを最初の版のディレクトリの `stages/` に新しく書く
-  （D45 §20.6）。段の要約値は、**main に入った**事前登録の記録（`--main-ref`）と比べる。実行
-  できない段は「出せない（理由）」と書いて 1 で終わる。画面には成績を出さない。`--main-ref` には
-  main の参照だけを渡す。`--ledger-switched` は、
-  台帳の版の切り替えの手順（D45 §20.6.3）を踏んだ印で、
+  （D45 §20.6）。段の要約値は、**main に入った**事前登録の記録（手元の `origin/main`。ほかの参照は
+  選べない）と比べる。実行できない段は「出せない（理由）」と書いて 1 で終わる。画面には成績を
+  出さない。`--ledger-switched` は、台帳の版の切り替えの手順（D45 §20.6.3）を踏んだ印で、
   無ければ何も実行しない。
 - `order`: 仮説カードキューのカードを取り出す順に、口と識別子を表示する（決定 151、仮置き 5）。
 
@@ -44,6 +43,7 @@ import hashlib
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Final
 
 from odyssey_fx.app.config.loader import ConfigError, load_yaml_mapping
 from tools.ops.hypothesis_cards.card import CardFormatError
@@ -71,6 +71,9 @@ from tools.ops.hypothesis_cards.stages import (
     stage_digests_path,
 )
 from tools.ops.runner_ci.model import GitError, GitSnapshot, resolve
+
+#: 段の要約値の記録を読む所（仮決定 g: main に入った記録だけと比べる。D45 §20.1）。
+_MAIN: Final = "refs/remotes/origin/main"
 
 
 def _print_stages(results: Sequence[StageResult]) -> None:
@@ -220,7 +223,7 @@ def _write_stage(repo: Path, card_id: str, number: int, out: Path) -> int:
 def _run_stage(args: argparse.Namespace) -> int:
     repo: Path = args.repo
     try:
-        records = GitSnapshot(repo, resolve(repo, args.main_ref))
+        records = GitSnapshot(repo, resolve(repo, _MAIN))
     except GitError as exc:
         print(f"TOOL_FAILURE: {exc}", file=sys.stderr)
         return 2
@@ -290,14 +293,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="スワップの値の版の保存先（既定は --snapshots の親の下の swap_tables）",
     )
     run.add_argument(
-        "--main-ref", default="origin/main", help="事前登録の記録を読む参照（main だけを渡す）"
-    )
-    run.add_argument(
         "--ledger-switched",
         action="store_true",
         help=(
-            "試行台帳の版の切り替えの手順を踏んだ印（D45 §20.6.3）。Voyager Research Engine が"
-            "止まり、走っている計算が 0 本なことを確かめてから付ける。無ければ何も実行しない"
+            "試行台帳の版の切り替えの手順を踏んだ印（D45 §20.6.3）。次の 3 つを確かめてから付ける:"
+            " Voyager Research Engine が止まって走っている計算が 0 本、送っていない台帳の行が無い、"
+            "Voyager Research Engine の worktree と手で使う作業場所が、段の行を読める main。"
+            "無ければ何も実行しない"
         ),
     )
     order = sub.add_parser("order", help="取り出しの順番（D25 §3.6）")

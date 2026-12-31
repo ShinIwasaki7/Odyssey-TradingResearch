@@ -385,6 +385,34 @@ def test_a_failed_rerun_of_the_card_keeps_its_stages_from_running(
         card.run(card.rerun())
 
 
+def test_a_rerun_without_its_finished_line_is_not_compared_with(
+    card: _Card, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """終わりの行を書けなかったカードの行は、結果のファイルが残っていても比べる相手に使わない。"""
+
+    def stop(*_: Any, **__: Any) -> None:
+        raise TrialLedgerStop("人工の失敗")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(stage_run, "finish_stage", stop)
+        with pytest.raises(TrialLedgerStop, match="人工の失敗"):
+            card.run(card.rerun())
+    assert card.entries()[-1].event is TrialLedgerEvent.STARTED
+    found = read_stage_result(card.directory, CARD_RERUN)
+    assert found is not None and found.failure is None
+    stage = card.request(compare_with_rerun=True)
+    assert _refused(card, stage) is StageRefusalReason.CARD_RERUN_NOT_RECORDED
+
+
+def test_a_rerun_whose_file_is_not_the_recorded_one_is_not_compared_with(card: _Card) -> None:
+    path = card.ran(card.rerun()).path
+    # 値は同じで、バイト列だけが違うファイル。
+    path.write_text(json.dumps(json.loads(path.read_text(encoding="utf-8"))), encoding="utf-8")
+    assert read_stage_result(card.directory, CARD_RERUN) is not None
+    stage = card.request(compare_with_rerun=True)
+    assert _refused(card, stage) is StageRefusalReason.CARD_RERUN_NOT_RECORDED
+
+
 def test_nothing_runs_without_the_mark_of_the_ledger_switch(card: _Card) -> None:
     already, before = card.entries(), card.files()
     with pytest.raises(ConfigError, match="切り替えの手順"):

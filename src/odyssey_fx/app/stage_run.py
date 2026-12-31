@@ -11,8 +11,8 @@
 1. 最初の版の記録票・結末の記録・選定の記録を読む。改変があれば `ConfigError`。
 2. 結果のファイルが既にあれば `FileExistsError`（何も実行しない）。
 3. いまのプログラム・依存・環境を、比べる相手と照合する（仮決定 c・l）。相手は最初の版。固定済みの
-   押し目のカード（`compare_with_rerun`）だけは、実行し直したカードの行（決定 B2-1）。違えば実行
-   しない。
+   押し目のカード（`compare_with_rerun`）だけは、実行し直したカードの行（決定 B2-1）で、台帳に
+   その結果のファイルの終わりの行があること。違えば実行しない。
 4. 計画を作る（`plan_stage`）。実行できなければ理由を返す。
 5. カードの設定を今のプログラムで組み立て直し、最初の版の記録票と同じ試行になることを確かめる。
 6. 段の戦略を読み、要約値が事前登録の値と同じことを確かめ、カードの試行の番号のまま組み立てる。
@@ -76,16 +76,18 @@ from odyssey_fx.evaluation.adapters.stage_artifact import (
     write_stage_result,
 )
 from odyssey_fx.evaluation.application.prepared_search import PreparedSearch, PreparedTrial
+from odyssey_fx.evaluation.application.screening_ledger import TrialLedgerAccess
 from odyssey_fx.evaluation.application.search_execution import SearchExecution
 from odyssey_fx.evaluation.application.stage_execution import StageRecords, run_stage_variant
 from odyssey_fx.evaluation.application.stage_ledger import (
     StageLedgerFacts,
     finish_stage,
+    stage_is_recorded,
     start_stage,
 )
 from odyssey_fx.evaluation.domain.experiment import ExperimentManifest, ExperimentOutcome
 from odyssey_fx.evaluation.domain.metrics import METRIC_SET_VERSIONS
-from odyssey_fx.evaluation.domain.search import StageLedgerResult
+from odyssey_fx.evaluation.domain.search import StageLedgerResult, stage_ledger_experiment_id
 from odyssey_fx.evaluation.domain.splits import SplitSpec
 from odyssey_fx.evaluation.domain.stage_run import (
     CARD_RERUN,
@@ -164,10 +166,22 @@ def _read_card(directory: Path) -> tuple[ExperimentManifest, ExperimentOutcome |
     return manifest, outcome
 
 
+def _file_digest(path: Path) -> ContentDigest:
+    return ContentDigest.sha256(hashlib.sha256(path.read_bytes()).hexdigest())
+
+
 def _program_refusal(
-    directory: Path, request: StageRequest, outcome: ExperimentOutcome, program: ProgramDigests
+    directory: Path,
+    request: StageRequest,
+    manifest: ExperimentManifest,
+    outcome: ExperimentOutcome,
+    program: ProgramDigests,
+    ledger: TrialLedgerAccess,
 ) -> StageRefusal | None:
-    """比べる相手と、プログラム・依存・環境の 3 つが同じか（仮決定 c・l、決定 B2-1）。"""
+    """比べる相手が使えて、プログラム・依存・環境の 3 つが同じか（仮決定 c・l、決定 B2-1）。
+
+    実行し直したカードの行は、台帳にその結果のファイルの終わりの行があるときだけ使う。
+    """
     if request.row == CARD_RERUN:
         return None
     if request.compare_with_rerun:
@@ -180,6 +194,18 @@ def _program_refusal(
             return StageRefusal(
                 StageRefusalReason.CARD_RERUN_FAILED,
                 f"実行し直したカードの行が「出せない」で終わっている（{rerun.failure}）",
+            )
+        path = stage_result_path(directory, CARD_RERUN, rerun.card_outcome)
+        recorded = stage_ledger_experiment_id(
+            card=manifest.experiment_id,
+            card_outcome=rerun.card_outcome,
+            stage=CARD_RERUN.name,
+            strategy=manifest.strategy_ref,
+        )
+        if not stage_is_recorded(ledger, recorded, _file_digest(path)):
+            return StageRefusal(
+                StageRefusalReason.CARD_RERUN_NOT_RECORDED,
+                "実行し直したカードの行の結果のファイルに合う終わりの行が、試行台帳に無い",
             )
         other, name = rerun.program, "実行し直したカードの行"
     else:
@@ -318,7 +344,9 @@ def run_stage(
     if ledger_switched is not True:
         raise ConfigError(
             "試行台帳の版の切り替えの手順を踏んだ印が無いので、何も実行しない（D45 第20.6.3節。"
-            "Voyager Research Engine が止まり、走っている計算が 0 本なことを確かめてから付ける）"
+            "Voyager Research Engine が止まって走っている計算が 0 本、送っていない台帳の行が無い、"
+            "Voyager Research Engine の worktree と手で使う作業場所が段の行を読める main、の 3 つを"
+            "確かめてから付ける）"
         )
     started_at = time.monotonic()
     directory = experiment_directory(artifacts_root, request.experiment_name, _CARD_VERSION)
@@ -335,8 +363,16 @@ def run_stage(
         place = stage_result_path(directory, request.row, card_outcome)
         if place.exists() or place.is_symlink():
             raise FileExistsError(f"段の結果が既にあるので、何も実行しない: {place}")
+        ledger = FileSystemExperimentStore(
+            root=artifacts_root,
+            experiment_name=manifest.experiment_name,
+            experiment_version=manifest.experiment_version,
+            identity_of=recompute_experiment_id,
+            repo_root=repo_root,
+            trial_ledger=trial_ledger_place(repo_root),
+        )
         program = ProgramDigests(code_digest(), lock_digest(repo_root), env_digest())
-        refusal = _program_refusal(directory, request, outcome, program)
+        refusal = _program_refusal(directory, request, manifest, outcome, program, ledger)
         if refusal is not None:
             return refusal
         plan = _plan(directory, request, manifest, outcome)
@@ -366,14 +402,6 @@ def run_stage(
         if basis is None:
             raise ConfigError("段の戦略が、どの設定でもコンパイルに通らない（D45 §4.2）")
 
-        ledger = FileSystemExperimentStore(
-            root=artifacts_root,
-            experiment_name=manifest.experiment_name,
-            experiment_version=manifest.experiment_version,
-            identity_of=recompute_experiment_id,
-            repo_root=repo_root,
-            trial_ledger=trial_ledger_place(repo_root),
-        )
         line = start_stage(
             ledger,
             StageLedgerFacts(
@@ -407,7 +435,7 @@ def run_stage(
             result=StageLedgerResult.AVAILABLE
             if result.failure is None
             else StageLedgerResult.UNAVAILABLE,
-            result_digest=ContentDigest.sha256(hashlib.sha256(path.read_bytes()).hexdigest()),
+            result_digest=_file_digest(path),
         )
     return StageRunOutcome(
         result=result,

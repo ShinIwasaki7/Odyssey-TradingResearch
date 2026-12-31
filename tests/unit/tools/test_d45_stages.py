@@ -1133,7 +1133,7 @@ def test_a_card_with_its_own_stages_is_matched_with_its_note(
 
 def _run_stage(root: Path, card: str, *which: str) -> int:
     """切り替えの手順を踏んだ印つきの実行。"""
-    places = ["--snapshots", "snapshots", "--out", "out", "--main-ref", "main", "--ledger-switched"]
+    places = ["--snapshots", "snapshots", "--out", "out", "--ledger-switched"]
     return cli.main(["--repo", str(root), "run-stage", card, *which, *places])
 
 
@@ -1145,6 +1145,12 @@ def _commit(root: Path) -> None:
     git(root, "config", "commit.gpgsign", "false")
     git(root, "add", "-A")
     git(root, "commit", "-q", "-m", "main")
+    _publish(root)
+
+
+def _publish(root: Path) -> None:
+    """いまのコミットを、手元の `origin/main` にする。"""
+    git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
 
 
 def test_a_stage_is_run_only_with_the_record_in_main(
@@ -1171,13 +1177,19 @@ def test_a_stage_is_run_only_with_the_record_in_main(
 
     git(root, "add", "-A")
     git(root, "commit", "-q", "-m", "digests")
+    # 手元の main に入っていても、`origin/main` に無い記録とは比べない（ほかの参照も渡せない）。
+    assert _run_stage(root, FROZEN_ID, "--stage", "1") == 2
+    with pytest.raises(SystemExit):
+        _run_stage(root, FROZEN_ID, "--stage", "1", "--main-ref", "main")
+    assert asked == []
+    _publish(root)
     # 作業中のフォルダの記録だけを書き換えても、比べる相手は変わらない。
     (root / DIGESTS_PATH).write_text("broken", encoding="utf-8")
     assert _run_stage(root, FROZEN_ID, "--stage", "1") == 1
     assert "段 1: 出せない — 人工の理由（CARD_RERUN_MISSING）" in capsys.readouterr().out
     assert _run_stage(root, FROZEN_ID, "--card-rerun") == 1
     # 印を付けなければ、付いていないことがそのまま届く（`run_stage` が何も書かずに断る）。
-    bare = ["--card-rerun", "--snapshots", "s", "--out", "o", "--main-ref", "main"]
+    bare = ["--card-rerun", "--snapshots", "s", "--out", "o"]
     assert cli.main(["--repo", str(root), "run-stage", FROZEN_ID, *bare]) == 1
     assert marks == [True, True, False]
     stage, rerun, _ = asked

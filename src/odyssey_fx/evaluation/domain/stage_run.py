@@ -119,6 +119,8 @@ class StageRefusalReason(Enum):
     CARD_RERUN_MISSING = "CARD_RERUN_MISSING"
     #: 実行し直したカードの行の計算が失敗していて、比べる相手が無い（D45 §20.6）。
     CARD_RERUN_FAILED = "CARD_RERUN_FAILED"
+    #: 実行し直したカードの行の結果のファイルに合う終わりの行が、試行台帳に無い（D45 §20.6）。
+    CARD_RERUN_NOT_RECORDED = "CARD_RERUN_NOT_RECORDED"
 
 
 @dataclass(frozen=True, slots=True)
