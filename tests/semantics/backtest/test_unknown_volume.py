@@ -17,7 +17,7 @@ import pytest
 
 from odyssey_fx.app.volume_reads import volume_bars_of
 from odyssey_fx.backtest.application.volume_capability import unknown_volume_reasons, volume_inputs
-from odyssey_fx.backtest.trace.manifest import RunManifest
+from odyssey_fx.backtest.trace.manifest import UNKNOWN_VOLUME_REASON, RunManifest
 from odyssey_fx.backtest.trace.recorder import TraceTable
 from odyssey_fx.backtest.trace.result import RunStatus
 from odyssey_fx.common.reason import MissingInputReason
@@ -314,3 +314,8 @@ def test_the_sources_are_saved_and_shown_only_for_this_refusal(tmp_path: Path) -
     passed = _saved(tmp_path / "passed", _run(_hourly(), strategy_a()))
     assert passed.capability_report.sources == SOURCES
     assert not any("出所" in line for line in run_report._capability_lines(passed))
+
+
+def test_the_opening_of_the_saved_reason_is_fixed() -> None:
+    """レポートは、保存した理由の書き出しでこの拒否を見分ける。変えると、前の記録で表が消える。"""
+    assert UNKNOWN_VOLUME_REASON == "the strategy reads a volume that is not known"

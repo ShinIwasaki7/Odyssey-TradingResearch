@@ -133,7 +133,8 @@ class ResumptionCounts:
 
 
 #: 出来高不明の足による不合格の理由の書き出し（D06 §10.5 の手順2b）。保存した報告から、レポートが
-#: この理由を見分けるのにも使う。
+#: この理由を見分けるのにも使う。**この文を変えない**: 変えると、前に保存した記録を見分けられず、
+#: レポートの出所の内訳の表が出なくなる（D06 §10.5 の手順2b の 2027-01-01 の注記の 9）。
 UNKNOWN_VOLUME_REASON: Final = "the strategy reads a volume that is not known"
 
 
