@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from typing import Final
 
 from odyssey_fx.app.composition import ExecutionLocked, TrialLedgerStop
 from odyssey_fx.app.config import ConfigError
@@ -19,7 +20,11 @@ from tools.ops.hypothesis_cards.repo import DirView, ToolFailure
 from tools.ops.hypothesis_cards.screening import frozen_card, stage_strategy_file
 from tools.ops.hypothesis_cards.stages import STAGE_FILE_CARDS, StageResult
 
-__all__ = ["run_card_stage"]
+__all__ = ["LOCKED", "run_card_stage"]
+
+#: 最初の版のロックを、ほかの処理が持っていて始められなかったときの終了コード（何も書いていない。
+#: 待ってから同じコマンドを打てる。D45 §21）。
+LOCKED: Final = 3
 
 
 def _request(repo: Path, card_id: str, stage: StageResult | None) -> StageRequest:
@@ -53,7 +58,7 @@ def run_card_stage(
     ledger_switched: bool,
 ) -> int:
     """段 1 つを実行し、終了コードを返す（0 = 結果がある、1 = 出せない、2 = 入力・ツールの
-    誤り）。"""
+    誤り、3 = 最初の版のロックをほかの処理が持っている）。"""
     label = "カードの行（実行し直し）" if stage is None else f"段 {stage.number}"
     try:
         outcome = run_stage(
@@ -65,10 +70,12 @@ def run_card_stage(
             swap_tables_root=swap_tables_root,
             notify=lambda text: print(text, file=sys.stderr, flush=True),
         )
+    except ExecutionLocked as exc:
+        print(f"LOCKED: {exc}", file=sys.stderr)
+        return LOCKED
     except (
         CardFormatError,
         ConfigError,
-        ExecutionLocked,
         KernelValueError,
         OSError,
         ToolFailure,

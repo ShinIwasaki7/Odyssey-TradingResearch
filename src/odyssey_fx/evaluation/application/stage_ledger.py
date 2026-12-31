@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Final
 
@@ -47,7 +48,14 @@ from odyssey_fx.evaluation.domain.search import (
 from odyssey_fx.evaluation.domain.stage_run import StagePlan, StageRow
 from odyssey_fx.evaluation.domain.variant import Paired
 
-__all__ = ["StageLedgerFacts", "finish_stage", "stage_is_recorded", "start_stage"]
+__all__ = [
+    "StageLedgerFacts",
+    "finish_stage",
+    "recorded_stage_end",
+    "stage_is_recorded",
+    "stage_stopped_midway",
+    "start_stage",
+]
 
 _DESIGN: Final = "D45 §20.6"
 
@@ -158,3 +166,72 @@ def stage_is_recorded(
         and entry.stage_result_digest == result_digest
         for line in contents.lines
     )
+
+
+def _stage_entries(
+    lines: Sequence[TrialLedgerLine],
+    *,
+    card: ExperimentId,
+    card_outcome: ContentDigest,
+    stage: str,
+    strategy: ContentDigest,
+) -> list[TrialLedgerEntryV5]:
+    """この段の行（始めと終わり）。
+
+    戦略の要約値が `strategy` と同じで、実験の識別子が「カードの実験・結末の記録・段の名前・その行の
+    戦略」から計算した値と同じ物。
+    """
+    found = []
+    for line in lines:
+        entry = line.entry
+        if not isinstance(entry, TrialLedgerEntryV5):
+            continue
+        ref = entry.basis.standard.strategy_ref
+        if ref.digest == strategy and entry.experiment_id == stage_ledger_experiment_id(
+            card=card, card_outcome=card_outcome, stage=stage, strategy=ref
+        ):
+            found.append(entry)
+    return found
+
+
+def recorded_stage_end(
+    lines: Sequence[TrialLedgerLine],
+    *,
+    card: ExperimentId,
+    card_outcome: ContentDigest,
+    stage: str,
+    strategy: ContentDigest,
+    result_digest: ContentDigest,
+) -> StageLedgerResult | None:
+    """段の結果のファイル（SHA-256 が `result_digest`）に合う終わりの行の、終わり方（合う行が
+    無ければ `None`）。"""
+    entries = _stage_entries(
+        lines, card=card, card_outcome=card_outcome, stage=stage, strategy=strategy
+    )
+    return next(
+        (
+            entry.stage_result
+            for entry in entries
+            if entry.event is TrialLedgerEvent.FINISHED
+            and entry.stage_result_digest == result_digest
+        ),
+        None,
+    )
+
+
+def stage_stopped_midway(
+    lines: Sequence[TrialLedgerLine],
+    *,
+    card: ExperimentId,
+    card_outcome: ContentDigest,
+    stage: str,
+    strategy: ContentDigest,
+) -> bool:
+    """段を始めて、終わっていないか（始めの行があり、終わりの行が 1 つも無い）。"""
+    events = {
+        entry.event
+        for entry in _stage_entries(
+            lines, card=card, card_outcome=card_outcome, stage=stage, strategy=strategy
+        )
+    }
+    return events == {TrialLedgerEvent.STARTED}

@@ -8,8 +8,8 @@
 - 記録は `StageRecords` が受け取り、最初の版の記録のファイルには何も書かない。
 - 局面の成果物は作らない（段の比べの表に出さない）。
 
-run の判断履歴を片づける前に、run の終わりまで注文にならずに残った取引機会の数を数える（決定
-B2-23）。
+run の判断履歴を片づける前に、run の終わりまで注文にならずに残った取引機会の数（決定 B2-23）と、
+経路の年率化下側偏差比率（D45 §21）を計算する。
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ from odyssey_fx.backtest.trace.recorder import TraceTable
 from odyssey_fx.backtest.trace.result import RunStatus
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.ids import RunId
+from odyssey_fx.evaluation.application.baseline_comparison import path_downside_ratio
 from odyssey_fx.evaluation.application.ports import (
     ColumnValueKind,
     ResultRepository,
@@ -190,4 +191,10 @@ def run_stage_variant(
         ),
         path=path.summary,
         trade_diagnostics=records.diagnostics[variant],
+        path_downside_ratio=path_downside_ratio(
+            path.summary,
+            {end.key.segment_index: end for end in path.ends},
+            repository,
+            prepared.calendar,
+        ),
     )

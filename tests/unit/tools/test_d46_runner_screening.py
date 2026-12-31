@@ -41,14 +41,17 @@ from odyssey_fx.evaluation.adapters.fs_store import ledger_line_bytes, parse_tri
 from odyssey_fx.evaluation.application.ports import TrialLedgerContents
 from odyssey_fx.evaluation.domain.search import (
     SCREENING_EXPERIMENT_PREFIX,
+    STAGE_EXPERIMENT_PREFIX,
     LedgerRowKind,
     ScreeningLedgerResult,
+    StageLedgerResult,
     TrialLedgerEntry,
     finished_screening_entry,
+    finished_stage_entry,
     last_digest,
     next_execution,
 )
-from tests.fixtures.evaluation.trial_ledger import chain, screening_started
+from tests.fixtures.evaluation.trial_ledger import chain, screening_started, stage_started
 from tests.fixtures.hypothesis_cards import card_bytes, card_data
 from tests.fixtures.research_runner import (
     CARD_ID,
@@ -557,7 +560,52 @@ def test_a_ledger_that_is_not_an_append_is_not_sent(
         assert len(_exec_pulls(rig)) == sent and rig.state()["exec_queue"] == []
 
 
+def _append_stage_rows(rig: Rig, experiment: str, *, finish: bool) -> bytes:
+    """実行用の worktree の台帳に、人工の段の行を足す（段のコマンドの代わり。D45 §21）。"""
+    path = rig.world.exec_dir / TRIAL
+    before = path.read_bytes()
+    read = parse_trial_ledger_bytes(before)
+    assert isinstance(read, TrialLedgerContents)
+    opening = replace(stage_started("runner"), experiment_name=f"stage_{experiment}")
+    entries: list[TrialLedgerEntry] = [opening]
+    if finish:
+        entries.append(
+            finished_stage_entry(
+                opening, result=StageLedgerResult.AVAILABLE, result_digest=digest("artificial")
+            )
+        )
+    added = b"".join(map(ledger_line_bytes, chain(entries, last_digest(read.lines))))
+    path.write_bytes(before + added)
+    return before + added
+
+
+@pytest.mark.parametrize("finish", [True, False], ids=["finished", "started-only"])
+def test_the_rows_of_a_stage_are_sent_although_nothing_is_running(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, finish: bool
+) -> None:
+    """段の行だけが残っても、送られて次の計算が始められる（D45 第21.5節）。"""
+    with _no_launch(monkeypatch):
+        _until(rig, "CS1")
+        rows = _append_stage_rows(rig, "c_an_older_card", finish=finish)
+        rig.step()
+        (pull,) = _exec_pulls(rig)
+        assert pull.ci_ok, pull.ci_messages
+        rig.step()
+        assert rig.world.files(rig.world.main)[TRIAL] == rows
+
+
+def test_the_rows_of_a_stage_belong_to_its_card() -> None:
+    entries: list[TrialLedgerEntry] = [stage_started("b"), screening_started("a")]
+    data = b"".join(map(ledger_line_bytes, chain(entries)))
+    assert ledger_rows.stage_experiments(data) == ("exp_b",)
+    assert ledger_rows.screening_experiments(data) == (
+        str(screening_started("a").experiment_name).removeprefix("screening_"),
+    )
+
+
 def test_the_row_names_of_the_runner_match_the_domain() -> None:
+    assert ledger_rows.STAGE_KIND == LedgerRowKind.STAGE.value
+    assert ledger_rows.STAGE_PREFIX == STAGE_EXPERIMENT_PREFIX
     assert ledger_rows.SCREENING_KIND == LedgerRowKind.SCREENING.value
     assert ledger_rows.SCREENING_PREFIX == SCREENING_EXPERIMENT_PREFIX
 
