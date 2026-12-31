@@ -188,6 +188,20 @@ def test_longest_run_covers_every_caller() -> None:
     assert longest <= b.LONGEST_RUN
 
 
+@pytest.mark.parametrize("next_starts", [10, 1], ids=["失効と同時に始まる", "実行の途中に始まる"])
+def test_old_reservation_is_paid_by_the_last_grant_it_could_use(
+    budget: b.Budget, tmp_path: Path, clock: Clock, next_starts: int
+) -> None:
+    """予約した時の付与が a だけなら、確定しなくても、失効の後に確定しても、a から払った。"""
+    _settings(tmp_path, A, _grant("b", next_starts, 40, evaluator="20"))
+    budget.reserve("evaluator", SIX, HALF_HOUR)
+    late = budget.reserve("evaluator", Decimal(5), HALF_HOUR)
+    clock.at = T0 + timedelta(days=11)
+    assert _available(budget) == 20
+    budget.settle(late, Decimal(5), {})
+    assert _available(budget) == 20
+
+
 def test_long_run_does_not_count_a_grant_that_expires_during_it(
     two: b.Budget, clock: Clock
 ) -> None:
