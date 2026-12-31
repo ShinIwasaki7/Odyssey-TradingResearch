@@ -107,6 +107,24 @@ def added_conditions(
     return tuple(texts) or ("条件の数は同じ（条件の設定の値か、まとめ方だけが違う）",)
 
 
+def _cautions(
+    result: StageResult, registered: object, *, differs: bool
+) -> tuple[StageCaution, ...]:
+    """表に書く、段の注意の印。
+
+    事前登録の記録の印を写す。印の付け方を後で直しても、実行済みの段の表を作れるように、作り直した
+    印との違いは見ない（決定 B2-29 と同じ向き。D45 §21.2 の 29）。「事前登録と違う」とした段だけは、
+    記録を使えないので、作り直した印を書く。
+    """
+    stale, changed = bool(result.stale_sources), result.confirmation_changed
+    if not differs and isinstance(registered, Mapping):
+        # 「事前登録と違う」でない段は、記録にこの番号がちょうど 1 つある（`registered_problem`）。
+        (item,) = (each for each in registered["items"] if each["number"] == result.number)
+        stale, changed = bool(item["stale_sources"]), bool(item["confirmation_changed"])
+    marks = ((StageCaution.STALE_SOURCES, stale), (StageCaution.CONFIRMATION_CHANGED, changed))
+    return tuple(caution for caution, marked in marks if marked)
+
+
 def stage_listing(
     card_id: str,
     card_strategy: Mapping[str, Any],
@@ -118,13 +136,10 @@ def stage_listing(
     previous: Mapping[str, Any] | None = None
     for result in results:
         reason = result.reason
-        if registered_problem(result, registered) is not None:
+        differs = registered_problem(result, registered) is not None
+        if differs:
             reason = REGISTERED_DIFFERS
         strategy = None if reason is not None or result.strategy is None else thaw(result.strategy)
-        marks = (
-            (StageCaution.STALE_SOURCES, bool(result.stale_sources)),
-            (StageCaution.CONFIRMATION_CHANGED, result.confirmation_changed),
-        )
         stages.append(
             ListedStage(
                 number=result.number,
@@ -132,7 +147,7 @@ def stage_listing(
                 added=added_conditions(previous, strategy, first=result.number == 0),
                 strategy_digest=None if reason is not None else result.digest,
                 not_buildable=reason,
-                cautions=tuple(caution for caution, marked in marks if marked),
+                cautions=_cautions(result, registered, differs=differs),
             )
         )
         previous = strategy

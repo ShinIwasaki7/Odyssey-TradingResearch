@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any, Final
 
 import pytest
+import yaml
 
 from odyssey_fx.app.composition import manifest_calendar, report_experiment
 from odyssey_fx.app.stage_registration import stage_table_sources
@@ -45,6 +46,7 @@ from odyssey_fx.evaluation.application.ports import TrialLedgerContents
 from odyssey_fx.evaluation.domain import stage_comparison
 from odyssey_fx.evaluation.domain.stage_comparison import (
     ListedStage,
+    StageCaution,
     StageListing,
     StageRowState,
     StageTable,
@@ -53,6 +55,8 @@ from odyssey_fx.evaluation.domain.stage_comparison import (
 from odyssey_fx.evaluation.domain.stage_run import CARD_RERUN, StageRefusalReason
 from odyssey_fx.evaluation.domain.variant import Variant
 from tests.integration.app.test_stage_run_command import _Card, _card
+from tools.ops.hypothesis_cards.stage_table import stage_listing
+from tools.ops.hypothesis_cards.stages import StageResult, stages_record
 
 CARD_ID: Final = "a-20261231-artificial"
 NAMES: Final = ("条件を減らさない段", "作れない段")
@@ -498,6 +502,32 @@ def test_nothing_is_written_when_the_registration_does_not_match(
     listed.write_bytes(names)
     if existing:
         assert "| 段 0「条件を減らさない段」 | 前の条件 |" in scene.section()
+
+
+def test_marks_that_were_changed_later_do_not_stop_the_table(scene: _Scene) -> None:
+    """作り直した段の印が事前登録の記録の印と違っても、表ができ、記録の印がレポートに出る（D45
+    §21.2 の 29）。印の違う表に書き換えれば、レポートは今までどおり出さない。"""
+    strategy = yaml.safe_load(scene.card.strategy_text)
+    digest = scene.card.request().strategy_digest
+    results = [
+        StageResult(
+            0, NAMES[0], f"{scene.card.name}_stage0", None, digest=digest, strategy=strategy
+        ),
+        StageResult(1, NAMES[1], f"{scene.card.name}_stage1", NOT_BUILDABLE),
+    ]
+    record = stages_record(results)
+    record["items"][0]["stale_sources"] = ["stop_level"]
+    body = {"schema_version": 1, "stages": record}
+    scene.record_path.write_text(json.dumps(body), encoding="utf-8")
+    listing = stage_listing(CARD_ID, strategy, results, record)
+    written = write_stage_tables(
+        scene.card.name, listing, (), artifacts_root=scene.card.out, repo_root=scene.card.repo
+    )
+    assert isinstance(written, StageTablesWritten)
+    assert scene.table().inputs.listing.stages[0].cautions == (StageCaution.STALE_SOURCES,)
+    assert "- 段 0 の注意: 損切りか決済の元の値が古いことがある" in scene.section()
+    _edit(written.paths[0], '"STALE_SOURCES"', '"CONFIRMATION_CHANGED"')
+    assert "事前登録の記録と違う" in scene.section()
 
 
 def test_a_table_is_written_only_for_the_first_version(scene: _Scene) -> None:

@@ -1364,6 +1364,26 @@ def test_a_stage_that_differs_from_the_record_is_not_buildable_in_the_table() ->
     assert listing.stages[1].added == ("1 つ前の段が作れないので、足した条件を並べない",)
 
 
+def test_the_table_keeps_the_marks_of_the_record() -> None:
+    """印の付け方を後で直しても、表には事前登録の記録の印が入る（D45 §21.2 の 29）。"""
+    card = _pullback([WAVE, TREND])
+    results = _results(card)
+    record = stages_module.stages_record(results)
+    for item, stale, changed in zip(record["items"], ([], ["h1_wave"]), (True, False), strict=True):
+        item["stale_sources"], item["confirmation_changed"] = stale, changed
+    listing = stage_listing("a-card", card["strategy"], results, record)
+    assert [item.not_buildable for item in listing.stages] == [None, None]
+    assert [item.cautions for item in listing.stages] == [
+        (StageCaution.CONFIRMATION_CHANGED,),
+        (StageCaution.STALE_SOURCES,),
+    ]
+    # 「事前登録と違う」とした段は、記録を使えないので、作り直した印のまま。
+    record["items"][1]["digest"] = "0" * 64
+    marked = [dataclasses.replace(each, stale_sources=()) for each in results]
+    differs = stage_listing("a-card", card["strategy"], marked, record).stages[1]
+    assert (differs.not_buildable, differs.cautions) == (REGISTERED_DIFFERS, ())
+
+
 def test_the_table_command_tells_waiting_locked_and_wrong_input_apart(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
