@@ -211,6 +211,7 @@ from odyssey_fx.evaluation.domain.research_policy import (
 )
 from odyssey_fx.evaluation.domain.search import (
     SCREENING_EXPERIMENT_PREFIX,
+    STAGE_EXPERIMENT_PREFIX,
     ComparisonBasis,
     EvaluationStandardV5,
     LedgerRowKind,
@@ -3313,6 +3314,12 @@ def _lineage_request(
                     " は事前スクリーニングの行である。元にできるのは本番の実験の実行だけ"
                     "（D13 §7.1、D46 第6.3節の決定 D46-T1）"
                 )
+            if ledger_kind(origin.entry) is LedgerRowKind.STAGE:
+                raise ConfigError(
+                    f"`lineage.derived_from` の実行 ({source.experiment_id}, {source.execution})"
+                    " は段の比較の行である。元にできるのは本番の実験の実行だけ"
+                    "（D13 §7.1、D45 第20.6節）"
+                )
     return LineageRequest(
         derived_from=source,
         change_kinds=lineage.change_kinds,
@@ -3361,6 +3368,11 @@ def run_search_experiment(
         raise ConfigError(
             f"実験設定の `id` の頭 `{SCREENING_EXPERIMENT_PREFIX}` は事前スクリーニングの台帳の行の"
             f"ために予約している（D46 第6.3節）: {loaded.body.experiment_id}"
+        )
+    if loaded.body.experiment_id.startswith(STAGE_EXPERIMENT_PREFIX):
+        raise ConfigError(
+            f"実験設定の `id` の頭 `{STAGE_EXPERIMENT_PREFIX}` は段の比較の台帳の行のために予約して"
+            f"いる（D45 第20.6節）: {loaded.body.experiment_id}"
         )
     if loaded.search is None:
         raise ConfigError("run_search_experiment は探索の実験だけを受ける")

@@ -40,6 +40,7 @@ from odyssey_fx.evaluation.domain.search import (
     TRIAL_LEDGER_SCHEMA_VERSION,
     TRIAL_LEDGER_SCHEMA_VERSION_2,
     TRIAL_LEDGER_SCHEMA_VERSION_3,
+    TRIAL_LEDGER_SCHEMA_VERSION_5,
     ComparisonBasis,
     EvidenceAxis,
     LedgerResults,
@@ -50,6 +51,7 @@ from odyssey_fx.evaluation.domain.search import (
     TrialLedgerEntry,
     TrialLedgerEntryV3,
     TrialLedgerEntryV4,
+    TrialLedgerEntryV5,
     TrialLedgerEvent,
     TrialLedgerLine,
     VariantLedgerResult,
@@ -65,6 +67,7 @@ __all__ = [
     "finished",
     "ledger_path",
     "screening_started",
+    "stage_started",
     "started",
     "version_2",
     "version_3",
@@ -167,6 +170,23 @@ def screening_started(name: str = "a", execution: int = 1) -> TrialLedgerEntryV4
         experiment_id=experiment_id(f"screening {name}"),
         experiment_name=f"screening_exp_{name}",
         kind=LedgerRowKind.SCREENING,
+    )
+
+
+def stage_started(name: str = "a", execution: int = 1) -> TrialLedgerEntryV5:
+    """段の始めの行（カードの実験 `exp_<name>` の段 0。標準の組だけを実行する）。"""
+    entry = started(name, execution)
+    values = {item: getattr(entry, item) for item in TrialLedgerEntryV4.__dataclass_fields__}
+    values |= {
+        "schema_version": TRIAL_LEDGER_SCHEMA_VERSION_5,
+        "experiment_id": experiment_id(f"stage {name}"),
+        "experiment_name": f"stage_exp_{name}",
+        "strategy_id": f"exp_{name}_stage0",
+        "trial_count": 1,
+        "kind": LedgerRowKind.STAGE,
+    }
+    return TrialLedgerEntryV5(
+        **values, stage_variants=(Variant.STANDARD,), stage_result_digest=None
     )
 
 

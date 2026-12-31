@@ -73,6 +73,7 @@ from odyssey_fx.evaluation.domain.search import (
 from odyssey_fx.evaluation.domain.splits import Fold
 from odyssey_fx.evaluation.domain.stage_run import (
     CARD_RERUN,
+    OpenOpportunities,
     ProgramDigests,
     StageFoldResult,
     StagePlan,
@@ -86,6 +87,7 @@ from odyssey_fx.evaluation.domain.stage_run import (
     stage_assignment,
 )
 from odyssey_fx.evaluation.domain.status import EvaluationStatus
+from odyssey_fx.evaluation.domain.trade_diagnostics import unavailable_trade_diagnostics
 from odyssey_fx.evaluation.domain.variant import VARIANTS, Variant
 from odyssey_fx.strategy.declarations.specs import FloatValue, IntValue
 from tests.fixtures.evaluation.experiments import make_manifest
@@ -363,7 +365,7 @@ def _variant_result(plan: StageVariantPlan) -> StageVariantResult:
     folds = []
     for index, trial in enumerate(plan.selected):
         if trial is None:
-            folds.append(StageFoldResult(index, None, None, ()))
+            folds.append(StageFoldResult(index, None, None, (), None))
             continue
         run_id = RunId(digest(f"unit {plan.variant.value} {index}"))
         record = TrialRunRecord(
@@ -381,7 +383,7 @@ def _variant_result(plan: StageVariantPlan) -> StageVariantResult:
         )
         # 値の種類の全部と、値なしを 1 件含む。
         rows = metric_rows({NET: MetricUnavailableReason.UNDEFINED_DENOMINATOR})
-        folds.append(StageFoldResult(index, trial, record, rows))
+        folds.append(StageFoldResult(index, trial, record, rows, OpenOpportunities(index, 1)))
     ends, rows_of_path = [], []
     for part in plan.segments:
         run = None
@@ -431,7 +433,14 @@ def _variant_result(plan: StageVariantPlan) -> StageVariantResult:
         trade_count=0,
         final_balance=money,
     )
-    return StageVariantResult(plan.variant, tuple(folds), tuple(ends), path)
+    return StageVariantResult(
+        plan.variant,
+        tuple(folds),
+        tuple(ends),
+        tuple(OpenOpportunities(0, 1) for _ in ends),
+        path,
+        unavailable_trade_diagnostics(variant=plan.variant, reason="人工の理由"),
+    )
 
 
 def _result(directory: Path, row: StageRow = SECOND) -> StageRunResult:
@@ -579,6 +588,14 @@ def test_the_result_must_match_its_own_records(tmp_path: Path) -> None:
     side = result.variants[0]
     with pytest.raises(KernelValueError, match="終端の記録"):
         replace(side, segments=side.segments[1:])
+    with pytest.raises(KernelValueError, match="並びが区間と違う"):
+        replace(side, segment_open_opportunities=side.segment_open_opportunities[1:])
+    with pytest.raises(KernelValueError, match="取引の診断"):
+        replace(side, trade_diagnostics=result.variants[1].trade_diagnostics)
+    with pytest.raises(KernelValueError, match="完了した run だけ"):
+        replace(side.folds[0], open_opportunities=None)
+    with pytest.raises(KernelValueError, match="run のある期間だけ"):
+        replace(side.folds[3], open_opportunities=OpenOpportunities(0, 0))
     with pytest.raises(KernelValueError, match="試行の番号"):
         replace(side, folds=(*side.folds[:2], replace_trial(side.folds[2]), *side.folds[3:]))
     with pytest.raises(KernelValueError, match="別の組"):
@@ -587,6 +604,28 @@ def test_the_result_must_match_its_own_records(tmp_path: Path) -> None:
         replace(result, variants=result.variants[1:])
     with pytest.raises(KernelValueError, match="評価が完了した"):
         replace(side.folds[0], metrics=())
+
+
+def test_a_result_whose_calculation_failed_says_so(tmp_path: Path) -> None:
+    """検証か経路の計算が失敗した結果は、比べに使えない理由を持つ（値は入れない）。"""
+    result = _result(_write_card(tmp_path))
+    assert result.failure is None
+    side = result.variants[0]
+    fold = side.folds[0]
+    assert fold.run is not None
+    failed = replace(
+        fold,
+        run=replace(
+            fold.run,
+            run_status=RunStatus.FAILED_DATA_ERROR,
+            evaluation_status=EvaluationStatus.REJECTED,
+        ),
+        metrics=(),
+        open_opportunities=None,
+    )
+    changed = replace(side, folds=(failed, *side.folds[1:]))
+    found = replace(result, variants=(changed, result.variants[1])).failure
+    assert found is not None and "期間 0 の検証の計算が失敗した" in found
 
 
 def replace_trial(fold: StageFoldResult) -> StageFoldResult:

@@ -18,14 +18,19 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
+from typing import Any, cast
 
 import pytest
 
 from odyssey_fx.backtest.trace.recorder import TraceTable, flatten_row
 from odyssey_fx.backtest.trace.result import RunStatus
 from odyssey_fx.common.time import Interval, UtcTime
+from odyssey_fx.evaluation.application.ports import TableReadResult, TraceColumnSpec
+from odyssey_fx.evaluation.application.stage_execution import open_opportunities
+from odyssey_fx.evaluation.domain.stage_run import OpenOpportunities
 from tests.fixtures.mt5 import market as m5
 from tests.fixtures.mt5.run import Mt5RunOutput, run_mt5
 from tests.fixtures.strategy import pullback_path as pp
@@ -83,8 +88,8 @@ def _signal(name: str) -> UtcTime:
 
 
 @pytest.fixture(scope="module")
-def run_from(tmp_path_factory: pytest.TempPathFactory) -> Callable[[int], Mt5RunOutput]:
-    """段 0 を、1 時間足の番号 `first` から値動きの終わりの前まで実行する。"""
+def run_from(tmp_path_factory: pytest.TempPathFactory) -> Callable[..., Mt5RunOutput]:
+    """段 0 を、1 時間足の番号 `first` から `end`（省くと値動きの終わりの前）まで実行する。"""
     root = tmp_path_factory.mktemp("stage_stop")
     table = m5.write_rule_files(root)
     rows = m5.minute_rows(CALENDAR, pp.data_for(PATH), prices=pp.minute_prices(CALENDAR, PATH))
@@ -96,8 +101,8 @@ def run_from(tmp_path_factory: pytest.TempPathFactory) -> Callable[[int], Mt5Run
     assert stage.stale_sources == ("h1_wave", "h4_trend")
     definition = pp.definition(stage_strategy_file(stage.strategy_id, stage.strategy))
 
-    def run(first: int) -> Mt5RunOutput:
-        interval = Interval(start=STARTS[first], end=STARTS[len(PATH.hours) - 2])
+    def run(first: int, end: UtcTime | None = None) -> Mt5RunOutput:
+        interval = Interval(start=STARTS[first], end=end or STARTS[len(PATH.hours) - 2])
         place: Path = tmp_path_factory.mktemp("run")
         m5.write_rule_files(place)
         return run_mt5(
@@ -111,8 +116,35 @@ def _rows(output: Mt5RunOutput, table: TraceTable) -> list[dict[str, object]]:
     return [flatten_row(row) for row in output.rows(table)]
 
 
+@dataclass(frozen=True)
+class _Tables:
+    """run の判断履歴を、保存先の読み口（`read_table`）の形で読ませる。"""
+
+    output: Mt5RunOutput
+
+    def read_table(
+        self, run_id: object, table: TraceTable, columns: tuple[TraceColumnSpec, ...]
+    ) -> TableReadResult:
+        def text(value: object) -> str | None:
+            return None if value is None else str(value)
+
+        return TableReadResult(
+            table=table,
+            table_present=True,
+            rows=tuple(
+                tuple(text(row[item.column]) for item in columns)
+                for row in _rows(self.output, table)
+            ),
+        )
+
+
+def _open(output: Mt5RunOutput) -> OpenOpportunities:
+    repository = cast(Any, _Tables(output))
+    return open_opportunities(repository, output.result.run_id, "initial_stop")
+
+
 def test_a_stale_stop_above_the_price_only_refuses_that_order(
-    run_from: Callable[[int], Mt5RunOutput],
+    run_from: Callable[..., Mt5RunOutput],
 ) -> None:
     """古い損切りの水準が今の価格以上なら、その注文だけを断り、計算は続いて次の合図で入る。"""
     output = run_from(PATH.marks["top"] - 10)
@@ -128,10 +160,11 @@ def test_a_stale_stop_above_the_price_only_refuses_that_order(
     }
     assert decisions[entries[str(_signal("stale"))]] == ("REJECTED", "PROTECTION_INVALID")
     assert decisions[entries[str(_signal("fresh"))]] == ("ACCEPTED", None)
+    assert _open(output) == OpenOpportunities(without_stop=0, other=0)
 
 
 def test_a_missing_stop_leaves_the_opportunity_open_and_blocks_the_later_signals(
-    run_from: Callable[[int], Mt5RunOutput],
+    run_from: Callable[..., Mt5RunOutput],
 ) -> None:
     """損切りの元の値がまだ無い合図は注文にならず、計算は止まらない。
 
@@ -151,3 +184,5 @@ def test_a_missing_stop_leaves_the_opportunity_open_and_blocks_the_later_signals
     assert set(later.values()) == {("TERMINATED", "CONCURRENCY_LIMIT_REACHED")}
     assert {str(_signal("stale")), str(_signal("fresh"))} <= set(later)
     assert (transitions[-1][0], transitions[-1][3]) == (first, "RUN_END")
+    # 段の結果のファイルには、ストップロスの値が無いために残った数として書く（決定 B2-23）。
+    assert _open(output) == OpenOpportunities(without_stop=1, other=0)

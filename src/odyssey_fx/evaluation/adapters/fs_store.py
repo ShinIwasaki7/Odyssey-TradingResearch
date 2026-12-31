@@ -276,6 +276,7 @@ from odyssey_fx.evaluation.domain.search import (
     TrialLedgerDefect,
     TrialLedgerEntry,
     TrialLedgerEntryV3,
+    TrialLedgerEntryV5,
     TrialLedgerEvent,
     TrialLedgerLine,
     TrialPhase,
@@ -4507,6 +4508,15 @@ def ledger_entry_of(payload: object) -> TrialLedgerEntry:
         return shape(**common)
     screened = item["screening_result"]
     artifact = item["screening_artifact_digest"]
+    if issubclass(shape, TrialLedgerEntryV5):
+        result = item["stage_result_digest"]
+        common["stage_variants"] = tuple(
+            Variant(_str_of(raw, "entry.stage_variants"))
+            for raw in _list_of(item["stage_variants"], "entry.stage_variants")
+        )
+        common["stage_result_digest"] = (
+            None if result is None else _cdigest_of(result, "entry.stage_result_digest")
+        )
     return shape(
         **common,
         kind=LedgerRowKind(item["kind"]),
