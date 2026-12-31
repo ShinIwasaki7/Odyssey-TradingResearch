@@ -164,23 +164,28 @@ def glob_regex(pattern: str) -> re.Pattern[str]:
 def _time_limit(seconds: int, error: BaseException) -> Iterator[None]:
     """中の処理を ``seconds`` 秒で打ち切り、``error`` を投げる（主スレッドだけで使う）。
 
-    入れ子にしてよい。内側は外側の残り時間を超えず、抜けると外側の打ち切りを戻す。
+    入れ子にしてよい。外側の期限が先に来るなら、内側では何もせず、外側の例外に任せる。内側を
+    抜けると、外側を元の期限のまま戻す（過ぎていれば、戻した直後に外側の例外が投げられる）。
     """
 
     def expired(signum: int, frame: FrameType | None) -> None:
         raise error
 
+    outer, _ = signal.getitimer(signal.ITIMER_REAL)
+    if 0 < outer <= seconds:
+        yield
+        return
     started = time.monotonic()
-    outer = signal.alarm(0)
     previous = signal.signal(signal.SIGALRM, expired)
-    signal.alarm(min(seconds, outer) if outer else seconds)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
     try:
         yield
     finally:
-        signal.alarm(0)
+        signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, previous)
         if outer:
-            signal.alarm(max(outer - int(time.monotonic() - started), 1))
+            left = outer - (time.monotonic() - started)
+            signal.setitimer(signal.ITIMER_REAL, max(left, 0.000_001))
 
 
 def _text(args: Mapping[str, object], name: str, default: str | None = None) -> str:

@@ -650,12 +650,42 @@ def test_endless_regex_is_cut(
         files.grep({"pattern": "(a+)+$", "path": "docs/long.md"})
 
 
-def test_search_limit_does_not_cancel_the_run_limit() -> None:
+def _wait(seconds: float) -> None:
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        time.sleep(0.01)
+
+
+def test_search_limit_does_not_cancel_or_extend_the_run_limit() -> None:
     with ev._time_limit(100, ev.RunTimeoutError()):
         with ev._time_limit(30, ev.SlowSearchError()):
-            pass
-        assert 98 <= signal.alarm(100) <= 100
-    assert signal.alarm(0) == 0
+            _wait(0.2)
+        assert 99 < signal.getitimer(signal.ITIMER_REAL)[0] <= 99.8
+    assert signal.getitimer(signal.ITIMER_REAL)[0] == 0
+
+
+def test_run_limit_wins_when_it_comes_before_the_search_limit() -> None:
+    """外側の期限が先なら、探索の失敗ではなく、実行の打ち切りになる。"""
+    started = time.monotonic()
+    with pytest.raises(ev.RunTimeoutError), ev._time_limit(1, ev.RunTimeoutError()):
+        try:
+            with ev._time_limit(30, ev.SlowSearchError()):
+                _wait(5)
+        except ev.SlowSearchError:
+            pytest.fail("内側の失敗として続いた")
+    assert time.monotonic() - started < 2
+
+
+def test_run_cut_during_a_search_does_not_accept_a_later_answer(
+    job: ev.Job, budget: b.Budget, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (job.root / "docs/long.md").write_text("a" * 60 + "b", encoding="utf-8")
+    monkeypatch.setattr(ev, "RUN_SECONDS", 1)
+    slow = _tool("Grep", pattern="(a+)+$", path="docs/long.md")
+    server = Server(*(_message(slow, _write(job)) for _ in range(2)))
+    result = _run(job, budget, server, Contract("ok"))
+    assert [launch["note"] for launch in result["launches"][:2]] == ["timeout", "timeout"]
+    assert result["side"] == "contract" and not job.answer.exists()
 
 
 def test_refused_calls_are_reported_and_only_the_answer_is_writable(
