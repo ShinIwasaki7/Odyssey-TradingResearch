@@ -4,6 +4,7 @@
   挙げたファイルがある。
 - 並列の命令が、正本の 2026-12-22 の注記と同じ。
 - 静的検査 4 つがそろっている。
+- `&` で並べた命令でも、`SIGINT` が無視されない（中断を確かめるテストが、並べても落ちない）。
 - 命令の中のツールと、案内するファイルがある。
 - 名前が `verify` のままで、Claude が自分から使える（Claude Code がコミットの前に促す条件）。
 """
@@ -11,6 +12,9 @@
 from __future__ import annotations
 
 import re
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 from typing import Final
 
@@ -70,6 +74,40 @@ def test_all_four_static_checks_are_run() -> None:
     skill = _skill()
     for command in ("ruff check .", "ruff format --check .", "lint-imports", "mypy"):
         assert f" uv run {command} &" in skill
+
+
+def _run_function() -> str:
+    lines = [line for line in _skill().splitlines() if line.startswith("run() {")]
+    assert len(lines) == 1
+    return lines[0]
+
+
+@pytest.mark.parametrize("shell", ["sh", "bash", "zsh"])
+def test_background_commands_do_not_ignore_sigint(tmp_path: Path, shell: str) -> None:
+    # シェルは `&` で並べた命令に `SIGINT` を無視させる。`run` がそれを元に戻さないと、
+    # `SIGINT` で中断を確かめるテストが、Skill の命令で実行したときだけ落ちる。
+    if shutil.which(shell) is None:
+        pytest.skip(f"{shell} が無い")
+    probe = "import signal; print(signal.getsignal(signal.SIGINT) is signal.default_int_handler)"
+    script = "\n".join(
+        [
+            'O="$1"',
+            _run_function(),
+            'run probe "$2" -c "$3" &',
+            "run failing sh -c 'exit 7' &",
+            "wait",
+        ]
+    )
+    done = subprocess.run(
+        [shell, "-c", script, shell, str(tmp_path), sys.executable, probe],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+    )
+    assert (tmp_path / "probe.txt").read_text(encoding="utf-8").strip() == "True"
+    # 終了コードは、元の命令の物がそのまま出る。
+    assert sorted(done.stdout.split("\n")) == ["", "failing exit=7", "probe exit=0"]
 
 
 def test_every_command_block_sets_its_output_folder() -> None:

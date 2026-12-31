@@ -45,7 +45,7 @@ uv run python -c "import sys; from pathlib import Path; from tools.ci.reach impo
 
 ```
 O=<O>; mkdir -p "$O"
-run() { n=$1; shift; "$@" > "$O/$n.txt" 2>&1; echo "$n exit=$?"; }
+run() { n=$1; shift; perl -e '$SIG{INT} = "DEFAULT"; exec @ARGV or die "exec: $!"' "$@" > "$O/$n.txt" 2>&1; echo "$n exit=$?"; }
 run ruff uv run ruff check . &
 run format uv run ruff format --check . &
 run imports uv run lint-imports &
@@ -56,6 +56,7 @@ run guard2 uv run pytest -q tests/integration/app/test_search_artifact_identity.
 wait
 ```
 
+- `run` の中の `perl -e '…'` は消さない。シェルは、`&` で並べた命令に Ctrl-C のシグナル（`SIGINT`）を無視させる。そのままだと、`SIGINT` で中断を確かめるテスト（`tests/unit/app/test_parallel_search.py` など）が落ちるので、`SIGINT` の扱いを元に戻してから命令を実行している。
 - 変えた所のテストが 0 件なら、`run changed` の行を消す（ファイルを渡さない `pytest` は、全部のテストを実行してしまう）。
 - 全部で約 1 分半（2026-12-28 の実測）。mypy だけは、キャッシュの無い 1 回目に数分かかることがある。
 - 落ちたら `$O/<名前>.txt` を読み、直してから、落ちた物と変えた所のテストだけをやり直す。
