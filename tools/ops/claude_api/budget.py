@@ -320,7 +320,7 @@ def _taken(usage: _Usage, usable: Mapping[str, Grant], until: datetime) -> dict[
         return rest
 
     never = datetime.max.replace(tzinfo=UTC) - BILLING_DELAY
-    only_gone: list[tuple[_Entry, list[str], list[str]]] = []
+    only_gone: list[tuple[datetime, _Entry, list[str], list[str]]] = []
     either: list[tuple[_Entry, list[str]]] = []
     for entry in usage.entries.values():
         settled = min(entry.settled_at or never, never)
@@ -348,13 +348,15 @@ def _taken(usage: _Usage, usable: Mapping[str, Grant], until: datetime) -> dict[
             either.append((entry, sure))
         else:
             # どれから減ったか言えなければ、期限の遅い方から。後の行が払える枠を多く見ない。
-            only_gone.append((entry, sure, [name for name in reversed(order) if name not in sure]))
+            unsure = [name for name in reversed(order) if name not in sure]
+            only_gone.append((ended, entry, sure, unsure))
     # この行は、``usable`` のどの付与が始まるより前に終わっている。割り当てきれない額が残るのは、
     # 払えた付与の枠が全部 0 になったときで、``either`` の行がそこへ割り当てられることは無い。
-    for entry, sure, unsure in only_gone:
-        rest = entry.usd
-        for names in (sure, unsure):
-            rest = pay(pay(rest, names, entry.use), names, None)
+    # 先に終わった行から割り当てる（後で始まった付与から払えた行が、前の付与を先に埋めないように）。
+    for _, entry, sure, unsure in sorted(only_gone, key=lambda one: one[0]):
+        rest = pay(pay(entry.usd, sure, entry.use), sure, None)
+        for name in unsure:  # 前の付与へ進むのは、後の付与の全部の用途の枠を使い切ってから
+            rest = pay(pay(rest, [name], entry.use), [name], None)
     taken: defaultdict[str, Decimal] = defaultdict(Decimal)
     for entry, sure in either:
         taken[entry.use] += pay(entry.usd, sure, entry.use)

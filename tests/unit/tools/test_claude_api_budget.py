@@ -273,6 +273,47 @@ def test_unclear_old_spending_uses_up_the_later_grant_first(
     assert _available(budget) == 15
 
 
+def test_unclear_old_spending_may_use_the_share_of_another_use(
+    budget: b.Budget, tmp_path: Path, clock: Clock
+) -> None:
+    """a の失効の直前の点検 7 が b から減れば、b の残りは 4。次の評価 10 のうち 6 は c から減る。"""
+    _settings(
+        tmp_path,
+        _grant("a", 0, 3, design_audit="7"),
+        _grant("b", 2, 10, evaluator="10", design_audit="1"),
+        _grant("c", 5, 20, evaluator="20"),
+    )
+    clock.at = T0 + timedelta(days=1.5)
+    key = budget.reserve("design_audit", Decimal(7), timedelta(hours=25))
+    clock.at = T0 + timedelta(days=2.5)
+    budget.settle(key, Decimal(7), {})
+    clock.at = T0 + timedelta(days=6)
+    _spend(budget, "evaluator", "10")
+    clock.at = T0 + timedelta(days=11)
+    assert _available(budget) == 14
+
+
+def test_old_spending_that_ended_first_is_assigned_first(
+    budget: b.Budget, tmp_path: Path, clock: Clock
+) -> None:
+    """b が始まる前に終わった 4 は、必ず a から減る。a の枠 10 の残り 6 を超えた 2 は b から。"""
+    _settings(
+        tmp_path,
+        _grant("a", -1, 10, evaluator="10"),
+        _grant("b", 2, 20, evaluator="20"),
+        _grant("c", 5, 40, evaluator="20"),
+    )
+    long = budget.reserve("evaluator", Decimal(8), timedelta(hours=25))
+    clock.at = T0 + timedelta(days=0.5)
+    _spend(budget, "evaluator", "4", reserved="2")
+    clock.at = T0 + timedelta(days=1)
+    budget.settle(long, Decimal(8), {})
+    clock.at = T0 + timedelta(days=6)
+    _spend(budget, "evaluator", "20")
+    clock.at = T0 + timedelta(days=21)
+    assert _available(budget) == 18
+
+
 def test_changed_allotment_is_applied_to_past_spending(
     two: b.Budget, tmp_path: Path, clock: Clock
 ) -> None:
