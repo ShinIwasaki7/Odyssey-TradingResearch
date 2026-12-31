@@ -33,9 +33,10 @@ from typing import Any, Final
 import polars as pl
 
 from odyssey_fx.backtest.trace.manifest import RunManifest
-from odyssey_fx.backtest.trace.recorder import column_names
+from odyssey_fx.backtest.trace.recorder import HistoryResetRow, column_names
 from odyssey_fx.backtest.trace.result import SpreadMaterialCounts
 from odyssey_fx.common.errors import KernelValueError
+from odyssey_fx.common.ids import RunId
 from odyssey_fx.common.money import decimal_from_str, kernel_context
 from odyssey_fx.common.refs import CompiledStrategyRef, ConfigDigest, ContentDigest
 from odyssey_fx.evaluation.adapters.fs_store import (
@@ -307,6 +308,42 @@ def _read_run_manifest(root: Path, outcome: ExperimentOutcome) -> RunManifest | 
     return read
 
 
+def _read_history_resets(
+    root: Path, run_id: RunId, run_manifest: RunManifest | str
+) -> tuple[Mapping[str, str | None], ...] | str:
+    """準備のやり直しの表（表22）を読む。読めなければ理由（絶対パスを含めない文）を返す。
+
+    ファイルが無いことを「読めない」とするのは MT5 経路の run だけである。MT5 経路でない run
+    には、この表を足す前に作った、ファイルの無い成果物がある（行を持たない表なので、出す一覧も
+    無い）。
+    """
+    name = "HISTORY_RESETS.parquet"
+    relative = f"runs/{run_id.hex}/{name}"
+    linked = _linked_element(root, (run_id.hex, name))
+    if linked is not None:
+        return (
+            f"{linked} がシンボリックリンクである"
+            "（成果物のルートディレクトリより下のリンクは辿らない。R4）"
+        )
+    path = Path(root) / "runs" / run_id.hex / name
+    if not path.exists():
+        recorded = (
+            isinstance(run_manifest, RunManifest)
+            and run_manifest.capability_report.coverage is not None
+        )
+        return f"{relative} が無い" if recorded else ()
+    try:
+        present = pl.read_parquet_schema(path)
+        missing = [column for column in column_names(HistoryResetRow) if column not in present]
+        if missing:
+            return f"{relative} に列 {missing} が無い"
+        return _read_rows(path)
+    except OSError as exc:
+        return f"{relative}: {type(exc).__name__}: {exc.strerror}"
+    except (ValueError, pl.exceptions.PolarsError) as exc:
+        return f"{relative}: {type(exc).__name__}"
+
+
 # --- 表示の補助関数 ---------------------------------------------------------------
 
 
@@ -388,8 +425,8 @@ class _Inputs:
     run_manifest: RunManifest | str | None
     evaluation: _Evaluation | str | None
     experiment_dir_text: str
-    #: 判断履歴の表22（準備のやり直し）の行（D07 §28.3。読めなければ空）。
-    history_resets: tuple[Mapping[str, str | None], ...] = ()
+    #: 判断履歴の表22（準備のやり直し）の行（D07 §28.3）。読めなければ理由の文（D07 §22.2）。
+    history_resets: tuple[Mapping[str, str | None], ...] | str = ()
 
 
 def _conclusion(inputs: _Inputs) -> str:
@@ -408,12 +445,14 @@ def _conclusion(inputs: _Inputs) -> str:
             "（成果物は残すが採用しない。D07 §19.4）。"
         )
     # **レポートが読む成果物が1つでも読めなければ採用可にしない**（PR #48 の Codex 第4巡）。
-    # 結末記録が指す run manifest と評価の成果物は、どちらも結果の根拠である。読めないまま
-    # 「採用可」と書くと、後段の「読めない」の説明と先頭の結論が食い違う。
+    # 結末記録が指す run manifest・評価の成果物・準備のやり直しの表は、結果の根拠である。
+    # 読めないまま「採用可」と書くと、後段の「読めない」の説明と先頭の結論が食い違う。
     if isinstance(inputs.run_manifest, str):
         return f"**採用不可**: run manifest を読めない（{inputs.run_manifest}）。"
     if isinstance(inputs.evaluation, str):
         return f"**採用不可**: 評価の成果物を読めない（{inputs.evaluation}）。"
+    if isinstance(inputs.history_resets, str):
+        return f"**採用不可**: 準備のやり直しの表を読めない（{inputs.history_resets}）。"
     if outcome.evaluation_status is EvaluationStatus.COMPLETED:
         return (
             "**採用可**: 研究ポリシーの検査に合格し、run と評価が正常に完了した"
@@ -548,7 +587,8 @@ def _coverage_lines(inputs: _Inputs) -> list[str]:
     if coverage is None:
         return [
             "この run の snapshot は MT5 経路ではない（無記録の分・部分観測の足の記録は無い。"
-            "D06 §18.1）。"
+            "D06 §18.1）。",
+            *_unreadable_reset_lines(inputs),
         ]
     table = coverage.time_rule_table
     lines = [
@@ -606,7 +646,9 @@ def _coverage_lines(inputs: _Inputs) -> list[str]:
             ],
         )
     )
-    if inputs.history_resets:
+    if isinstance(inputs.history_resets, str):
+        lines.extend(_unreadable_reset_lines(inputs))
+    elif inputs.history_resets:
         lines.append("")
         lines.append("準備のやり直し（判断履歴の表22）:")
         lines.append("")
@@ -633,6 +675,13 @@ def _coverage_lines(inputs: _Inputs) -> list[str]:
         )
     lines.extend(_unobservable_lines())
     return lines
+
+
+def _unreadable_reset_lines(inputs: _Inputs) -> list[str]:
+    """準備のやり直しの表（表22）を読めなかったときの 1 行（読めたときは空。D07 §22.2）。"""
+    if not isinstance(inputs.history_resets, str):
+        return []
+    return ["", f"準備のやり直しの表を読めない: {inputs.history_resets}"]
 
 
 def _unobservable_lines() -> list[str]:
@@ -686,6 +735,7 @@ def _why_lines(inputs: _Inputs) -> list[str]:
             )
         lines.append("")
         lines.extend(_capability_lines(run_manifest))
+    lines.extend(_unreadable_reset_lines(inputs))
     lines.append("")
 
     lines.append("### 整合検査で合格でないもの（読めなかったものを含む）")
@@ -1054,14 +1104,12 @@ def build_report(experiment_dir: Path, artifacts_root: Path) -> str:
         )
     run_manifest: RunManifest | str | None = None
     evaluation: _Evaluation | str | None = None
-    resets: tuple[Mapping[str, str | None], ...] = ()
+    resets: tuple[Mapping[str, str | None], ...] | str = ()
     if outcome is not None and outcome.run_id is not None:
         run_manifest = _read_run_manifest(artifacts_root, outcome)
         if outcome.run_evaluation_id is not None:
             evaluation = _read_evaluation(artifacts_root, outcome)
-        resets_path = Path(artifacts_root) / "runs" / str(outcome.run_id) / "HISTORY_RESETS.parquet"
-        if resets_path.is_file():
-            resets = _read_rows(resets_path)
+        resets = _read_history_resets(artifacts_root, outcome.run_id, run_manifest)
     return _render(
         _Inputs(
             manifest=manifest,
