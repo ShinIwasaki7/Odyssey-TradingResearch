@@ -14,6 +14,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, fields
 from decimal import Decimal
+from typing import Final
 
 from odyssey_fx.backtest.domain.policies import (
     HierarchyCheckResult,
@@ -34,6 +35,7 @@ from odyssey_fx.common.time import Interval, PhaseSet
 from odyssey_fx.common.timeframe import TimeframeRef
 from odyssey_fx.marketdata.domain.integrity import IntegrityReport
 from odyssey_fx.marketdata.domain.series import SeriesId
+from odyssey_fx.marketdata.domain.snapshot import SourceFile
 from odyssey_fx.marketdata.domain.time_rule import TimeRuleTableRef
 
 __all__ = [
@@ -130,6 +132,11 @@ class ResumptionCounts:
     history_resets: int = 0
 
 
+#: 出来高不明の足による不合格の理由の書き出し（D06 §10.5 の手順2b）。保存した報告から、レポートが
+#: この理由を見分けるのにも使う。
+UNKNOWN_VOLUME_REASON: Final = "the strategy reads a volume that is not known"
+
+
 @dataclass(frozen=True, slots=True)
 class DataCapabilityReport:
     """実行前のデータ能力検査の結果（D06 §10.5）。
@@ -150,17 +157,29 @@ class DataCapabilityReport:
     diagnostics: tuple[str, ...] = ()
     coverage: CoverageCapability | None = None
     conversion: ConversionCapability | None = None
+    sources: tuple[SourceFile, ...] = ()
     """不合格の理由を1件ずつ書いた文（D06 §10.5 の手順6「不合格の個別結果を落とさない」）。
 
     `coverage` は MT5 経路の被覆の報告（D06 §18.9 の 3・4）。HistData の経路では `None`。
     `conversion` は換算の能力検査（D06 v1.20 案 §19.8）。決済通貨が口座通貨と同じ run では `None`。
+    `sources` は snapshot の manifest の `sources` の写し（D06 §3 の v1.15）。各要素の
+    `provenance_counts` が、出来高不明の足による拒否の根拠になる。この項目を書く前の報告を読むと空。
 
     銘柄仕様の食い違い・許容不利約定幅の不足・下位足を走査する手段の不在といった不合格は、
     完全性検査にも階層の検査にも現れない。理由コードだけを残すと、判断履歴からは
     `DATA_ERROR` としか読めず、**なぜ実行しなかったのかを説明できない**。
     """
 
+    @property
+    def refused_for_unknown_volume(self) -> bool:
+        """出来高不明の足のせいで実行不可になったか（D06 §10.5 の手順2b）。"""
+        return any(text.startswith(UNKNOWN_VOLUME_REASON) for text in self.diagnostics)
+
     def __post_init__(self) -> None:
+        if not isinstance(self.sources, tuple) or not all(
+            isinstance(item, SourceFile) for item in self.sources
+        ):
+            raise KernelValueError("DataCapabilityReport.sources must be a tuple of SourceFile")
         if not isinstance(self.compiled_match, bool):
             raise KernelValueError("DataCapabilityReport.compiled_match must be a bool")
         if not isinstance(self.diagnostics, tuple) or not all(

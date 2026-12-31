@@ -131,7 +131,7 @@ def _old_payload(payload: dict[str, Any], *, children: int) -> dict[str, Any]:
         tuple(bar for bar in execution_bars() if bar.bar_start in (_at("09:00"), _at("09:15"))),
         FakeIntrabarSeries({FIVE_MINUTES: _flat(FIVE_MINUTES, 5, children)}).bars_in,
     )
-    added = ("schema_version", "hierarchy_summary", "hierarchy_failures")
+    added = ("schema_version", "hierarchy_summary", "hierarchy_failures", "sources")
     return {
         **{key: value for key, value in payload.items() if key not in added},
         "hierarchy_checks": [canonical_text(check) for check in checks],
@@ -216,6 +216,12 @@ def test_the_old_and_the_new_format_read_as_the_same_report(
 
     assert from_new.capability_report == output.manifest.capability_report
     assert from_old.capability_report == from_new.capability_report
+
+    # 書式 2（原ファイルの記録 `sources` を足す前）も、`sources` が空の報告として読む。
+    second = {key: value for key, value in new.items() if key != "sources"}
+    _replace_payload(directory, second | {"schema_version": 2})
+    from_second, _ = _read(tmp_path, output)
+    assert from_second.capability_report == from_new.capability_report
 
 
 def test_each_pair_of_levels_is_counted_but_the_digest_is_one() -> None:
@@ -311,7 +317,7 @@ def test_a_run_whose_checks_all_pass_runs_and_keeps_only_the_counts(
     assert output.result.status is RunStatus.COMPLETED
     assert output.manifest.capability_report.diagnostics == ()
     payload = _payload(_write(tmp_path, output))
-    assert payload["schema_version"] == 2
+    assert payload["schema_version"] == 3
     assert "hierarchy_checks" not in payload
     assert payload["hierarchy_failures"] == []
     (level,) = payload["hierarchy_summary"]["levels"]
@@ -389,11 +395,11 @@ def _assert_unreadable(root: Path, output: RunOutput) -> None:
     assert isinstance(repository.read_result(output.result.run_id), ResultReadFailure)
 
 
-@pytest.mark.parametrize("version", [1, 3, 0, True, "2", 2.0, None])
+@pytest.mark.parametrize("version", [1, 4, 0, True, "2", 2.0, None])
 def test_an_unknown_schema_version_is_not_read_as_the_old_format(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, version: object
 ) -> None:
-    """番号が 2 でなければ、古い書式の全件が入っていても読めない記録とする。"""
+    """番号が 2 か 3 でなければ、古い書式の全件が入っていても読めない記録とする。"""
     output = _run(monkeypatch, children=5)
     directory = _write(tmp_path, output)
     old = _old_payload(_payload(directory), children=5)
@@ -402,7 +408,8 @@ def test_an_unknown_schema_version_is_not_read_as_the_old_format(
 
 
 @pytest.mark.parametrize(
-    "missing", ["schema_version", "hierarchy_summary", "hierarchy_failures", "levels", "digest"]
+    "missing",
+    ["schema_version", "hierarchy_summary", "hierarchy_failures", "levels", "digest", "sources"],
 )
 def test_a_new_record_without_a_required_field_is_unreadable(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, missing: str

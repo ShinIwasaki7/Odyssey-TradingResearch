@@ -14,6 +14,7 @@ PR 1-1。幅の表を使う run の 1 本は D50 の実装 PR 3）。比べる�
 
 ## 更新の記録
 
+- 2027-01-01（出来高不明の足を止める検査と、能力検査の報告の `sources` を作る PR。D06 第10.5節の手順2b）: `experiment/expected/` の `artifact_tree_plain.json`・`artifact_tree_swap.json`・`artifact_tree_table.json` の、記録票 `manifest.json` と結果 `result.json` のダイジェスト（3 場面・計 6 つ）だけを取り直した。違いは、能力検査の報告 `capability_report` に原ファイルの記録 `sources` が増え、書式の番号 `schema_version` が 2 から 3 になったことだけ。新しい 6 ファイルから `sources` を除き、番号を 2 に戻すと、前のダイジェストと一致することをスクリプトで確かめた。探索の期待値（`search/`）を含むほかの期待値は変えていない。
 - 2026-12-31（最終検証の記録に、抜けていた予測と読む並びを足す PR。D09 第9.10.5節）: `records/final_validation/final_evaluation.json` だけを取り直した。違いは、項目 `predicted` と `reads` が増えたことだけ。ほかの項目の値は前と同じで、足した 2 項目は同じ場面の `permit.json` の値と同じことを、スクリプトで確かめた。
 - 2026-12-29（エージェントの定義と Voyager Research Engine の文の古い呼び名を、用語辞書 `docs/glossary.md` の語に置き換える PR。人間の決定 2026-12-29）: 探索の報告の行の名前「得意な局面の確かめ」を「得意な局面の検証」に変えたので、`search/expected/` と `search/expected_trending/` の `search_v5`・`search_v6_swap`・`search_v6_swap_mixed` の 12 ファイルと、`search/expected_both/` の `search_meets` の 2 ファイルを取り直した。違いは 2 種類だけ:
   - 報告 `*_report.md`（7 ファイル）: この行の名前（1 ファイルに 1 行ずつ。両方の組を計算する `search_meets` だけ 2 行）。

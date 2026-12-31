@@ -16,6 +16,7 @@ from datetime import timedelta
 from decimal import Decimal
 
 from odyssey_fx.app.mt5_run import publication_rows
+from odyssey_fx.app.volume_reads import volume_bars_of
 from odyssey_fx.backtest.application.run_backtest import RunBacktest
 from odyssey_fx.backtest.domain.account import AccountSpec
 from odyssey_fx.backtest.domain.policies import (
@@ -58,6 +59,7 @@ from odyssey_fx.marketdata.domain.calendar import TradingCalendar
 from odyssey_fx.marketdata.domain.integrity import IntegrityReport
 from odyssey_fx.marketdata.domain.schedule import SeriesSchedule
 from odyssey_fx.marketdata.domain.series import PriceBasis, SeriesId
+from odyssey_fx.marketdata.domain.snapshot import SourceFile
 from odyssey_fx.marketdata.domain.spread_table import SpreadTable, SpreadTableUnavailable
 from odyssey_fx.marketdata.domain.swap_table import SwapTable, SwapTableUnavailable
 from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
@@ -377,6 +379,7 @@ def build_run(
     swap_table: SwapTable | SwapTableUnavailable | None = None,
     spread_table: SpreadTable | SpreadTableUnavailable | None = None,
     minutes: MinuteObservation | None = None,
+    sources: tuple[SourceFile, ...] = (),
 ) -> RunSetup:
     """run を組み立てるだけで実行はしない。
 
@@ -446,18 +449,19 @@ def build_run(
     trace_sink = CollectingTraceSink()
     result_writer = CollectingResultWriter()
     feed = FakeFeed(signal_bars, execution_bars)
+    schedules = {
+        SIGNAL_SERIES: SeriesSchedule(
+            series=SIGNAL_SERIES, timeframe_def=market.TF_1H, calendar=calendar
+        ),
+        EXECUTION_SERIES: SeriesSchedule(
+            series=EXECUTION_SERIES, timeframe_def=TF_15M, calendar=calendar
+        ),
+    }
     # 表20（公開記録。D06 §9.2 v1.11）は本番の合成と同じ関数で作る。
     published = publication_rows(
         feed,
         {bar.key: bar for bar in (*signal_bars, *execution_bars)},
-        {
-            SIGNAL_SERIES: SeriesSchedule(
-                series=SIGNAL_SERIES, timeframe_def=market.TF_1H, calendar=calendar
-            ),
-            EXECUTION_SERIES: SeriesSchedule(
-                series=EXECUTION_SERIES, timeframe_def=TF_15M, calendar=calendar
-            ),
-        },
+        schedules,
         run_interval,
     )
     use_case = RunBacktest(
@@ -494,6 +498,11 @@ def build_run(
         swap_table=swap_table,
         spread_table=spread_table,
         minutes=minutes,
+        # 出来高を読む入力の範囲は、本番の合成と同じ関数で作る（D06 §10.5 の手順2b）。
+        volume_bars=volume_bars_of(
+            {SIGNAL_SERIES: tuple(signal_bars), EXECUTION_SERIES: tuple(execution_bars)}, schedules
+        ),
+        sources=sources,
     )
     return RunSetup(
         use_case=use_case,
@@ -521,6 +530,7 @@ def run_backtest(
     context: EngineContext | None = None,
     swap_table: SwapTable | SwapTableUnavailable | None = None,
     spread_table: SpreadTable | SpreadTableUnavailable | None = None,
+    sources: tuple[SourceFile, ...] = (),
 ) -> RunOutput:
     """人工データで1回の run を通す。
 
@@ -544,6 +554,7 @@ def run_backtest(
         context=context,
         swap_table=swap_table,
         spread_table=spread_table,
+        sources=sources,
     )
     result = setup.use_case.run(setup.config, setup.compiled)
     assert setup.result_writer.manifest is not None

@@ -551,6 +551,22 @@ def _capability_lines(run_manifest: RunManifest) -> list[str]:
     if report.diagnostics:
         lines.append("- 不合格の理由（能力検査の診断）:")
         lines.extend(f"  - {item}" for item in report.diagnostics)
+    if report.refused_for_unknown_volume:
+        rows: Counter[tuple[str, str, str]] = Counter()
+        for source in report.sources:
+            for name, count in source.provenance_counts:
+                rows[(str(source.symbol), str(source.timeframe), name)] += count
+        lines.append(
+            "- 原ファイルの足の出所の内訳（snapshot 全体。出来高不明の足による拒否の根拠）:"
+        )
+        lines.append("")
+        lines.extend(
+            _table(
+                ["銘柄", "時間足", "出所", "行数"],
+                [[*key, count] for key, count in sorted(rows.items())],
+            )
+        )
+        lines.append("")
     return lines
 
 
