@@ -3497,8 +3497,14 @@ def build_variant_outcome(
         profitability = ProfitabilityAxis.NOT_JUDGED
     elif any(item.outcome is ConditionOutcome.NOT_MET for item in all_conditions):
         profitability = ProfitabilityAxis.NOT_MET
-    else:
+    elif all(
+        item.outcome in (ConditionOutcome.MET, ConditionOutcome.NOT_APPLICABLE)
+        for item in all_conditions
+    ):
         profitability = ProfitabilityAxis.MET
+    else:
+        # fold か近傍の床を確かめられていない（値なし）。満たす側と言い切らない（D24 §3.6）。
+        profitability = ProfitabilityAxis.NOT_JUDGED
     hold = hold_mark_of(profitability) if verdict is SearchVerdict.INSUFFICIENT_EVIDENCE else None
     ordered_shortfalls = tuple(sorted(shortfalls, key=lambda item: item.key))
     return VariantOutcome(

@@ -201,7 +201,12 @@ def test_1_the_first_application_consumes_records_and_validates(ws: FinalWorkspa
         "trial_ledger_head",
     }
     record = json.loads((final / FINAL_EVALUATION_FILE).read_text())
-    assert record["ledger_tally"] == permit["ledger_tally"]
+    # 最終検証の記録は、許可の記録の全項目を同じ名前・同じ値で持つ（D09 §9.10.5）。
+    own = {"schema_version"}
+    assert {key: record.get(key) for key in permit.keys() - own} == {
+        key: permit[key] for key in permit.keys() - own
+    }
+    assert set(permit["predicted"]["standard"]) == {"config_digest", "run_id"}
     assert record["combined_verdict"]["verdict"] == "MEETS_STANDARD"
     assert record["scoring_start"] == "2024-01-01T00:00:00Z"  # 窓が 2024-01-01 から（ずらさない）
     text = (final / FINAL_EVALUATION_FILE).read_text() + (final / REPORT_FILE).read_text()
@@ -1647,6 +1652,33 @@ def test_fv5_t6_a_record_without_a_schema_version_is_read_as_version_1(
     assert outcome.reason is FinalReason.ALREADY_VALIDATED, outcome.detail
     assert _ledger(ws) == ["COMPLETED"]
     assert (final / REPORT_FILE).exists()
+
+
+@pytest.mark.parametrize("v5", [False, True])
+def test_a_record_written_before_the_prediction_was_added_is_still_read(
+    ws: FinalWorkspace, v5: bool
+) -> None:
+    """予測と読む並びの無い、前に書かれた最終検証の記録からも、台帳の行と report.md を書き足せる。
+    記録のファイルは書き換えない。"""
+    if v5:
+        assert _run(ws, _v5_runner(ws), facts=_v5_facts(ws)).exit_code == EXIT_OK
+    else:
+        assert _run(ws).exit_code == EXIT_OK
+    final = _final(ws)
+    record = json.loads((final / FINAL_EVALUATION_FILE).read_text())
+    report = (final / REPORT_FILE).read_text()
+    del record["predicted"], record["reads"]
+    (final / FINAL_EVALUATION_FILE).write_text(json.dumps(record))
+    before = (final / FINAL_EVALUATION_FILE).read_bytes()
+    (final / REPORT_FILE).unlink()
+    (ws.repo / "research" / "final_validations.jsonl").write_bytes(b"")
+    outcome = _run(ws)
+    assert outcome.reason is FinalReason.ALREADY_VALIDATED, outcome.detail
+    assert _ledger(ws) == ["COMPLETED"]
+    # 書き足した report.md は、組の並びだけが記録のファイルの順（名前の順）になる。
+    refilled = (final / REPORT_FILE).read_text()
+    assert sorted(refilled.splitlines()) == sorted(report.splitlines())
+    assert (final / FINAL_EVALUATION_FILE).read_bytes() == before
 
 
 def test_fv5_t6_a_record_of_an_unknown_schema_version_is_not_read(ws: FinalWorkspace) -> None:

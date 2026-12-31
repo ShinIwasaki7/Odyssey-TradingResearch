@@ -18,6 +18,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -2109,8 +2110,26 @@ def _present(path: Path) -> bool:
     return path.exists() or path.is_symlink()
 
 
+def _same_plain_file(current: Path, target: Path) -> bool:
+    """2 つの名前が同じ 1 つのファイルの実体を指すか（中身の文字の一致では決めない）。
+
+    `_keep_file` が退避先を作った後、元の名前を消す前に止まった形である。シンボリックリンクは
+    たどらない（たどると、元を指すリンクを同じ実体と読み、元を消して中身を失う）。
+    """
+    try:
+        left, right = os.lstat(current), os.lstat(target)
+    except FileNotFoundError:
+        return False
+    return (
+        stat.S_ISREG(left.st_mode) and stat.S_ISREG(right.st_mode) and os.path.samestat(left, right)
+    )
+
+
 def _keep_file(current: Path, target: Path) -> None:
-    """`current` を `target` へ退避する。退避先は上書きしない（排他的な作成。R4）。"""
+    """`current` を `target` へ退避する。退避先は上書きしない（排他的な作成。R4）。
+
+    退避先が既に `current` と同じ実体なら、前の退避が途中で止まった形なので、元の名前だけを消す。
+    """
     if current.is_symlink() or not current.is_file():
         raise ArtifactAlreadyExists(
             f"{current} is not a plain file; it was left as is and nothing was written"
@@ -2119,10 +2138,11 @@ def _keep_file(current: Path, target: Path) -> None:
     try:
         os.link(current, target)
     except FileExistsError:
-        raise ArtifactAlreadyExists(
-            f"{target} already exists; kept records are never overwritten, and nothing was"
-            " written (D07 §19.3・§22.1, R4)"
-        ) from None
+        if not _same_plain_file(current, target):
+            raise ArtifactAlreadyExists(
+                f"{target} already exists; kept records are never overwritten, and nothing was"
+                " written (D07 §19.3・§22.1, R4)"
+            ) from None
     current.unlink()
 
 
@@ -5284,7 +5304,8 @@ def keep_previous_search_records(directory: Path) -> None:
     """探索の実験の同じ版の再実行の退避（D09 §11.3 の Q13 の1〜5）。記録票の保存の直後に呼ぶ。
 
     「退避中」の印があれば印の `n` で前回の退避を回復し（元の場所にあるものだけを移す。元の場所と
-    退避先の両方にあれば何も動かさず印も残して止める）、印を消す。そのうえで旧い結末記録・
+    退避先の両方に別の実体があれば何も動かさず印も残して止める。同じ実体なら、退避先を作った後に
+    止まった形なので元の名前だけを消す）、印を消す。そのうえで旧い結末記録・
     レポート・探索の記録があれば、連番 `n` を決めて印を書き、3つを移してから印を消す。
     """
     directory = Path(directory)
@@ -5294,7 +5315,7 @@ def keep_previous_search_records(directory: Path) -> None:
         both = [
             current.name
             for current, target in _retreat_pairs(directory, number)
-            if _present(current) and _present(target)
+            if _present(current) and _present(target) and not _same_plain_file(current, target)
         ]
         if both:
             raise ArtifactAlreadyExists(

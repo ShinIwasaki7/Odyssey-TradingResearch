@@ -39,6 +39,7 @@ from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import polars as pl
@@ -54,8 +55,10 @@ from odyssey_fx.app.final_validation import (
     CandidateFacts,
     ExperimentCandidates,
     FinalMode,
+    FinalRunPreparation,
     FinalValidationOutcome,
     FinalValidationRequest,
+    derive_window,
     final_validate,
 )
 from odyssey_fx.app.final_validation_records import final_directory, read_final_ledger
@@ -70,18 +73,30 @@ from odyssey_fx.common.refs import ContentDigest
 from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.evaluation.adapters.fs_store import FileSystemResultRepository
 from odyssey_fx.evaluation.application.ports import ColumnValueKind, TraceColumnSpec
-from odyssey_fx.evaluation.domain.final_validation import WINDOW_START, FinalReason
+from odyssey_fx.evaluation.domain.final_validation import (
+    WINDOW_START,
+    FinalReason,
+    FinalWindow,
+    SealedPartitionFact,
+    WindowRefusal,
+)
 from odyssey_fx.evaluation.domain.search import SearchVerdict
 from odyssey_fx.evaluation.domain.variant import VARIANTS, Paired, Variant
 from odyssey_fx.marketdata.adapters.parquet_store import ParquetSnapshotStore
 from odyssey_fx.marketdata.application.partition_digest import partition_digest_hex
 from odyssey_fx.marketdata.domain.access import (
     AccessClass,
+    HoldoutState,
     acquisition_start_after,
     sealed_partition_period,
 )
 from odyssey_fx.marketdata.domain.bar import Bar
-from odyssey_fx.marketdata.domain.integrity import IntegrityReport
+from odyssey_fx.marketdata.domain.integrity import (
+    CheckKind,
+    CheckResult,
+    IntegrityReport,
+    Severity,
+)
 from odyssey_fx.marketdata.domain.series import SeriesId
 from odyssey_fx.marketdata.domain.snapshot import (
     Approval,
@@ -1690,5 +1705,216 @@ def test_ct27_the_research_calendar_check_reaches_the_conversion_snapshot(
         FinalReason.DATA_CAPABILITY_NOT_MET,
     ), outcome.detail
     assert "conversion snapshot of the record" in outcome.detail, outcome.detail
+    assert not final_directory(copy.directory, 1).exists()
+    assert copy.origin_head() == head
+
+
+# --- 段 2 (g) の前後のカレンダーと時刻の規則の表の承認（D09 §9.10.14・§9.10.15 の 4）-----------
+#
+# 封印の snapshot が記録票と違う版のカレンダーを指す場面を、人工の休場 1 日で作る。足は要らない
+# ので、封印の snapshot は manifest だけを写し、窓の材料（`SealedPartitionFact`）を直接作る。
+
+
+def _closed_calendar_case(
+    env: _Env, tmp_path: Path, closed: str
+) -> tuple[Path, Path, dict[Variant, str]]:
+    """封印の snapshot が、人工の休場 `closed` を足したカレンダーの版 2 を指す作業場。"""
+    root, directory = _pristine_copy(env, tmp_path, "calendar")
+    repo = root / "repo"
+    source = repo / "configs/calendars/fx_ny17_v1.yaml"
+    text = source.read_text(encoding="utf-8")
+    assert "\nversion: 1\n" in text and "closures: []\n" in text
+    (repo / "configs/calendars/fx_ny17_v2.yaml").write_text(
+        text.replace("\nversion: 1\n", "\nversion: 2\n", 1).replace(
+            "closures: []\n",
+            f'closures:\n  - local_date: "{closed}"\n    covers_trading_day: true\n'
+            '    note: "人工の休場（封印の期間だけにある食い違い）"\n',
+        ),
+        encoding="utf-8",
+    )
+    store = ParquetSnapshotStore(root=repo / "data" / "snapshots")
+    names: dict[Variant, str] = {}
+    for path in sorted((repo / "data" / "snapshots").iterdir()):
+        if not (path / "manifest.json").is_file():
+            continue
+        manifest = store.read_manifest(path.name)
+        if not manifest.sealed_initial_states or manifest.conversion.mt5 is None:
+            continue
+        moved = replace(manifest, conversion=replace(manifest.conversion, calendar_version=2))
+        name = str(moved.snapshot_id())
+        store.write_manifest(name, moved)
+        names[Variant(manifest.conversion.mt5.time_rule_table.variant.value)] = name
+    assert set(names) == set(VARIANTS)
+    return root, directory, names
+
+
+def _sealed_facts(
+    root: Path, names: dict[Variant, str], *, weeks: int
+) -> list[SealedPartitionFact]:
+    """2024-01-01 からの `weeks` 週の、未使用の封印の partition（足は無い）。"""
+    store = ParquetSnapshotStore(root=root / "repo" / "data" / "snapshots")
+    found: list[SealedPartitionFact] = []
+    for variant, name in names.items():
+        series = [item.series_id for item in store.read_manifest(name).series]
+        start = WINDOW_START
+        for _ in range(weeks):
+            period = sealed_partition_period(start)
+            access = (
+                AccessClass.HOLDOUT_SINCE_2024
+                if period.end <= ACQUISITION_START
+                else AccessClass.FORWARD_HOLDOUT
+            )
+            for item in series:
+                found.append(
+                    SealedPartitionFact(
+                        snapshot_id=name,
+                        partition_id=PartitionId(
+                            series=item, access_class=access, period_start=period.start
+                        ),
+                        variant=variant,
+                        digest="0" * 64,
+                        approved_at=UtcTime.parse("2026-11-20T00:00:00Z"),
+                        state=HoldoutState.SEALED,
+                    )
+                )
+            start = period.end
+    return found
+
+
+def _final_runner(root: Path) -> RecordedFinalRunner:
+    return RecordedFinalRunner(
+        repo_root=root / "repo",
+        snapshots_root=root / "repo" / "data" / "snapshots",
+        out_root=root / "final_out",
+    )
+
+
+def test_the_warmup_counts_the_bars_of_the_sealed_calendar(env: _Env, tmp_path: Path) -> None:
+    """ウォームアップは、run と同じ封印のカレンダーの予定の足で数える（要決定 R4b-B の (a)）。
+
+    検証戦略 B は日足 60 本を求める。使える窓の始まりは 2024-01-07 22:00Z（日曜）なので、休場が
+    無ければ 12 週後の金曜 2024-03-29 の終わりにそろう。封印のカレンダーだけにある休場 1 日
+    （2024-02-14）を挟むと、次の取引日（2024-04-01）の終わりまで延びる。
+    """
+    root, directory, names = _closed_calendar_case(env, tmp_path, "2024-02-14")
+    runner = _final_runner(root)
+    prepared = runner.prepare(env.facts, directory)
+    assert isinstance(prepared, FinalRunPreparation), prepared
+    derived = derive_window(
+        _sealed_facts(root, names, weeks=20),
+        facts=env.facts,
+        preparation=prepared,
+        t_fix=UtcTime.parse("2024-05-20T00:00:00Z"),
+        excluded=[sealed_partition_period(WINDOW_START)],
+        length_days=1,
+    )
+    assert isinstance(derived, FinalWindow), derived
+    assert derived.consumption.start == UtcTime.parse("2024-01-07T22:00:00Z")
+    assert derived.scoring_start == UtcTime.parse("2024-04-01T21:00:00Z")
+
+
+def test_an_unreadable_sealed_calendar_stops_the_window(env: _Env, tmp_path: Path) -> None:
+    """封印のカレンダーを読めなければ、別のカレンダーで数えずに止まる（何も書かない）。"""
+    root, directory, names = _closed_calendar_case(env, tmp_path, "2024-02-14")
+    (root / "repo/configs/calendars/fx_ny17_v2.yaml").unlink()
+    prepared = _final_runner(root).prepare(env.facts, directory)
+    assert isinstance(prepared, FinalRunPreparation), prepared
+    derived = derive_window(
+        _sealed_facts(root, names, weeks=20),
+        facts=env.facts,
+        preparation=prepared,
+        t_fix=UtcTime.parse("2024-05-20T00:00:00Z"),
+        excluded=[sealed_partition_period(WINDOW_START)],
+        length_days=1,
+    )
+    assert isinstance(derived, WindowRefusal)
+    assert derived.reason is FinalReason.DATA_CAPABILITY_NOT_MET
+
+
+@pytest.mark.parametrize(("shortfall", "refused"), [("2023-10-19", True), ("2023-10-18", False)])
+def test_the_history_check_counts_back_on_the_sealed_calendar(
+    env: _Env,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    shortfall: str,
+    refused: bool,
+) -> None:
+    """能力検査が遡る履歴も、封印のカレンダーの予定の足で数える（D09 §9.10.15 の 4）。
+
+    採点の始まりを 2024-01-11 22:00Z に置くと、日足 60 本は、休場が無ければ 2023-10-20 の取引日
+    から。封印のカレンダーだけにある休場（2024-01-03）を挟むと 1 取引日前の 2023-10-19 からになる。
+    """
+    root, directory, names = _closed_calendar_case(env, tmp_path, "2024-01-03")
+    runner = _final_runner(root)
+    prepared = runner.prepare(env.facts, directory)
+    assert isinstance(prepared, FinalRunPreparation), prepared
+    window = derive_window(
+        _sealed_facts(root, names, weeks=4),
+        facts=env.facts,
+        preparation=prepared,
+        t_fix=UtcTime.parse("2024-02-01T00:00:00Z"),
+        excluded=[],
+        length_days=1,
+    )
+    assert isinstance(window, FinalWindow), window
+    window = replace(window, scoring_start=UtcTime.parse("2024-01-11T22:00:00Z"))
+    start = UtcTime.parse(f"{shortfall}T10:00:00Z")
+    opened = ParquetSnapshotStore.read_manifest
+
+    def readable(store: ParquetSnapshotStore, snapshot_id: str) -> object:
+        manifest = opened(store, snapshot_id)
+        series = next(
+            item.series_id for item in manifest.series if item.series_id.timeframe.id == "15m"
+        )
+        return SimpleNamespace(
+            manifest=manifest,
+            report=IntegrityReport(
+                results=(
+                    CheckResult(
+                        kind=CheckKind.ACQUISITION_SHORTFALL,
+                        severity=Severity.INFO,
+                        series=series,
+                        interval=Interval(start=start, end=start + timedelta(hours=1)),
+                    ),
+                )
+            ),
+        )
+
+    monkeypatch.setattr(ParquetSnapshotStore, "open_readable", readable)
+    planned = runner.plan(env.facts, window, prepared)
+    if refused:
+        assert isinstance(planned, WindowRefusal)
+        assert planned.reason is FinalReason.DATA_CAPABILITY_NOT_MET
+        assert "record snapshot fall in" in planned.detail
+    else:
+        assert not isinstance(planned, WindowRefusal), planned
+
+
+@pytest.mark.parametrize("broken", ["revoked", "missing", "unreadable"])
+def test_an_unapproved_time_rule_table_of_the_record_stops_before_consumption(
+    conv_env: _ConvEnv, tmp_path: Path, broken: str
+) -> None:
+    """記録票の snapshot の時刻の規則の表が、研究の後に承認済みでなくなっていれば、何も書かずに
+    消費の前に止まる（D09 §9.10.15 の 4。終了コード 7）。封印の側の一覧は変えない。"""
+    copy = _conv_copy(conv_env, tmp_path)
+    path = copy.repo / "docs/design/time_rules/approved_time_rule_tables.yaml"
+    text = path.read_text(encoding="utf-8")
+    assert text.count("    revoked: null\n") == 1
+    if broken == "revoked":
+        path.write_text(
+            text.replace("    revoked: null\n", '    revoked: "人工の取り消し"\n'), encoding="utf-8"
+        )
+    elif broken == "missing":
+        path.write_text("schema_version: 1\ntables: []\n", encoding="utf-8")
+    else:
+        path.unlink()
+    copy.commit_and_push("an artificial change of the approved list")
+    head = copy.origin_head()
+    outcome = _conv_validate(copy, tmp_path / "final_out")
+    assert (outcome.exit_code, outcome.reason) == (
+        EXIT_REFUSED,
+        FinalReason.DATA_CAPABILITY_NOT_MET,
+    ), outcome.detail
+    assert "record snapshot" in outcome.detail
     assert not final_directory(copy.directory, 1).exists()
     assert copy.origin_head() == head
