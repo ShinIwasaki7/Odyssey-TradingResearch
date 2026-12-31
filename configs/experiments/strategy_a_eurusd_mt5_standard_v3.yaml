@@ -1,0 +1,86 @@
+# 検証戦略 A の MT5 経路の単一実行・EURUSD・標準の組（standard）（書式 v2。D07 §18・§28、D12 §12.5）
+#
+# **版 3**（2026-12-29。D50 の実装 PR 6）: 版 2（`configs/experiments/strategy_a_eurusd_mt5_standard_v2.yaml`）を複製し、
+# 研究ポリシー第 7 版の機構確認（成績を見ずに、最後まで走ることと、別のプロセスで同じ結果になることを確かめる）の
+# 設定にした。変えたのは次だけ（人間の決定 2026-12-29。D50 第0.3節の「登録の PR」の 4・6）。版 1・版 2 のファイルは
+# 変えない。
+#
+# - 研究ポリシーの版: 第 1 版 → 第 7 版。
+# - 費用: 第 7 版の比較の前提と同じ値。手数料 0、スワップの計上（`swap_table`）、時刻で変わるスプレッドの幅の表
+#   （`spread_table`。固定の幅は書かない）。滑りと許容する不利約定の幅は、版 2 のままで第 7 版と同じ。
+# - 単一実行には研究ポリシーとの照合（C8・C9 など）が当たらないので、第 7 版と同じ値であることは試験
+#   `tests/unit/app/test_d50_mechanism_check_configs.py` で確かめる。
+# - 戦略・snapshot・換算の snapshot・run 区間・口座・指標集合は版 2 と同じ。採否の判断はしない。
+#
+# **パスはリポジトリの根からの相対パス**で書く（D07 §18.2）。**数値は文字列で書く**（ADR-0012）。
+
+schema_version: 2
+
+id: strategy_a_eurusd_mt5_standard
+version: 3
+
+hypothesis: "検証戦略 A の規則を MT5 経路の EURUSD 標準の組（standard）の snapshot の全区間で 1 回実行し、円への換算・スワップの計上・時刻で変わるスプレッド・準備のやり直し・記録・再現の機構を確かめる（採否の判断はしない）"
+
+research_policy: {id: "research_policy", version: 7}
+
+strategy: "configs/strategies/strategy_a_eurusd_v1.yaml"
+
+environment:
+  calendar: "configs/calendars/fx_ny17_oanda_v1.yaml"
+  timeframes: "configs/calendars/timeframes_v2.yaml"
+  symbols: "configs/symbols"
+
+snapshot: "4e6eb8d40df023685b6b0739bd202d132c97997de68e8d55f0b4114c89bb917b"
+
+conversion_snapshot: "ecaaf53fcdedbc1977184b390c36e2714c658829341eed3ec5d71588d3bfc622"
+
+run_interval:
+  start: "2017-01-01T22:00:00Z"
+  end: "2023-12-29T22:00:00Z"
+
+execution_series: "EURUSD/15m/bid"
+
+resolution_hierarchy:
+  - "EURUSD/15m/bid"
+  - "EURUSD/1m/bid"
+
+seed: 0
+
+account:
+  account_id: "ACC1"
+  currency: "JPY"
+  initial_balance: "1000000"
+
+risk_policy:
+  trial_risk_rate: "0.02"
+  account_risk_cap: "0.20"
+
+execution_policy:
+  entry_delay_bars: 0
+  entry_valid_for: "PT20M"
+  close_valid_for: "PT20M"
+  adverse_fill_limits:
+    EURUSD: "0.0005"
+  reference_quote_source: "EXECUTION_SERIES_LAST_CLOSE"
+
+cost_model:
+  commission_per_unit: "0"
+  entry_slippage: "0.0001"
+  close_slippage: "0.0001"
+
+swap_table:
+  version_id: "4bcdcbb185fbbcf0ebeedd773e4b664c4e266473cfa8976b50a0c1181c2fbad8"
+  research_part_digest: "568b2679cee1cb5dde66459fd793d5fbb2d8f92a70780ae9c74892e868d503fd"
+
+spread_table:
+  version_id: "f3ab2583ea2852df32aa9c37131d31e585221d1177e0056e4c9a43a157bca1b5"
+  research_part_digest: "17e6dd7852a88f1baf0d5d4693008a3aeb4d3d65689ae3ca7579ea547abf1175"
+
+conversion_policy:
+  pivot_currency: "USD"
+  max_observation_skew: "PT30M"
+
+evaluation: {metric_set_version: 2}
+
+search_plan: "NONE"
+split: "NONE"

@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import timedelta
@@ -246,7 +247,8 @@ def _place_local_data(
 
 
 def _snapshots_for(rig: Rig, card_id: str, version: int) -> None:
-    """カードのその版の実験設定が読む snapshot とスワップの値の版を、手元の置き場に名前だけ置く。"""
+    """カードのその版の実験設定が読む snapshot とスワップの値の版を、手元の置き場に名前だけ置く。
+    幅の表は、起動の前の検査が SHA-256 を見るので、架空の表のファイルごと置く。"""
     experiment = str(rig.card(card_id)["experiment"])
     raw = rig.world.files(rig.world.main)[experiment_path(experiment, version)]
     data = yaml.safe_load(raw)
@@ -263,6 +265,11 @@ def _snapshots_for(rig: Rig, card_id: str, version: int) -> None:
         {str(swap["version_id"])} if isinstance(swap, dict) and swap.get("version_id") else set()
     )
     _place_local_data(rig.paths.snapshots, names, swaps, series=("GBPUSD_1h_bid",))
+    if "spread_table" in data:
+        table = str(data["spread_table"]["version_id"])
+        shutil.copytree(
+            rig.world.spread_tables / table, rig.paths.snapshots.parent / "spread_tables" / table
+        )
 
 
 # --- 組み立てた実行器を通す流れ（D40 §8.3 の流れ (1)〜(4)） -------------------------------------

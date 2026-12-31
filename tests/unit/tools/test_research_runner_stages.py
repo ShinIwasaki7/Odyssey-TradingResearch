@@ -426,11 +426,12 @@ def test_a_ledger_check_failure_stops_the_card_and_everything(rig: Rig) -> None:
 def test_a_research_policy_before_version_five_stops_the_intake(rig: Rig) -> None:
     rig.world.put_on_main({f"research/hypotheses/queue/{CARD_ID}.yaml": RAW})
     runner = rig.runner()
-    # 本物の登録簿は第 6 版が現行（D34 §13.3）なので、下限をその次の版にして止まることを確かめる。
-    runner.policy_floor = 7
+    # 本物の登録簿は第 7 版が現行（D50 第11節の PR 6）なので、下限をその次の版にして止まることを
+    # 確かめる。
+    runner.policy_floor = 8
     rig.clock.advance(minutes=5)
     runner.step()
-    assert rig.state()["reasons"][0]["detail"].startswith("研究ポリシーの現行が第 7 版より前")
+    assert rig.state()["reasons"][0]["detail"].startswith("研究ポリシーの現行が第 8 版より前")
     assert not rig.world.prs
 
 
@@ -440,10 +441,10 @@ def test_a_registry_whose_current_version_is_four_stops_everything(rig: Rig) -> 
     現行になったので、登録の前の形は試験の中で作る）。"""
     registry = rig.world.workspace / "configs/policies/research/registry.yaml"
     lines = registry.read_text(encoding="utf-8").splitlines(keepends=True)
-    # 第 6 版の登録（D34 §13.3）の後は、第 5 版と第 6 版の行を外して現行を第 4 版にする。
-    dropped = ("{id: research_policy, version: 5,", "{id: research_policy, version: 6,")
+    # 第 7 版の登録（D50 第11節の PR 6）の後は、第 5 版〜第 7 版の行を外して現行を第 4 版にする。
+    dropped = tuple(f"{{id: research_policy, version: {version}," for version in (5, 6, 7))
     kept = [line for line in lines if not any(item in line for item in dropped)]
-    assert len(kept) == len(lines) - 2
+    assert len(kept) == len(lines) - 3
     registry.write_text("".join(kept), encoding="utf-8")
     rig.world.put_on_main({f"research/hypotheses/queue/{CARD_ID}.yaml": RAW})
     runner = rig.runner()
