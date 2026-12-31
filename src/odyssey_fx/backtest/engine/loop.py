@@ -894,23 +894,25 @@ class BacktestEngine:
 
         囲むのは、単位に入れる記録を作り始めてから台帳を差し替えるまで。受けるのは不変条件の違反
         （`KernelValueError`）だけで、**同じ例外をそのまま送出し直す**。データの不整合による run の
-        失敗（`_RunFailure`）とほかの例外には触れない。
+        失敗（`_RunFailure`）とほかの例外には触れない。差し替えが済んだ後（記録の行を出す所）で出た
+        例外も、その単位の検査の失敗とは呼ばない（`before` がもう直前の状態でないため）。
         """
         before = self._context.ledger
         accrued = dict(self._swap_accrued)
         try:
             yield
         except KernelValueError as error:
-            self._failed_unit = FailedCommitUnit(
-                unit=unit,
-                at=at,
-                error=error,
-                ledger=before,
-                last_equity=self._context.equity,
-                last_snapshot_at=self._last_snapshot_at,
-                swap_accrued=accrued,
-                run_failure=self._failure,
-            )
+            if self._context.ledger is before:
+                self._failed_unit = FailedCommitUnit(
+                    unit=unit,
+                    at=at,
+                    error=error,
+                    ledger=before,
+                    last_equity=self._context.equity,
+                    last_snapshot_at=self._last_snapshot_at,
+                    swap_accrued=accrued,
+                    run_failure=self._failure,
+                )
             raise
 
     def _terminate_order(

@@ -974,6 +974,7 @@ class Agent:
                     failures.append(
                         {"kind": FAILURE_UNSUPPORTED_FILE, "path": "", "detail": str(exc)}
                     )
+            self._keep_failed_units(job, total.failed_units)
             # 元の実験の再現の仕事は、版のディレクトリの反映（と記録との比べ）だけを飛ばす。
             # 上の run の詳細とほかの成果物（再現の出力）は上げた（D37 §5.3.8 の決定 1）。
             if job.kind not in _NO_VERSION_DIR_REFLECTION:
@@ -1018,9 +1019,6 @@ class Agent:
             }
             for path in total.incomplete
         )
-        for name, path in sorted(total.failed_units.items()):
-            # 確定単位の検査に落ちた run の失敗診断（D06 §4.4）は、この仕事の保存先にだけ残す。
-            self.store.put_file(self._key(f"failed_units/{name}"), path, file_sha256(path))
         self._put_tree(self.paths.records, self._key("records/"))
         extra = self._extra_copies(job, ledger_before)
         status = STATUS_FAILED if failures else STATUS_OK
@@ -1047,6 +1045,21 @@ class Agent:
         }
         self.store.put_bytes(self._key(DONE_FILE), _json_bytes(payload))
         return status
+
+    def _keep_failed_units(self, job: JobSpec, failed_units: Mapping[str, Path]) -> None:
+        """確定単位の検査に落ちた run の失敗診断（D06 §4.4）を、この仕事の保存先にだけ残す。
+
+        画面の文が指す `runs/<run_id>/` は計算機と一緒に消えるので、本当の保存先を `time.log` に
+        1 行書く（この後の反映で、版のディレクトリか `records/` と一緒に上がる）。
+        """
+        for name, path in sorted(failed_units.items()):
+            key = self._key(f"failed_units/{name}")
+            self.store.put_file(key, path, file_sha256(path))
+            log = self._markers_dir(job) / "time.log"
+            text = log.read_text(encoding="utf-8") if log.exists() else ""
+            line = f"failed commit unit diagnostics: {key}\n"
+            if line not in text:  # 反映のやり直しで 2 度書かない
+                log.write_text(text + line, encoding="utf-8")
 
     def _put_tree(self, directory: Path, prefix: str) -> None:
         """ディレクトリの中身を仕事の保存先に上げる（`console.log` は上げない）。"""

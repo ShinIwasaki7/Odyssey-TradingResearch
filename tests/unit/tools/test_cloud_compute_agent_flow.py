@@ -698,6 +698,10 @@ def test_a_failed_commit_unit_is_the_command_failure_and_its_diagnostics_stay(
     assert s.store.keys(f"jobs/{JOB}/failed_units/") == [
         f"jobs/{JOB}/failed_units/runs/{RUN}/failed_unit.001.json"
     ]
+    # 本当の保存先が、版のディレクトリと一緒に反映される `time.log` から分かる。
+    time_log = s.store.text(VD + "time.log")
+    assert f"jobs/{JOB}/failed_units/runs/{RUN}/failed_unit.001.json" in time_log
+    assert "maximum resident set size" in time_log
 
 
 def test_incomplete_run_marks_done_as_failed(tmp_path: Path) -> None:

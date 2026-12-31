@@ -68,7 +68,12 @@ class FailedCommitUnit:
 
 @dataclass(frozen=True, slots=True)
 class FailedRunDiagnostics:
-    """保存する失敗診断: どの run か（D06 §9.3 の識別の群）と、落ちた確定単位。"""
+    """保存する失敗診断: どの run か（D06 §9.3 の識別の群）と、落ちた確定単位。
+
+    `details` は値の入りうる物（処理点・例外の文・台帳・元の失敗の理由）の全部。封印の期間を読まない
+    と言える run だけが持ち、言えない run（最終検証など）では `None`（D06 §4.4 の 2027-01-01 の
+    注記 9）。書き手は `details` の外の項目だけを、どの run でも書く。
+    """
 
     run_id: RunId
     config_digest: ConfigDigest
@@ -77,5 +82,12 @@ class FailedRunDiagnostics:
     env_digest: EnvDigest
     git_commit: str
     git_dirty: bool
-    run_interval: Interval
-    failure: FailedCommitUnit
+    unit: CommitUnit
+    error_type: str
+    error_frames: tuple[str, ...]
+    run_interval: Interval | None
+    details: FailedCommitUnit | None
+
+    def __post_init__(self) -> None:
+        if (self.run_interval is None) != (self.details is None):
+            raise KernelValueError("FailedRunDiagnostics withholds run_interval with the details")

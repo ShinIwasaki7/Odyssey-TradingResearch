@@ -2656,6 +2656,8 @@ def _run_experiment_review(args: argparse.Namespace, out: _Writer) -> int:
     out.lines(_review_lines(outcome))
     for text in outcome.unusable_files:
         sys.stderr.write(f"注意: 審査に要るファイルを使えない: {text}\n")
+    for note in outcome.failure_notes:
+        sys.stderr.write(f"注意: 審査の run が落ちた: {note}\n")
     if outcome.sync_failed:
         sys.stderr.write(
             "注意: 審査台帳の行は書き終えたが、同期に失敗した（行は次の読込で有効。D16 §11.3）\n"

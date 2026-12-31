@@ -900,15 +900,7 @@ class FileSystemResultWriter:
 
 def _failed_unit_payload(diagnostics: FailedRunDiagnostics) -> dict[str, Any]:
     """失敗診断の JSON（D06 §4.4）。台帳の中身は、判断履歴の表と同じ列の名前と書き方にする。"""
-    failure = diagnostics.failure
-    ledger = failure.ledger
-
-    def rows(items: Mapping[Any, object]) -> list[dict[str, object]]:
-        return [
-            flatten_row(item) for _, item in sorted(items.items(), key=lambda pair: pair[0].seq)
-        ]
-
-    return {
+    payload: dict[str, Any] = {
         "schema_version": 1,
         "run_id": str(diagnostics.run_id),
         "config_digest": diagnostics.config_digest.digest.hex,
@@ -917,13 +909,28 @@ def _failed_unit_payload(diagnostics: FailedRunDiagnostics) -> dict[str, Any]:
         "env_digest": diagnostics.env_digest.digest.hex,
         "git_commit": diagnostics.git_commit,
         "git_dirty": diagnostics.git_dirty,
+        "commit_unit": diagnostics.unit.value,
+        "error_type": diagnostics.error_type,
+        "error_frames": list(diagnostics.error_frames),
+        # 真なら、封印の期間を読みうる run なので、下の 3 項目（値の入りうる物）を書いていない。
+        "values_withheld": diagnostics.details is None,
+    }
+    failure = diagnostics.details
+    if failure is None or diagnostics.run_interval is None:
+        return payload
+    ledger = failure.ledger
+
+    def rows(items: Mapping[Any, object]) -> list[dict[str, object]]:
+        return [
+            flatten_row(item) for _, item in sorted(items.items(), key=lambda pair: pair[0].seq)
+        ]
+
+    return {
+        **payload,
         "run_interval": _interval_payload(diagnostics.run_interval),
         "failure": {
-            "commit_unit": failure.unit.value,
             "at": flatten_row(failure.at),
-            "error_type": type(failure.error).__name__,
             "error_message": str(failure.error),
-            "error_frames": list(failure.error_frames()),
             "run_failure": (
                 None
                 if failure.run_failure is None

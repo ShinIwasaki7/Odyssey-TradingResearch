@@ -12,16 +12,20 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from odyssey_fx.backtest.application import run_backtest
 from odyssey_fx.backtest.domain.account import AccountLedger
 from odyssey_fx.backtest.domain.orders import OrderStatus
+from odyssey_fx.backtest.domain.policies import RunConfig
 from odyssey_fx.backtest.engine import loop
 from odyssey_fx.backtest.engine.loop import BacktestEngine
 from odyssey_fx.backtest.trace.failed_unit import CommitUnit, FailedRunDiagnostics
+from odyssey_fx.backtest.trace.recorder import TraceTable
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.reason import ReasonCode
 from odyssey_fx.common.time import Interval, UtcTime
@@ -31,6 +35,9 @@ from odyssey_fx.evaluation.adapters.fs_store import (
     FileSystemResultWriter,
 )
 from odyssey_fx.evaluation.application.ports import ManifestReadFailure, ResultReadFailure
+from odyssey_fx.marketdata.domain.access import AccessClass
+from odyssey_fx.marketdata.domain.final_grant import GrantedRead
+from odyssey_fx.marketdata.domain.snapshot import PartitionId
 from odyssey_fx.strategy.records.payloads import ClosePosition
 from tests.fixtures.backtest.harness import EXECUTION_POLICY, RunSetup, build_run
 from tests.fixtures.backtest.paths import (
@@ -45,6 +52,12 @@ from tests.semantics.backtest.test_close_order_and_take_profit_timing import _Ad
 
 _BROKEN = "the balance does not match the fills (artificial)"
 _NOON = UtcTime.from_components(2026, 1, 6, 12, 0)
+
+
+@pytest.fixture(autouse=True)
+def open_period(monkeypatch: pytest.MonkeyPatch) -> None:
+    """人工の足は 2026 年の日付なので、封印の期間の始まりを後ろへずらし、全部書く側を見る。"""
+    monkeypatch.setattr(run_backtest, "SEALED_RESEARCH_UNTIL", UtcTime.from_components(2027, 1, 1))
 
 
 def _stop_loss() -> RunSetup:
@@ -144,7 +157,8 @@ def test_the_state_before_the_failed_unit_and_the_reason_are_kept(
     setup = build()
     error, saved = _fail(setup)
 
-    failure = saved.failure
+    failure = saved.details
+    assert failure is not None
     assert str(error) == _BROKEN, "the message shown to the user does not change"
     assert failure.error is error
     assert (failure.unit, failure.at.phase.name) == (unit, phase)
@@ -164,8 +178,9 @@ def test_a_protection_update_is_a_unit_of_its_own(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(BacktestEngine, "_replace_protection", _broken)
     _, saved = _fail(_stop_loss())
 
-    assert saved.failure.unit is CommitUnit.PROTECTION_UPDATE
-    (position,) = saved.failure.ledger.open_positions()
+    assert saved.unit is CommitUnit.PROTECTION_UPDATE
+    assert saved.details is not None
+    (position,) = saved.details.ledger.open_positions()
     assert position.protection.take_profit is None
 
 
@@ -180,10 +195,11 @@ def test_the_data_error_being_handled_is_kept_too(
     written = json.loads((tmp_path / name).read_text(encoding="utf-8"))["failure"]["run_failure"]
 
     assert written["code"] == "DATA_ERROR" and written["detail"]
-    assert saved.failure.unit is CommitUnit.ORDER_TERMINATION
-    assert saved.failure.run_failure is not None
-    assert saved.failure.run_failure.code is ReasonCode.DATA_ERROR
-    assert len(saved.failure.ledger.pending_orders()) == 1
+    assert saved.unit is CommitUnit.ORDER_TERMINATION
+    assert saved.details is not None
+    assert saved.details.run_failure is not None
+    assert saved.details.run_failure.code is ReasonCode.DATA_ERROR
+    assert len(saved.details.ledger.pending_orders()) == 1
 
 
 # --- 受けない例外 -------------------------------------------------------------
@@ -214,6 +230,91 @@ def test_another_kind_of_exception_in_a_unit_is_not_caught(monkeypatch: pytest.M
     assert setup.result_writer.failed_units == []
 
 
+def test_a_violation_after_the_replacement_is_not_reported_as_the_unit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """台帳を差し替えた後の行の出力で落ちたら、決済前の台帳を「直前の状態」として残さない。"""
+    emit = BacktestEngine._emit
+
+    def broken_after_close(self: BacktestEngine, table: TraceTable, row: object) -> None:
+        if table is TraceTable.FILLS and self.trade_count:
+            raise KernelValueError(_BROKEN)
+        emit(self, table, row)
+
+    monkeypatch.setattr(BacktestEngine, "_emit", broken_after_close)
+    setup = _stop_loss()
+    with pytest.raises(KernelValueError, match="artificial"):
+        setup.use_case.run(setup.config, setup.compiled)
+
+    assert setup.context.ledger.open_positions() == (), "the close was already committed"
+    assert setup.result_writer.failed_units == []
+
+
+# --- 封印の期間 ---------------------------------------------------------------
+
+
+def test_a_run_that_may_read_the_sealed_period_writes_no_values(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """封印の期間を読まないと言えない run では、run の識別・単位・型名・場所だけを書く。"""
+    monkeypatch.setattr(run_backtest, "SEALED_RESEARCH_UNTIL", UtcTime.from_components(2024, 1, 1))
+
+    def broken(*_: object, **__: object) -> AccountLedger:
+        raise KernelValueError("balance 999968 JPY, stop 149.5")
+
+    monkeypatch.setattr(loop, "commit_immediate_close", broken)
+    setup, _ = _saved_run(tmp_path)
+    (path,) = (tmp_path / "runs" / str(setup.use_case._allocator.run_id)).iterdir()
+    text = path.read_text(encoding="utf-8")
+    payload = json.loads(text)
+
+    assert set(payload) == {
+        "schema_version",
+        "run_id",
+        "config_digest",
+        "code_digest",
+        "lock_digest",
+        "env_digest",
+        "git_commit",
+        "git_dirty",
+        "commit_unit",
+        "error_type",
+        "error_frames",
+        "values_withheld",
+    }
+    assert payload["values_withheld"] is True
+    assert (payload["commit_unit"], payload["error_type"]) == (
+        "IMMEDIATE_CLOSE",
+        "KernelValueError",
+    )
+    for value in ("999968", "149.5", "150.08", "32000", "balance", "JPY", "2026-01-06"):
+        assert value not in text
+
+
+def test_only_a_run_without_sealed_reads_inside_the_research_history_is_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """封印の並びが空で、run 区間が境界までに終わる run だけを、全部書く側にする。"""
+    config = _stop_loss().config
+    boundary = config.run_interval.end
+    read = GrantedRead(
+        snapshot_id="a" * 64,
+        partition_id=PartitionId(
+            series=config.execution_series,
+            access_class=AccessClass.HOLDOUT_SINCE_2024,
+            period_start=UtcTime.from_components(2024, 1, 1),
+        ),
+    )
+
+    def is_open(config: RunConfig, until: UtcTime) -> bool:
+        monkeypatch.setattr(run_backtest, "SEALED_RESEARCH_UNTIL", until)
+        return run_backtest._reads_only_research_history(config)
+
+    assert is_open(config, boundary)
+    assert not is_open(config, boundary - timedelta(minutes=1))
+    assert not is_open(replace(config, sealed_reads=(read,)), boundary)
+
+
 # --- 保存 ---------------------------------------------------------------------
 
 
@@ -241,11 +342,10 @@ def test_the_diagnostics_file_holds_the_open_position_and_the_reason(
     ]
     payload: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
     assert payload["run_id"] == run_id
+    assert payload["values_withheld"] is False
     assert payload["failure"]["error_message"] == _BROKEN
-    assert payload["failure"]["error_type"] == "KernelValueError"
-    assert any(
-        "backtest.engine.loop._settle:" in item for item in payload["failure"]["error_frames"]
-    )
+    assert payload["error_type"] == "KernelValueError"
+    assert any("backtest.engine.loop._settle:" in item for item in payload["error_frames"])
     state = payload["state_before"]
     (position,) = state["positions"]
     assert (position["status"], position["realized_amount"]) == ("OPEN", None)
