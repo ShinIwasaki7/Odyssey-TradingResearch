@@ -812,19 +812,19 @@ def test_everything_named_but_not_sent_is_listed() -> None:
     sizes = {
         "src/pkg/a/one.py": 10,
         "src/pkg/a/deep/two.py": 10,
-        "tools/big/z.py": da.FOLDER_CHARS + 1,
+        "tools/ops/large/z.py": da.FOLDER_CHARS + 1,
         **{f"src/pkg/{n}/ports.py": 10 for n in "abcd"},
     }
     index = da.CodeIndex(sizes)
     text = (
         "`one.py`、`gone.py`、`tests/unit/test_one.py`、`configs/a.yaml` と configs/a.yamlの値、"
-        "`runs/r1/result.json`、`.claude/agents/x.md`、`D01_a.md`、`tools/big/`、`pkg/a/`、"
+        "`runs/r1/result.json`、`.claude/agents/x.md`、`D01_a.md`、`tools/ops/large/`、`pkg/a/`、`pkg/`、"
         "`pkg.a.deep`、https://example.com/page.html"
     )
     listed = index.not_sent(text, ["src/pkg/a/one.py", "src/pkg/a/ports.py"], ["D01_a.md"])
-    assert listed[:3] == ["pkg.a.deep", "pkg/a/", "tools/big/"]
-    assert listed[3] == "configs/a.yaml"  # 多く出る順
-    assert set(listed[4:]) == {
+    assert listed[:4] == ["pkg.a.deep", "pkg/", "pkg/a/", "tools/ops/large/"]
+    assert listed[4] == "configs/a.yaml"  # 多く出る順
+    assert set(listed[5:]) == {
         "gone.py",
         "tests/unit/test_one.py",
         "runs/r1/result.json",

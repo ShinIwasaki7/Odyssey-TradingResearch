@@ -344,7 +344,7 @@ class CodeIndex:
         """
         have = set(sent)
         text = re.sub(r"https?://\S+", "", part)
-        paths = re.findall(rf"{WORD}[A-Za-z0-9_-]*/[A-Za-z0-9_/-]+", text)
+        paths = re.findall(r"(?<![A-Za-z0-9_./-])[A-Za-z0-9_][A-Za-z0-9_-]*/[A-Za-z0-9_/-]*", text)
         named = {path: path.rstrip("/") for path in paths}
         named |= {name: name.replace(".", "/") for name in DOTTED.findall(text)}
         folders = {n for n, folder in named.items() if self._folders.get(folder, set()) - have}
