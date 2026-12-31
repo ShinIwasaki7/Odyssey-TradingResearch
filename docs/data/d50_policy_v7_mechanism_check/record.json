@@ -1,88 +1,88 @@
 {
  "schema_version": 1,
- "commit": "98def50574ac4a28db21b7e7850f56ead7846928",
+ "commit": "24d0a2862e92f1f020daed1866615c05dd3b847e",
  "steps": [
   {
    "step": "a_standard_run",
-   "start": "2026-12-31T07:35:36+0900",
-   "end": "2026-12-31T07:44:38+0900",
+   "start": "2026-12-31T10:47:47+0900",
+   "end": "2026-12-31T10:58:49+0900",
    "exit_code": 0,
-   "seconds": 542
+   "seconds": 662
   },
   {
    "step": "a_standard_repro",
-   "start": "2026-12-31T07:44:38+0900",
-   "end": "2026-12-31T07:53:44+0900",
+   "start": "2026-12-31T10:58:49+0900",
+   "end": "2026-12-31T11:09:46+0900",
    "exit_code": 0,
-   "seconds": 546
+   "seconds": 657
   },
   {
    "step": "a_candidate_run",
-   "start": "2026-12-31T07:53:44+0900",
-   "end": "2026-12-31T08:02:46+0900",
+   "start": "2026-12-31T11:09:46+0900",
+   "end": "2026-12-31T11:19:23+0900",
    "exit_code": 0,
-   "seconds": 542
+   "seconds": 577
   },
   {
    "step": "a_candidate_repro",
-   "start": "2026-12-31T08:02:46+0900",
-   "end": "2026-12-31T08:11:53+0900",
+   "start": "2026-12-31T11:19:23+0900",
+   "end": "2026-12-31T11:30:36+0900",
    "exit_code": 0,
-   "seconds": 547
+   "seconds": 673
   },
   {
    "step": "b_standard_run",
-   "start": "2026-12-31T08:11:53+0900",
-   "end": "2026-12-31T08:26:17+0900",
+   "start": "2026-12-31T11:30:36+0900",
+   "end": "2026-12-31T11:48:12+0900",
    "exit_code": 0,
-   "seconds": 864
+   "seconds": 1056
   },
   {
    "step": "b_standard_repro",
-   "start": "2026-12-31T08:26:17+0900",
-   "end": "2026-12-31T08:40:37+0900",
+   "start": "2026-12-31T11:48:12+0900",
+   "end": "2026-12-31T12:05:27+0900",
    "exit_code": 0,
-   "seconds": 860
+   "seconds": 1035
   },
   {
    "step": "b_candidate_run",
-   "start": "2026-12-31T08:40:37+0900",
-   "end": "2026-12-31T08:54:55+0900",
+   "start": "2026-12-31T12:05:27+0900",
+   "end": "2026-12-31T12:22:57+0900",
    "exit_code": 0,
-   "seconds": 858
+   "seconds": 1050
   },
   {
    "step": "b_candidate_repro",
-   "start": "2026-12-31T08:54:55+0900",
-   "end": "2026-12-31T09:09:18+0900",
+   "start": "2026-12-31T12:22:57+0900",
+   "end": "2026-12-31T12:38:50+0900",
    "exit_code": 0,
-   "seconds": 863
+   "seconds": 953
   },
   {
    "step": "checks",
-   "start": "2026-12-31T09:09:18+0900",
-   "end": "2026-12-31T09:09:29+0900",
+   "start": "2026-12-31T12:38:50+0900",
+   "end": "2026-12-31T12:39:03+0900",
    "exit_code": 0,
-   "seconds": 11
+   "seconds": 13
   },
   {
    "step": "formula",
-   "start": "2026-12-31T09:09:29+0900",
-   "end": "2026-12-31T09:09:30+0900",
+   "start": "2026-12-31T12:39:03+0900",
+   "end": "2026-12-31T12:39:04+0900",
    "exit_code": 0,
    "seconds": 1
   },
   {
    "step": "swap_spread",
-   "start": "2026-12-31T09:09:30+0900",
-   "end": "2026-12-31T09:09:30+0900",
+   "start": "2026-12-31T12:39:04+0900",
+   "end": "2026-12-31T12:39:04+0900",
    "exit_code": 0,
    "seconds": 0
   }
  ],
  "formula_exit_code": 0,
  "swap_and_spread_table_exit_code": 0,
- "checks_json_sha256": "4f7e3cfbab5fffedc5b01f336458279c55537a38abf1165f50d5c4bd32969684",
+ "checks_json_sha256": "6b1652011c234c5e903e831313d6f38dd8cefc94760959d4248c473702ad11ac",
  "runs": {
   "a_standard": {
    "config": "configs/experiments/strategy_a_eurusd_mt5_standard_v3.yaml",

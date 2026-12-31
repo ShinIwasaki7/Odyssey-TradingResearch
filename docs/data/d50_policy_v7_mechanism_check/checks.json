@@ -3,7 +3,7 @@
  "tool_sha256": "83ba47ce9433e1c95dee2ff5e9b50a2f09d719c99aa79c93132a11bd66be8b24",
  "runs": {
   "a_standard": {
-   "run_id": "274ae49a66a4b4a7b5a2d2bd96d5bafee22fef2f9589e974b0fef267d255b014",
+   "run_id": "da21ee67aa1848b911b2f90f29a02a20c9acad12e61e1365a0a2089d59acd3b7",
    "snapshot_id": "4e6eb8d40df023685b6b0739bd202d132c97997de68e8d55f0b4114c89bb917b",
    "pair": "EURUSD",
    "read_errors": {},
@@ -76,16 +76,16 @@
      "consistency_checks": 13,
      "consistency_failed": 0,
      "invalid_fields": [],
-     "run_id": "274ae49a66a4b4a7b5a2d2bd96d5bafee22fef2f9589e974b0fef267d255b014",
+     "run_id": "da21ee67aa1848b911b2f90f29a02a20c9acad12e61e1365a0a2089d59acd3b7",
      "config_digest": "6f1283d052c4b11de3757cf9227d00af833201d578ebf1f2b375fda42d658262",
-     "result_digest": "15ab7df95948b38478547f7fa007984906c4070c83c2656bccb751eb6c8afbd0",
+     "result_digest": "65e439f67e5570fee62d2f4e4ed1beb05fad481d7284909ad9ffcdc4c87d03f7",
      "snapshot_id": "4e6eb8d40df023685b6b0739bd202d132c97997de68e8d55f0b4114c89bb917b",
      "time_rule_variant": "standard"
     }
    }
   },
   "a_candidate": {
-   "run_id": "39c756e46df04b105b0a2db828848758d95325263588ff7e5ba72d1d693b845c",
+   "run_id": "83771a2c1683c3975facb6b047111cbd225c0a2bc2132a841b5bf3889cffb663",
    "snapshot_id": "9c03bc1283e5c7474dc1602104d943fe7985b11c745dae3135813fc7ddee1b19",
    "pair": "EURUSD",
    "read_errors": {},
@@ -158,16 +158,16 @@
      "consistency_checks": 13,
      "consistency_failed": 0,
      "invalid_fields": [],
-     "run_id": "39c756e46df04b105b0a2db828848758d95325263588ff7e5ba72d1d693b845c",
+     "run_id": "83771a2c1683c3975facb6b047111cbd225c0a2bc2132a841b5bf3889cffb663",
      "config_digest": "5c7d128861d7a89f665ace9e86da5d130fb14a9576ce6d11d0e6d839174d2959",
-     "result_digest": "8ad6a485cad78c7efb17579675ba5e367f182079f694d9f2ed3566c13e33a8b3",
+     "result_digest": "43a4d1cdcb6a649a59ac4ff9c8f734fd82e9ec04d5ed8212405c3a50da5f1098",
      "snapshot_id": "9c03bc1283e5c7474dc1602104d943fe7985b11c745dae3135813fc7ddee1b19",
      "time_rule_variant": "candidate"
     }
    }
   },
   "b_standard": {
-   "run_id": "89cadcf25434d4156139c160f2dedb2965a73396cd95a6ce5416fc7af1389513",
+   "run_id": "da22c4331a3b3288eb1df85224737a7a85659ca89cce516a71a94e56652fe352",
    "snapshot_id": "4e6eb8d40df023685b6b0739bd202d132c97997de68e8d55f0b4114c89bb917b",
    "pair": "EURUSD",
    "read_errors": {},
@@ -241,16 +241,16 @@
      "consistency_checks": 13,
      "consistency_failed": 0,
      "invalid_fields": [],
-     "run_id": "89cadcf25434d4156139c160f2dedb2965a73396cd95a6ce5416fc7af1389513",
+     "run_id": "da22c4331a3b3288eb1df85224737a7a85659ca89cce516a71a94e56652fe352",
      "config_digest": "b8766bd51df677eab7446466d6d4f1b3e4ec88e78470dbc62b2b13cc89934d8c",
-     "result_digest": "3d4af36e0d95b853bd2440468b836411cf84662d85a3926e2cc9e981ff732976",
+     "result_digest": "a4584e609b05ddcbe599a3be7a05a5ff9e40a36975d319a2eb2161ad5aec22e3",
      "snapshot_id": "4e6eb8d40df023685b6b0739bd202d132c97997de68e8d55f0b4114c89bb917b",
      "time_rule_variant": "standard"
     }
    }
   },
   "b_candidate": {
-   "run_id": "8987cde22971ea7e4cbede8d788570465e78c3fcd941e23a25a85e05a0515a4f",
+   "run_id": "c5156bc7d80c79bc3d1ef7df600f6069d2c49b1db7c9d9b110cf6a04041889af",
    "snapshot_id": "9c03bc1283e5c7474dc1602104d943fe7985b11c745dae3135813fc7ddee1b19",
    "pair": "EURUSD",
    "read_errors": {},
@@ -324,9 +324,9 @@
      "consistency_checks": 13,
      "consistency_failed": 0,
      "invalid_fields": [],
-     "run_id": "8987cde22971ea7e4cbede8d788570465e78c3fcd941e23a25a85e05a0515a4f",
+     "run_id": "c5156bc7d80c79bc3d1ef7df600f6069d2c49b1db7c9d9b110cf6a04041889af",
      "config_digest": "e297c19f5713fdebf4f7a0a39260cefd76d088d1e92ea5c405fb5a41110ea2ab",
-     "result_digest": "3c6eb7dc04d4d2d62923202f7ee924ace0cd47aa605721f7444854de48e2ee0c",
+     "result_digest": "a696bb7b97763a7504b51b4be981c2b125c5a6d43b7bcd0da8c2e51c5f2ad18b",
      "snapshot_id": "9c03bc1283e5c7474dc1602104d943fe7985b11c745dae3135813fc7ddee1b19",
      "time_rule_variant": "candidate"
     }
@@ -354,5 +354,5 @@
   "calendar_sha256": "a9da0d9ae6b3246b5bb67757a7b6cb4ac50e5a012c96a5c4a075bc1148a79b96",
   "differences_sha256": "4ae828d1c66b2eb45721730758dc08a820268a207d0eaac049651e2460ada9bd"
  },
- "elapsed_seconds": 10.1
+ "elapsed_seconds": 11.8
 }
