@@ -1,7 +1,7 @@
 """止まる理由の識別子・止める範囲・回復の型・関所 2 の問い（D25 §4.6・§4.6.1・§4.7）。
 
-理由ごとに 1 行を持つ表 `REASONS` が正本で、実行器の本体（`runner`）はこの表から問いの issue の
-本文を作り、答えの番号を「答えの後にすること」（`Action`）に直す。
+理由ごとに 1 行を持つ表 `REASONS` が正本で、Voyager Research Engine の本体（`runner`）はこの
+表から問いの issue の本文を作り、答えの番号を「答えの後にすること」（`Action`）に直す。
 
 - **範囲**（D25-8 (a)。決定 179）: 全体（新しい起動をすべて止める）か、カード（そのカードの
   一巡だけ）。
@@ -11,7 +11,7 @@
   D40 §3.3、H4 (a)・H12 (a)）。理由は全体の並びに入れるが、全体の停止（G1）には数えない。
 - **回復の型**（D25-16 (a)。決定 188、仮置き 32）: 再試行 1 回の後に停止・待つ・棄却・停止。
 - **問い**（D25 §4.7 の表）: 【何を決めるか】・選択肢（推奨を先頭）・答えの後にすること。
-- **自動で解ける理由**（D25 §4.7 の「自動」）: 答えが無くても毎回の「1 歩」で確かめを当てる。
+- **自動で解ける理由**（D25 §4.7 の「自動」）: 答えが無くても毎回の「1 歩」で検査を当てる。
 
 成績の数値・判定の値は問いに書かない（背景はカードの識別子・段・版・時刻・理由の識別子だけ）。
 """
@@ -59,8 +59,9 @@ class Scope(Enum):
     #: の値に依らない）。理由は全体の並び（`GlobalState.reasons`）に入れたまま、全体の停止の
     #: 判定（`GlobalState.stop_reasons`）からだけ除く。
     AWS_LAUNCH = "AWS の起動"
-    #: 実行器が定型 PR の merge を頼むことだけを止める（`MAIN_CI_FAILED`。D33 の決定 18）。
-    #: 「AWS の起動」と同じく、全体の並びに入れたまま、全体の停止の判定からだけ除く。
+    #: Voyager Research Engine が定型 PR の merge を頼むことだけを止める（`MAIN_CI_FAILED`。
+    #: D33 の決定 18）。「AWS の起動」と同じく、全体の並びに入れたまま、全体の停止の判定からだけ
+    #: 除く。
     ROUTINE_MERGE = "定型 PR の merge"
 
 
@@ -74,7 +75,7 @@ class Recovery(Enum):
 
 
 class Action(Enum):
-    """答えの後に実行器がすること（D25 §4.7 の表の右端の列）。"""
+    """答えの後に Voyager Research Engine がすること（D25 §4.7 の表の右端の列）。"""
 
     KEEP = "止めたまま"
     RESUME = "その理由を外す（G0 へ）"
@@ -87,9 +88,9 @@ class Action(Enum):
     IDEATE_ONCE = "発想役を 1 回だけ起動する"
     OTHER_CHANGE = "範囲を変えずに別の変更を選ぶ（T40）"
     END_CARD = "このカードを終える（T41）"
-    RERUN_SAME_VERSION = "同じ版を新しい実行番号で走らせ直す（T39 → C3）"
+    RERUN_SAME_VERSION = "同じ版を新しい実行番号で実行し直す（T39 → C3）"
     REDO_STAGE = "止まった段を最初からやり直す（T39）"
-    LEDGER_REDO = "台帳の確かめからやり直す（T39 → C6）"
+    LEDGER_REDO = "台帳の検査からやり直す（T39 → C6）"
     REWRITE_REPORT = "報告をもう一度書き直させる（T39 → C8）"
     REDO_REVIEW = "審査をやり直す（T39 → C10）"
     RECHECK = "確かめをやり直す（T39）"
@@ -98,9 +99,11 @@ class Action(Enum):
     RETRY_MERGE = "確かめ直して merge を頼み直す（時計を 0 から）"
     CLOSE_CARDS_PR = "発想役のカードの PR を閉じて手放す（失敗の数えに足さない）"
     RESUME_WAITING = "その理由を外して起動待ちに戻す（T39 → C3。D38）"
-    REFLECT_HELD = "残した作業役の出力を、計画を作り直して反映し直す（作業役は起動しない）"
+    REFLECT_HELD = (
+        "残したエージェントの出力を、計画を作り直して反映し直す（エージェントは起動しない）"
+    )
     TAKE_FIRST_REPRO = "反映を断った 1 回目の再現の結果を採って続ける（計算機は起こさない）"
-    REDO_REPRO = "元の計算と同じ版のプログラムで、再現をもう一度走らせる"
+    REDO_REPRO = "元の計算と同じ版のプログラムで、再現をもう一度実行する"
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,15 +123,16 @@ STALL_CLOSE_CARDS: Final = "close_cards"
 #: 最終検証の台帳の PR・実行記録の PR だけ: 答えは 2 つ（3 つ目を出さない）。
 STALL_TWO: Final = "two"
 #: 答え 2 の文の出し分け（答えの組の後ろに `:` で付ける印。答えの数と動きは変えない。人間の決定
-#: 「答えの文を直す（推奨）」。控え 4ck の問い 2）。原因の PR がすべて実行器が merge を頼まない PR
-#: （閉じられたことがある PR。D33 の決定 12）なら `hand`、一部なら `mixed`、無ければ印なし。
+#: 「答えの文を直す（推奨）」。人間の答えの記録 4ck の問い 2）。
+#: 原因の PR がすべて Voyager Research Engine が merge を頼まない PR（閉じられたことがある PR。
+#: D33 の決定 12）なら `hand`、一部なら `mixed`、無ければ印なし。
 STALL_HAND: Final = "hand"
 STALL_MIXED: Final = "mixed"
 
 
 @dataclass(frozen=True, slots=True)
 class Reason:
-    """理由 1 つの行。`options` の先頭が推奨。`auto` は答えが無くても確かめを当てる理由。
+    """理由 1 つの行。`options` の先頭が推奨。`auto` は答えが無くても検査を当てる理由。
     `options` が空の理由は、答えを求めない（知らせの issue だけを作り、コメントを読まない）。"""
 
     identifier: str
@@ -139,12 +143,12 @@ class Reason:
     auto: bool = False
 
 
-#: 作業役の境目の破れで全体を止めたとき（`TOOL_FAILURE_GLOBAL`。人間の決定 245、後追いの PR の
+#: エージェントの境目の破れで全体を止めたとき（`TOOL_FAILURE_GLOBAL`。人間の決定 245、後追いの PR の
 #: 仮置き H1）の問いの文。選択肢は `TOOL_FAILURE_GLOBAL` の行のまま。
 BOUNDARY_QUESTION: Final = (
-    "作業役の後に、読むだけのはずの束の写しが変わっていた・増えていた・減っていた"
-    "（作業役の書き込みの絞りが効いていない形跡。作業役の出力は使っていない）。"
-    "止めたまま原因を調べるか"
+    "エージェントの後に、読むだけのはずのエージェント入力用ディレクトリの写しが変わっていた・"
+    "増えていた・減っていた（エージェントの書き込みの絞りが効いていない形跡。エージェントの出力は"
+    "使っていない）。止めたまま原因を調べるか"
 )
 
 _KEEP_INVESTIGATE: Final = Option(
@@ -165,7 +169,8 @@ _STALL_RETRY: Final = Option(
     "時計は 0 から。また入らなければ、この issue に追記する",
     Action.RETRY_MERGE,
 )
-#: 答え 2 の、実行器が merge を頼まない PR のときの文（動きは同じ: 時計を 0 から）。
+#: 答え 2 の、Voyager Research Engine が merge を頼まない PR のときの文（動きは
+#: 同じ: 時計を 0 から）。
 _STALL_RETRY_BY_MARK: Final = {
     STALL_HAND: Option(
         "時計だけ戻す（この PR は実行器が merge しない。手で merge する）",
@@ -193,7 +198,7 @@ _STALL_THIRD: Final = {
     ),
     STALL_CLOSE_CARDS: Option(
         "発想役のカードの PR を閉じる",
-        "閉じて手放す（カードは待ち行列に入らない。CI の落ちの数えに足さない）",
+        "閉じて手放す（カードは仮説カードキューに入らない。CI の落ちの数えに足さない）",
         Action.CLOSE_CARDS_PR,
     ),
 }
@@ -203,20 +208,20 @@ _OTHER_CHANGE_FIRST: Final = Option(
     Action.OTHER_CHANGE,
 )
 
-# --- 置き場の口（D37 §5.3.6、実装 PR 5。人間の決定 2026-12-07）の問い ---------------------------
-#: `VERSION_DIR_CONFLICT` の答えの組の印: 作業役の出力を捨てずに残して止めた（決定 A）。答えに
+# --- 保存先の口（D37 §5.3.6、実装 PR 5。人間の決定 2026-12-07）の問い ---------------------------
+#: `VERSION_DIR_CONFLICT` の答えの組の印: エージェントの出力を捨てずに残して止めた（決定 A）。答えに
 #: 「残した出力で反映し直す」を 3 つ目に足す（1・2 の番号は印の無い組と同じ）。
 HELD_OUTPUT: Final = "held_output"
-#: 作業役の出力を残して止めたときの問いの文。
+#: エージェントの出力を残して止めたときの問いの文。
 HELD_OUTPUT_QUESTION: Final = (
-    "作業役の出力を版のディレクトリの正本に反映する前に、正本が控えから変わっていた"
-    "（作業役の出力は捨てずに残してある。正本は変えていない。D37 §5.3.3・§5.3.6）。"
+    "エージェントの出力を版のディレクトリの正本に反映する前に、正本が記録した内容から変わっていた"
+    "（エージェントの出力は捨てずに残してある。正本は変えていない。D37 §5.3.3・§5.3.6）。"
     "止めたまま原因を調べるか"
 )
 _REFLECT_HELD: Final = Option(
     "残した出力で反映し直す",
-    "原因を調べて正本を直した後に選ぶ。反映の計画を作り直し（いまの正本を控えにする）、残した"
-    "出力を反映する（作業役は起動しない。使用量は増えない）。また食い違えば、また止まる",
+    "原因を調べて正本を直した後に選ぶ。反映の計画を作り直し（いまの正本を記録し直す）、残した"
+    "出力を反映する（エージェントは起動しない。使用量は増えない）。また食い違えば、また止まる",
     Action.REFLECT_HELD,
 )
 
@@ -224,7 +229,7 @@ _REFLECT_HELD: Final = Option(
 #: `VERSION_DIR_CONFLICT` の答えの組の印: 元の実験の再現の仕事（AWS の外の仕事）の食い違いで
 #: 止めた（D37 §5.3.8 の確認 3。計算・審査・レポートの仕事の食い違いには付けない）。答えに
 #: 「1 回目の再現の結果を採って続ける」を 3 つ目に足す（1・2 の番号は印の無い組と同じ。
-#: 確認 2）。作業役の出力を残した組（`HELD_OUTPUT`）とは別の組。
+#: 確認 2）。エージェントの出力を残した組（`HELD_OUTPUT`）とは別の組。
 REPRO_CONFLICT: Final = "repro_conflict"
 _TAKE_FIRST_REPRO: Final = Option(
     # 文は人間に示した文のまま（D37 §5.3.8 の確認 2）。
@@ -239,11 +244,12 @@ _TAKE_FIRST_REPRO: Final = Option(
 
 # --- 環境違いの再現のやり直し（D56 §5.5・§6.4） ----------------------------------------------
 #: `REPRO_ENV_MISMATCH` の答えの組の印: 再現のコマンドが環境違いと判定した、答えが 2 つの古い
-#: 止まり（D56 の 1 本目の実装の間に立った物）。実行器が答え 3 を書き足し、下の印に変える。
+#: 止まり（D56 の 1 本目の実装の間に立った物）。Voyager Research Engine が答え 3 を書き足し、
+#: 下の印に変える。
 REPRO_ENV: Final = "repro_env"
 #: 答え 3「元のプログラムで再現をやり直す」を出した止まりの印（D56 §6.4 の表）。付けるのは、再現の
 #: コマンドが環境違いと判定した止まりだけ（`REPRO_ENV_MISMATCH` と、環境違いを不一致と分ける前に
-#: 立った `REPRO_MISMATCH`）。起動の前の確かめに落ちた止まり・本当の不一致・時間の上限には印を
+#: 立った `REPRO_MISMATCH`）。起動の前の検査に落ちた止まり・本当の不一致・時間の上限には印を
 #: 付けない（答えはずっと 2 つ。決定 4・8）。
 REPRO_REDO: Final = "repro_redo"
 #: 再現の止まりの理由。
@@ -333,7 +339,7 @@ _ROWS: Final = (
         "USAGE_LIMIT",
         Scope.GLOBAL,
         Recovery.STOP,
-        "利用上限で作業役が動けない",
+        "利用上限でエージェントが動けない",
         (
             Option(
                 "回復を待って続ける（推奨）",
@@ -357,11 +363,11 @@ _ROWS: Final = (
         "QUEUE_EMPTY",
         Scope.GLOBAL,
         Recovery.STOP,
-        "待ち行列が空で、発想役もカードを書けなかった",
+        "仮説カードキューが空で、発想役もカードを書けなかった",
         (
             Option(
                 "人間がカードを置くまで待つ（推奨）",
-                "待ち行列にカードが入れば自動で再開する",
+                "仮説カードキューにカードが入れば自動で再開する",
                 Action.KEEP,
             ),
             Option("発想役をもう一度起動する", "発想役を 1 回だけ起動する", Action.IDEATE_ONCE),
@@ -380,8 +386,8 @@ _ROWS: Final = (
     ),
     Reason(
         # D38 の決定 1・2（週の要約の issue の「止めて <カードの識別子>」。起動待ちのカードと、
-        # 前さばき待ちのカード（決定 D46-P16）、分析中のカード（D38 第13節））と仮置き 4。答え 1 は
-        # T41、3 は止める前の段（C3・CS1・C7）へ戻す。自動では外れない。
+        # 事前スクリーニング待ちのカード（決定 D46-P16）、分析中のカード（D38 第13節））と仮置き 4。
+        # 答え 1 は T41、3 は止める前の段（C3・CS1・C7）へ戻す。自動では外れない。
         "HUMAN_CARD_STOP",
         Scope.CARD,
         Recovery.STOP,
@@ -399,8 +405,8 @@ _ROWS: Final = (
             ),
             Option(
                 "続ける（起動待ちに戻す）",
-                "止める前の段（C3。前さばき待ちで止めたなら CS1、分析中で止めたなら C7）に戻し、"
-                "空きができたら起動する",
+                "止める前の段（C3。事前スクリーニング待ちで止めたなら CS1、分析中で止めたなら C7）"
+                "に戻し、空きができたら起動する",
                 Action.RESUME_WAITING,
             ),
         ),
@@ -409,7 +415,8 @@ _ROWS: Final = (
         "TOOL_FAILURE_GLOBAL",
         Scope.GLOBAL,
         Recovery.STOP,
-        "実行器の前提の道具がそろっていない（例: 実行の包みが D26 の PR-B の前）",
+        "Voyager Research Engine の前提のツールがそろっていない（例: 実行の包みが D26 の PR-B の"
+        "前）",
         (
             _KEEP_INVESTIGATE,
             Option("続ける", "前提を確かめ直し、そろっていれば再開する", Action.RESUME),
@@ -418,16 +425,18 @@ _ROWS: Final = (
     ),
     Reason(
         # D33 の決定 6（「全体を止めて知らせる（推奨）」）。入ったものは元に戻さない。止まっている
-        # 間、実行器は新しい merge を頼まない（次の PR が入る前に人間が見られる）。
+        # 間、Voyager Research Engine は新しい merge を頼まない（次の PR が入る前に人間が
+        # 見られる）。
         "MERGE_BYPASSED",
         Scope.GLOBAL,
         Recovery.STOP,
-        "実行器が頼んだ PR の merge が、規則の評価の記録で迂回（bypass）だった。"
+        "Voyager Research Engine が頼んだ PR の merge が、規則の評価の記録で迂回（bypass）だった。"
         "止めたまま原因を調べるか",
         (
             Option(
                 "止めたまま（推奨）",
-                "人間が原因を調べる（入ったものは元に戻さない。実行器は新しい merge を頼まない）",
+                "人間が原因を調べる（入ったものは元に戻さない。Voyager Research Engine は"
+                "新しい merge を頼まない）",
                 Action.KEEP,
             ),
             Option(
@@ -501,7 +510,7 @@ _ROWS: Final = (
         "run が失敗した",
         (
             Option(
-                "同じ版を新しい実行番号で走らせ直す（推奨）",
+                "同じ版を新しい実行番号で実行し直す（推奨）",
                 "包みのファイルを退避し、起動待ちに戻す",
                 Action.RERUN_SAME_VERSION,
             ),
@@ -518,7 +527,7 @@ _ROWS: Final = (
     ),
     Reason(
         # Mac のカードの束縛の記録の写し（D37 仮置き 43）の書く側（D37 §5.3.6 の B）。食い違いが
-        # 無くなれば（人間が S3 の物か控えを直せば）次の 1 歩の写しで自動で外れる。
+        # 無くなれば（人間が S3 の物か記録を直せば）次の 1 歩の写しで自動で外れる。
         "BINDING_MIRROR_CONFLICT",
         Scope.GLOBAL,
         Recovery.STOP,
@@ -543,8 +552,8 @@ _ROWS: Final = (
         "RUN_ARTIFACT_CONFLICT",
         Scope.CARD,
         Recovery.STOP,
-        "研究の置き場に同じ run の識別子の完成済みの run の詳細があり、結果のダイジェストが違う"
-        "（同じ入力で結果が違う＝決定論の崩れの疑い。置き場の run の詳細は変えていない。D37 §5.6）",
+        "研究の保存先に同じ run の識別子の完成済みの run の詳細があり、結果のダイジェストが違う"
+        "（同じ入力で結果が違う＝決定論の崩れの疑い。保存先の run の詳細は変えていない。D37 §5.6）",
         (_KEEP_INVESTIGATE, _END_CARD),
     ),
     Reason(
@@ -553,15 +562,15 @@ _ROWS: Final = (
         "CLOUD_BUDGET",
         Scope.AWS_LAUNCH,
         Recovery.STOP,
-        "今月の AWS の費用の数え（使った分 ＋ 走っている仕事の残りの予約 ＋ 起こす仕事の見込み）が"
+        "今月の AWS の費用の数え（使った分 ＋ 実行中の仕事の残りの予約 ＋ 起こす仕事の見込み）が"
         "上限を超える、または計算機を起こす権限が外されたので、AWS の計算機を新しく起こすこと"
-        "だけを止めた（走っている仕事は止めていない。Mac のカードの起動・作業役・発想役は続いて"
+        "だけを止めた（実行中の仕事は止めていない。Mac のカードの起動・エージェント・発想役は続いて"
         "いる。取り出しは、設定が place: aws の間は止まり、place: mac なら続き、place: auto なら"
         "Mac へは続く（AWS へは取り出さない）。D37 §4.6・§5.6、D40 §3.3・§3.1.3）",
         (
             Option(
                 "止めたまま（推奨）",
-                "走っている仕事は最後まで走る。翌月の 1 日（UTC）に自動で外れる",
+                "実行中の仕事は最後まで実行される。翌月の 1 日（UTC）に自動で外れる",
                 Action.KEEP,
             ),
             Option(
@@ -577,7 +586,7 @@ _ROWS: Final = (
         "TOOL_FAILURE",
         Scope.CARD,
         Recovery.RETRY_ONCE,
-        "道具が失敗した",
+        "ツールが失敗した",
         (
             Option("止まった段を最初からやり直す（推奨）", "止まる前の段に戻す", Action.REDO_STAGE),
             _END_CARD,
@@ -602,11 +611,11 @@ _ROWS: Final = (
         "WORKER_FAILED",
         Scope.CARD,
         Recovery.RETRY_ONCE,
-        "作業役が決まった出力を書かずに終わった（2 回目）",
+        "エージェントが決まった出力を書かずに終わった（2 回目）",
         (
             Option(
                 "止まった段を最初からやり直す（推奨）",
-                "作業役をもう一度起動する",
+                "エージェントをもう一度起動する",
                 Action.REDO_STAGE,
             ),
             _END_CARD,
@@ -620,7 +629,7 @@ _ROWS: Final = (
         (
             Option(
                 "止めたまま（推奨）",
-                "司令塔・実装役が原因を調べる（PR が直されて merge されれば自動で続ける）",
+                "司令塔・実装担当が原因を調べる（PR が直されて merge されれば自動で続ける）",
                 Action.KEEP,
             ),
             Option("このカードを終える", "その PR を閉じ、カードを done/ に移す", Action.END_CARD),
@@ -631,17 +640,17 @@ _ROWS: Final = (
         "LEDGER_CHECK_FAILED",
         Scope.BOTH,
         Recovery.STOP,
-        "コミットの前の台帳の確かめか、実行記録の書式の確かめに通らない",
+        "コミットの前の台帳の検査か、実行記録の書式の検査に通らない",
         (
             _KEEP_INVESTIGATE,
             Option(
-                "確かめからやり直す",
-                "台帳の確かめ → コミット → 実行記録の PR をやり直す",
+                "検査からやり直す",
+                "台帳の検査 → コミット → 実行記録の PR をやり直す",
                 Action.LEDGER_REDO,
             ),
             Option(
                 "このカードを終える",
-                "カードを終える（台帳の行は消さない。全体の理由は確かめが通るまで残る）",
+                "カードを終える（台帳の行は消さない。全体の理由は検査が通るまで残る）",
                 Action.END_CARD,
             ),
         ),
@@ -665,7 +674,7 @@ _ROWS: Final = (
         "GATE_FAILED",
         Scope.CARD,
         Recovery.REJECT,
-        "一巡の確かめ（関門の機械の項目）に通らない",
+        "一巡の検査（関門の機械の項目）に通らない",
         (
             Option(
                 "このカードを終える（記録は残す。推奨）", "カードを done/ に移す", Action.END_CARD
@@ -689,9 +698,9 @@ _ROWS: Final = (
         "REVIEW_FAILED",
         Scope.CARD,
         Recovery.RETRY_ONCE,
-        "審査を終えられない（審査の道具の読込の誤り・途中で止まった）",
+        "審査を終えられない（審査のツールの読込の誤り・途中で止まった）",
         (
-            Option("止めたまま（推奨）", "道具・入力を直すのを待つ", Action.KEEP),
+            Option("止めたまま（推奨）", "ツール・入力を直すのを待つ", Action.KEEP),
             Option("審査をやり直す", "空きで審査を起動し直す", Action.REDO_REVIEW),
             Option("このカードを終える（候補を進めない）", "カードを終える", Action.END_CARD),
         ),
@@ -700,7 +709,7 @@ _ROWS: Final = (
         "REVIEW_NEEDS_DECLARATION",
         Scope.CARD,
         Recovery.WAIT,
-        "審査の道具が申告ファイルを求める（申告の撤去の PR 4b の前）",
+        "審査のツールが申告ファイルを求める（申告の撤去の PR 4b の前）",
         (
             Option(
                 "止めたまま（推奨）", "申告の撤去が main に入れば自動で審査を起動する", Action.KEEP
@@ -725,11 +734,11 @@ _ROWS: Final = (
         "FIXATION_TOOL_MISSING",
         Scope.CARD,
         Recovery.WAIT,
-        "審査が「進める」だが、固定の記録の道具がまだ無い",
+        "審査が「進める」だが、固定の記録のツールがまだ無い",
         (
             Option(
-                "固定の道具の実装を待つ（推奨）",
-                "道具が main に入れば自動で固定の手前に戻す",
+                "固定のツールの実装を待つ（推奨）",
+                "ツールが main に入れば自動で固定の手前に戻す",
                 Action.KEEP,
             ),
             Option("このカードを終える（候補を進めない）", "カードを終える", Action.END_CARD),
@@ -740,10 +749,10 @@ _ROWS: Final = (
         "FIXATION_CHECK_FAILED",
         Scope.CARD,
         Recovery.STOP,
-        "候補の固定の前の確かめで止まった",
+        "候補の固定の前の検査で止まった",
         (
             Option("止めたまま（推奨）", "人間が状態を確かめる", Action.KEEP),
-            Option("確かめをやり直す", "固定の前の確かめからやり直す", Action.RECHECK),
+            Option("確かめをやり直す", "固定の前の検査からやり直す", Action.RECHECK),
             _END_CARD,
         ),
     ),
@@ -751,10 +760,10 @@ _ROWS: Final = (
         "MAIN_CHECKOUT_NOT_READY",
         Scope.CARD,
         Recovery.WAIT,
-        "最終検証の手前で、主の作業木が汚れている・origin と食い違う（1 日待った）",
+        "最終検証の手前で、メインの worktree が汚れている・origin と食い違う（1 日待った）",
         (
-            Option("止めたまま（推奨）", "人間が主の作業木を確かめる", Action.KEEP),
-            Option("確かめをやり直す", "主の作業木の確かめからやり直す", Action.RECHECK),
+            Option("止めたまま（推奨）", "人間がメインの worktree を確かめる", Action.KEEP),
+            Option("確かめをやり直す", "メインの worktree の検査からやり直す", Action.RECHECK),
             Option("このカードを終える", "最終検証の前だけ選べる。カードを終える", Action.END_CARD),
         ),
     ),
@@ -762,17 +771,19 @@ _ROWS: Final = (
         "PENDING_JUDGMENT_NOT_CLEAR",
         Scope.CARD,
         Recovery.STOP,
-        "最終検証を始める前に、封印したデータの閲覧の判定待ちの控えを確かめたら、判定の済んでいない"
-        "行があるか、控えが無いか読めなかった。最終検証は始めていない。止めたままにするか",
+        "最終検証を始める前に、封印したデータの閲覧の判定待ちの記録を確かめたら、判定の済んでいない"
+        "行があるか、記録が無いか読めなかった。最終検証は始めていない。止めたままにするか",
         (
             Option(
                 "止めたまま（推奨）",
-                "閲覧の判定が済んで控えが「済み」になる（または控えを直す）まで、最終検証を始めない",
+                "閲覧の判定が済んで記録が「済み」になる（または記録を直す）まで、最終検証を"
+                "始めない",
                 Action.KEEP,
             ),
             Option(
                 "確かめをやり直す",
-                "控えをもう一度確かめ、止まる物が無ければ最終検証を始める。あれば、また止まって問う",
+                "記録をもう一度確かめ、止まる物が無ければ最終検証を始める。あれば、"
+                "また止まって問う",
                 Action.RECHECK,
             ),
             Option("このカードを終える", "最終検証の前だけ選べる。カードを終える", Action.END_CARD),
@@ -818,8 +829,8 @@ def options_for(
     """問いに出す選択肢（推奨を先頭）。
 
     `CONVERSION_STALE` は版 3 なら「別の変更を選ぶ」を出さない（再評価は最大 2 回。決定 103）。
-    `VERSION_DIR_CONFLICT` は作業役の出力を残して止めた組（`HELD_OUTPUT`）なら 3 つ目に「残した
-    出力で反映し直す」を足す（D37 §5.3.6 の A）。元の実験の再現の仕事の食い違いで止めた組
+    `VERSION_DIR_CONFLICT` はエージェントの出力を残して止めた組（`HELD_OUTPUT`）なら 3 つ目に
+    「残した出力で反映し直す」を足す（D37 §5.3.6 の A）。元の実験の再現の仕事の食い違いで止めた組
     （`REPRO_CONFLICT`）なら 3 つ目に「1 回目の再現の結果を採って続ける」を足す（D37 §5.3.8）。
     再現の止まり（`REPRO_ENV_MISMATCH`・`REPRO_MISMATCH`）は、印 `REPRO_REDO` のある物だけ 3 つ目に
     「元のプログラムで再現をやり直す」を足す（D56 §6.4）。
@@ -847,12 +858,12 @@ def options_for(
 
 def stall_variant(base: str, *, not_asked: int, total: int) -> str:
     """`MERGE_STALLED` の答えの組に、答え 2 の文の印を付ける（`total` 本の原因の PR のうち
-    `not_asked` 本が、実行器が merge を頼まない PR）。"""
+    `not_asked` 本が、Voyager Research Engine が merge を頼まない PR）。"""
     if not_asked <= 0 or total <= 0:
         return base
     return f"{base}:{STALL_HAND if not_asked >= total else STALL_MIXED}"
 
 
 def shown_identifier(identifier: str) -> str:
-    """issue の題・本文に出す理由の識別子（全体の道具の失敗も D25 §4.6.1 の `TOOL_FAILURE`）。"""
+    """issue の題・本文に出す理由の識別子（全体のツールの失敗も D25 §4.6.1 の `TOOL_FAILURE`）。"""
     return "TOOL_FAILURE" if identifier == "TOOL_FAILURE_GLOBAL" else identifier

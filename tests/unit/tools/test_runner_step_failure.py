@@ -85,7 +85,7 @@ def _raise(exc: Exception) -> Callable[[], StepOutcome]:
 
 
 def _busy() -> StepOutcome:
-    return StepOutcome(False, ("別の「1 歩」が走っている",))
+    return StepOutcome(False, ("別の「1 歩」が実行中",))
 
 
 def _done() -> StepOutcome:
@@ -119,7 +119,7 @@ def test_an_expected_failure_is_noticed_only_after_one_hour(
     assert world.step(fail) == 2
     ((_, body, _),) = world.issues.created
     assert "2026-12-01T00:05:00Z から" in body and "人工の文" not in body
-    assert "道具の失敗: git fetch" in capsys.readouterr().err
+    assert "ツールの失敗: git fetch" in capsys.readouterr().err
 
 
 def test_a_finished_step_resets_the_clock_and_a_busy_one_does_not(world: World) -> None:

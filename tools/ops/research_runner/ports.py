@@ -1,7 +1,7 @@
-"""実行器の本体が外の世界に触れる口（差し替えられる。試験は偽物を渡す）。
+"""Voyager Research Engine の本体が外の世界に触れる口（差し替えられる。テストは偽物を渡す）。
 
-実物は `adapters`（git・`gh`・プロセス・`vm_stat`・`odyssey-fx` のコマンド）、`workers`（作業役の
-起動と出力の検査。PR 8b の 2 本目）、`gate`（関門の機械の項目。同）にある。
+実物は `adapters`（git・`gh`・プロセス・`vm_stat`・`odyssey-fx` のコマンド）、
+`workers`（エージェントの起動と出力の検査。PR 8b の 2 本目）、`gate`（関門の機械の項目。同）にある。
 
 どの口も成績の数値を返さない（識別子・時刻・終了コード・合否・件数・ハッシュだけ）。
 """
@@ -73,9 +73,9 @@ class PrState(Enum):
 
 
 class Checks(Enum):
-    """PR の検査の一覧の**すべて**（必須かどうかを問わない）の合否（まだ走っている・合格・どれかが
+    """PR の検査の一覧の**すべて**（必須かどうかを問わない）の合否（まだ実行中・合格・どれかが
     不合格）。同じ名前の検査はいちばん新しい 1 本だけを見る（`adapters.checks_from_rollup`）。
-    本体の CI が走っている間は、本体の CI の落ちをまだ読まない（D33 第15節）。
+    本体の CI が実行中の間は、本体の CI の落ちをまだ読まない（D33 第15節）。
 
     CI の落ち（`CI_FAILED`）と PR の様子の判定に使う。merge を頼んでよいかには使わない（それは
     必須の検査 2 つだけを厳しい側に読む `PullStatus.mergeable`。D33 の決定 1・13）。
@@ -91,7 +91,7 @@ class RequiredCheck(Enum):
 
     #: どの実行も待ち・実行中でなく、取り消し以外の落ちが 1 本も無く、いちばん新しい実行が合格。
     READY = "READY"
-    #: 待ち・実行中の実行がある（本体の CI が走っていて、まとめ役の名前がまだ一覧に無い間も。
+    #: 待ち・実行中の実行がある（本体の CI が実行中で、まとめ役の名前がまだ一覧に無い間も。
     #: D33 第15.3節）。
     PENDING = "PENDING"
     #: 一覧に無い（ワークフローが起動していない）。
@@ -111,11 +111,12 @@ class PullStatus:
     closed_at: str | None = None
     #: PR の head のコミット（`headRefOid`）。
     head: str | None = None
-    #: PR の枝の名前（`headRefName`）。
+    #: PR のブランチの名前（`headRefName`）。
     branch: str | None = None
     #: 必須の検査の名前ごとの読み（`adapters.REQUIRED_CHECKS` の順）。
     required: tuple[tuple[str, RequiredCheck], ...] = ()
-    #: 自動 merge が指定されているか（実行器は指定しない。人間が付けた場合に分かるように読む）。
+    #: 自動 merge が指定されているか（Voyager Research Engine は指定しない。人間が付けた場合に
+    #: 分かるように読む）。
     auto_merge: bool = False
     #: GitHub の merge の可否の表示（`mergeStateStatus`。読むだけで判断には使わない）。
     merge_state: str | None = None
@@ -130,7 +131,7 @@ class PullStatus:
 
 @dataclass(frozen=True, slots=True)
 class MainRun:
-    """main への push で走った `ci.yml` の実行 1 本（D33 第14.5節）。走らせ直した実行は番号が
+    """main への push で起きた `ci.yml` の実行 1 本（D33 第14.5節）。実行し直した実行は番号が
     同じで、いちばん新しい試みの様子と結論を持つ。"""
 
     #: 実行の番号（ワークフローごとの通し番号。新しさはこれで比べる。仮置き 18）。
@@ -158,24 +159,25 @@ class GitHub(Protocol):
     """PR・issue の操作（`gh`）。管理者の権限で検査を飛ばす merge はしない（D25 §6.4）。自動 merge
     も指定しない（D33 の決定 1）。
 
-    読むコメントと issue は、リポジトリの持ち主が書いた物だけ。使う PR は、このリポジトリの枝の
-    物だけ。走らせ直す検査の実行は、持ち主が始めた、このリポジトリの枝の物だけ（D25 §4.7・
-    §6.4 の 2026-12-27 の注記。選び方は `github_rows`）。
+    読むコメントと issue は、リポジトリの持ち主が書いた物だけ。使う PR は、このリポジトリの
+    ブランチの物だけ。実行し直す検査の実行は、持ち主が始めた、このリポジトリのブランチの物だけ
+    （D25 §4.7・§6.4 の 2026-12-27 の注記。選び方は `github_rows`）。
     """
 
     def create_pr(self, *, branch: str, title: str, body: str) -> int:
-        """枝 `branch` から main 向きに開いている PR があればその番号、無ければ作った PR の番号。"""
+        """ブランチ `branch` から main 向きに開いている PR があればその番号、無ければ作った PR の
+        番号。"""
         ...
 
     def pr_status(self, number: int) -> PullStatus:
-        """PR の様子。このリポジトリの枝の PR でなければ `ToolFailure`。"""
+        """PR の様子。このリポジトリのブランチの PR でなければ `ToolFailure`。"""
         ...
 
     def request_merge(self, number: int, head: str) -> str | None:
         """merge のコミットの方式で、読んだ head と同じときだけ merge を頼む
         （`gh pr merge <番号> --merge --match-head-commit <head>`。自動 merge の旗と管理者の
         迂回の旗は付けない。D33 の決定 1・2）。受けられたら `None`、GitHub が拒否したら拒否の文の
-        最初の 1 行（最大 200 字。D33 の仮置き 5。拒否は道具の失敗にしない）。"""
+        最初の 1 行（最大 200 字。D33 の仮置き 5。拒否はツールの失敗にしない）。"""
         ...
 
     def was_closed(self, number: int) -> bool:
@@ -190,13 +192,13 @@ class GitHub(Protocol):
         ...
 
     def main_runs(self) -> tuple[MainRun, ...]:
-        """main への push で走った `ci.yml` の実行の直近 50 本。問い合わせの失敗と、番号・版・
+        """main への push で起きた `ci.yml` の実行の直近 50 本。問い合わせの失敗と、番号・版・
         時刻などの欄が欠けた一覧は `ToolFailure`（D33 第14.5節・第14.6節の k5）。"""
         ...
 
     def rerun_checks(self, number: int) -> None:
-        """PR の枝の直近 5 本の実行（持ち主が始めた、このリポジトリの枝の物だけ）のうち、落ちた
-        物を走らせ直す。1 本も無ければ `ToolFailure`。"""
+        """PR のブランチの直近 5 本の実行（持ち主が始めた、このリポジトリのブランチの物だけ）
+        のうち、落ちた物を実行し直す。1 本も無ければ `ToolFailure`。"""
         ...
 
     def close_pr(self, number: int) -> None: ...
@@ -230,8 +232,8 @@ class CommitMissing(ToolFailure):
 
 class IssueGone(ToolFailure):
     """GitHub がその issue は無い（消された・移された）と答えた（後片付けの PR。止まりの issue
-    なら、実行器は同じ問いを新しい issue で出し直す。人間の決定「新しい issue で問い直す
-    （推奨）」）。"""
+    なら、Voyager Research Engine は同じ問いを新しい issue で出し直す。人間の決定「新しい issue で
+    問い直す（推奨）」）。"""
 
 
 # --- git ------------------------------------------------------------------------------
@@ -239,7 +241,7 @@ class IssueGone(ToolFailure):
 
 @dataclass(frozen=True, slots=True)
 class MainCheckout:
-    """人間の主の作業木の様子（仮置き 22）。"""
+    """人間のメインの worktree の様子（仮置き 22）。"""
 
     branch: str | None
     head: str
@@ -255,7 +257,7 @@ class SourceDigests:
 
 
 class Git(Protocol):
-    """git の操作（リポジトリ・実行用の作業木・再現の作業木・主の作業木）。"""
+    """git の操作（リポジトリ・実行用の worktree・再現の worktree・メインの worktree）。"""
 
     def fetch(self) -> None: ...
 
@@ -266,19 +268,21 @@ class Git(Protocol):
     def snapshot(self, rev: str) -> RepoView: ...
 
     def commit_files(self, *, base: str, files: Mapping[str, bytes | None], message: str) -> str:
-        """`base` の木に `files` を当てたコミットを作る（作業木に触れない。`None` は削除）。"""
+        """`base` の木に `files` を当てたコミットを作る（worktree に触れない。`None` は削除）。"""
         ...
 
     def push_branch(self, commit: str, branch: str) -> None:
-        """`runner/`・`candidate-fix/` の枝を `commit` に置く（実行器だけが書く枝）。"""
+        """`runner/`・`candidate-fix/` のブランチを `commit` に置く（Voyager Research Engine だけが
+        書くブランチ）。"""
         ...
 
     def first_seen_times(self, ref: str, card_ids: Sequence[str]) -> dict[str, int]: ...
 
     def card_first_seen(self, ref: str, card_ids: Sequence[str]) -> dict[str, int]:
-        """カードが `ref` の first-parent の履歴で初めて現れた時刻（置き場は問わない。D47 §5.3）。
+        """カードが `ref` の first-parent の履歴で初めて現れた時刻（保存先は問わない。D47 §5.3）。
 
-        `first_seen_times` は待ち行列のパスだけを見る（取り出しの順）。こちらは 3 つの置き場を見る。
+        `first_seen_times` は仮説カードキューのパスだけを見る（取り出しの順）。こちらは 3 つの
+        保存先を見る。
         """
         ...
 
@@ -294,7 +298,7 @@ class Git(Protocol):
 
     def changed_paths(self, base: str, head: str) -> tuple[str, ...]: ...
 
-    # 実行用の作業木（D25-7 (a)）
+    # 実行用の worktree（D25-7 (a)）
 
     def ensure_exec_worktree(self) -> None: ...
 
@@ -309,45 +313,46 @@ class Git(Protocol):
     def exec_commit(self, paths: Sequence[str], message: str) -> str: ...
 
     def exec_undo_commit(self) -> None:
-        """直前の `exec_commit` を取り消す（ファイルの中身は作業木に残す）。"""
+        """直前の `exec_commit` を取り消す（ファイルの中身は worktree に残す）。"""
         ...
 
     def exec_push(self) -> None:
-        """枝 `runner/exec` を origin に置く。"""
+        """ブランチ `runner/exec` を origin に置く。"""
         ...
 
     def exec_untracked(self, prefix: str) -> tuple[str, ...]:
-        """実行用の作業木の `prefix` の下の、追跡していないファイル（固定の記録を拾う）。"""
+        """実行用の worktree の `prefix` の下の、追跡していないファイル（固定の記録を拾う）。"""
         ...
 
-    # 再現だけの作業木（D56 §4.1・§4.2）
+    # 再現だけの worktree（D56 §4.1・§4.2）
 
     def source_digests(self, commit: str) -> SourceDigests:
         """`commit` の中身から計算した要約値（評価のコマンドが記録するのと同じ計算）。"""
         ...
 
     def repro_checkout(self, path: Path, commit: str) -> None:
-        """`path` に `commit` の作業木を鍵つきで用意する。コミットが同じで汚れていなければ使い、
+        """`path` に `commit` の worktree を鍵つきで用意する。コミットが同じで汚れていなければ使い、
         違えば作り直す。できなければ `ToolFailure`。"""
         ...
 
     def repro_discard(self, path: Path) -> None:
-        """`path` の再現の作業木の鍵を外して消す（`--force` なし）。消せなければ鍵を掛け直して
+        """`path` の再現の worktree の鍵を外して消す（`--force` なし）。消せなければ鍵を掛け直して
         `ToolFailure`。"""
         ...
 
-    # 人間の主の作業木（最終検証。仮置き 22・33）
+    # 人間のメインの worktree（最終検証。仮置き 22・33）
 
     def main_checkout(self) -> MainCheckout: ...
 
     def main_fast_forward(self, target: str) -> None: ...
 
     def main_file_matches(self, path: str, rev: str) -> bool:
-        """主の作業木の `path` の中身が `rev` の中身とバイト単位で同じか。"""
+        """メインの worktree の `path` の中身が `rev` の中身とバイト単位で同じか。"""
         ...
 
     def main_restore(self, path: str) -> None:
-        """主の作業木の `path` を追跡の内容に戻す（中身が origin と同じと確かめた後だけ）。"""
+        """メインの worktree の `path` を追跡の内容に戻す（中身が origin と同じと
+        確かめた後だけ）。"""
         ...
 
 
@@ -375,7 +380,7 @@ class Processes(Protocol):
 
         `env` は `command` にだけ足す環境変数、`timeout_seconds` は壁時計の時間の上限（包みが
         超えたら `command` のプロセスだけを自分が起動した PID で止め、時間切れの終了コードを書く。
-        作業役だけが使う）。
+        エージェントだけが使う）。
         """
         ...
 
@@ -393,7 +398,8 @@ class System(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class WrapperContract:
-    """包みが実行器の前提を満たすか（方式の引数・`run_pid` のプロセスグループの分離）。"""
+    """包みが Voyager Research Engine の前提を満たすか（方式の引数・`run_pid` のプロセスグループの
+    分離）。"""
 
     ready: bool
     problems: tuple[str, ...] = ()
@@ -416,8 +422,9 @@ class Wrapper(Protocol):
     ) -> int:
         """`run_experiment` で 1 本を切り離して起動する（包みの終了コードを返す。0 = 起動した）。
         `snapshots` は審査・再現・最終検証と同じ snapshot の基点（包みの `--snapshots`）。
-        `baseline_root` は基準との比べで基準の実験を探す根（包みの `--baseline-root`。`None` なら
-        付けない。AWS で走った基準の使い捨ての写し。D45 第18節の仮置き 9）。"""
+        `baseline_root` は基準との比べで基準の実験を探すルートディレクトリ（包みの
+        `--baseline-root`。`None` なら付けない。AWS で実行した基準の使い捨ての写し。D45 第18節の
+        仮置き 9）。"""
         ...
 
 
@@ -433,7 +440,7 @@ class Binding:
 
 
 class PrepareFailed(Exception):
-    """準備の確かめ（`prepare_search`）がカードの中身の理由で通らない。"""
+    """準備の検査（`prepare_search`）がカードの中身の理由で通らない。"""
 
 
 class RunIdsUnreadable(Exception):
@@ -446,7 +453,7 @@ class Evaluation(Protocol):
         ...
 
     def prepare(self, worktree: Path, verification: Verification) -> PreregChecks:
-        """準備の確かめ。カードの理由なら `PrepareFailed`、道具なら `ToolFailure`。"""
+        """準備の検査。カードの理由なら `PrepareFailed`、ツールなら `ToolFailure`。"""
         ...
 
     def binding(self, version_dir: Path) -> Binding | None: ...
@@ -465,32 +472,35 @@ class Evaluation(Protocol):
         ...
 
 
-# --- 作業役（実物は `workers`） -----------------------------------------------------------
+# --- エージェント（実物は `workers`） -----------------------------------------------------------
 
 
 class WorkerUnavailable(Exception):
-    """作業役を起動できない（定義が無い・役の名前が無い）。"""
+    """エージェントを起動できない（定義が無い・役の名前が無い）。"""
 
 
 class CommandNotAllowed(Exception):
     """口の実物が起動しようとしたコマンドが許可の一覧（`commands`）に無い（D25 §4.6 の
-    `COST_RISK`）。口は起動せずにこの例外で知らせ、実行器は当たったカードを添えて全体の停止に
-    する（`Runner._spawn` と同じ確かめ。作業役の起動と関門の機械の項目の 3 が通る）。"""
+    `COST_RISK`）。口は起動せずにこの例外で知らせ、Voyager Research Engine は当たったカードを
+    添えて全体の停止にする（`Runner._spawn` と同じ検査。エージェントの起動と関門の機械の項目の 3 が
+    通る）。"""
 
 
 class BundleOutOfScope(Exception):
-    """読む束を作る段で、許可の一覧の外（`data/`・最終検証と前向き検証の出力・手元の旧データの
-    CSV など）のファイルを求められた（D25 §4.6 の `SEALED_NEEDED` の検出の仕方、§5.2 の表）。
+    """エージェント入力用ディレクトリを作る段で、許可の一覧の外（`data/`・最終検証と前向き検証の
+    出力・手元の旧データの CSV など）のファイルを求められた（D25 §4.6 の `SEALED_NEEDED` の検出の
+    仕方、§5.2 の表）。
 
-    判定は束を作る道具（PR 8b の `Workers.launch` の中身）が行い、写す前にこの例外で知らせる。
-    実行器は作業役を起動せず、当たったカードを添えて全体の停止（`SEALED_NEEDED`）にする。
+    判定はエージェント入力用ディレクトリを作るツール（PR 8b の `Workers.launch` の中身）が行い、
+    写す前にこの例外で知らせる。Voyager Research Engine はエージェントを起動せず、当たったカードを
+    添えて全体の停止（`SEALED_NEEDED`）にする。
     """
 
 
 @dataclass(frozen=True, slots=True)
 class WorkerRequest:
-    """作業役 1 回の起動（`role` は `ideator`・`analyst_change`・`analyst_report`・`verifier`・
-    `figure_writer`。図の書き手は版を持たない。D41 §4.5）。"""
+    """エージェント 1 回の起動（`role` は `ideator`・`analyst_change`・`analyst_report`・
+    `verifier`・`figure_writer`。図の書き手は版を持たない。D41 §4.5）。"""
 
     role: str
     attempt: int
@@ -511,18 +521,20 @@ class WorkerStatus(Enum):
     USAGE_LIMIT = "USAGE_LIMIT"
     #: 起動の印はあるが、プロセスも結果も無い（起動し直したときの照合の (4)）。
     LOST = "LOST"
-    #: 読むだけのはずの束の写しが変わった・増えた・減った（書き込みの絞りが効いていない形跡）。
-    #: 実行器はやり直さずに全体を止め、出力は使わない（人間の決定 245）。理由の説明は `reason`。
+    #: 読むだけのはずのエージェント入力用ディレクトリの写しが変わった・増えた・減った（書き込みの
+    #: 絞りが効いていない形跡）。Voyager Research Engine はやり直さずに全体を止め、出力は使わない
+    #: （人間の決定 245）。理由の説明は `reason`。
     BOUNDARY_BROKEN = "BOUNDARY_BROKEN"
 
 
 @dataclass(frozen=True, slots=True)
 class IdeatorOutput:
     cards: tuple[bytes, ...]
-    #: 束の中で読めたファイルの一覧（カードの `read_scope` の検査に使う）。
+    #: エージェント入力用ディレクトリの中で読めたファイルの一覧（カードの `read_scope` の検査に
+    #: 使う）。
     read_paths: tuple[str, ...]
     #: 書けない種類のファイル `out/unwritable_kinds.yaml` のバイト列（無ければ `None`。形の検査は
-    #: 実行器が受け取りで当てる。D47 §5.4）。
+    #: Voyager Research Engine が受け取りで当てる。D47 §5.4）。
     unwritable: bytes | None = None
 
 
@@ -544,7 +556,7 @@ class ChangeOutput:
 
 @dataclass(frozen=True, slots=True)
 class ReportOutput:
-    """分析役の段 7 の出力（数字なしの文と、版管理の外の比較表の置き場とハッシュ）。"""
+    """分析役の段 7 の出力（数字なしの文と、版管理の外の比較表の保存先とハッシュ）。"""
 
     prediction: str
     change_reasons: tuple[str, ...]
@@ -563,8 +575,8 @@ class VerdictOutput:
 class FigureOutput:
     """図の書き手の出力（D41 §4.5）。
 
-    `script` は機械の検査に通った台本（実行器がカードから計算した `card_sha256` を入れたもの）。
-    検査に落ちた・問いを返したときは `None`。`failures` は落ちた項目の鍵と、その文
+    `script` は機械の検査に通った台本（Voyager Research Engine がカードから計算した `card_sha256` を
+    入れたもの）。検査に落ちた・問いを返したときは `None`。`failures` は落ちた項目の鍵と、その文
     （「台本の形: …」。成績・実在の値を含まない）。`question` は台本を書かずに問いを返したか。
     """
 
@@ -585,25 +597,28 @@ class WorkerPoll:
 
 
 class Workers(Protocol):
-    """作業役の起動の口（実物は `workers.ClaudeWorkers`）。
+    """エージェントの起動の口（実物は `workers.ClaudeWorkers`）。
 
-    利用上限で終わった作業役は、回復の答えの後に**同じ** `request`（役・カード・版・試みの番号）で
-    もう一度 `launch` されることがある。`launch` はその前の出力・結果を捨てて新しく起動し、`poll`
-    が前の起動の利用上限の結果を返さないようにする（本 PR の仮置き）。
+    利用上限で終わったエージェントは、回復の答えの後に**同じ** `request`（役・カード・版・試みの
+    番号）でもう一度 `launch` されることがある。`launch` はその前の出力・結果を捨てて新しく起動し、
+    `poll` が前の起動の利用上限の結果を返さないようにする（本 PR の仮置き）。
     """
 
     def launch(self, request: WorkerRequest) -> None:
-        """起動する。束を作れない（定義が無い）なら `WorkerUnavailable`、束に許可の一覧の外の
-        ファイルが要るなら写さずに `BundleOutOfScope`（`SEALED_NEEDED`）、起動のコマンドが許可の
-        一覧に無ければ起動せずに `CommandNotAllowed`（`COST_RISK`）。図の書き手の束の置き場が
-        git の作業木の中なら、何も写さずに `ToolFailure`（道具の失敗。人間の決定 2026-12-14）。"""
+        """起動する。エージェント入力用ディレクトリを作れない（定義が無い）
+        なら `WorkerUnavailable`、エージェント入力用ディレクトリに許可の一覧の外のファイルが
+        要るなら写さずに `BundleOutOfScope`（`SEALED_NEEDED`）、起動のコマンドが許可の一覧に
+        無ければ起動せずに `CommandNotAllowed`（`COST_RISK`）。図の書き手のエージェント入力用
+        ディレクトリの保存先が git の worktree の中なら、何も写さずに `ToolFailure`（ツールの失敗。
+        人間の決定 2026-12-14）。"""
         ...
 
     def poll(self, request: WorkerRequest) -> WorkerPoll: ...
 
     def discard_reflect_plan(self, request: WorkerRequest) -> None:
-        """その起動の出力の反映の計画（残っていれば）を捨てる。次の `poll` は、いまの正本を控えに
-        して計画を作り直す（残した出力で反映し直すとき。D37 §5.3.6 の A）。束と出力は消さない。"""
+        """その起動の出力の反映の計画（残っていれば）を捨てる。次の `poll` は、いまの正本を
+        記録し直して計画を作り直す（残した出力で反映し直すとき。D37 §5.3.6 の A）。
+        エージェント入力用ディレクトリと出力は消さない。"""
         ...
 
 
@@ -620,7 +635,8 @@ class GateResult:
 
 @dataclass(frozen=True, slots=True)
 class GateInputs:
-    """関門の機械の項目に渡す、実行器の状態のうちの識別子だけ（成績の数値を持たない）。"""
+    """関門の機械の項目に渡す、Voyager Research Engine の状態のうちの識別子だけ（成績の数値を
+    持たない）。"""
 
     card_id: str
     experiment: str
@@ -632,13 +648,13 @@ class GateInputs:
     #: 元の実験の再現の結果（`MATCH`・`MISMATCH`・`None`）。
     repro: str | None = None
     #: 項目 3（レポートの作り直し）を外の計算機で済ませた終了コード（版 → 終了コード。AWS の
-    #: カードだけ。D37 の仮置き 25）。`None` なら関門の道具が手元でコマンドを走らせる
+    #: カードだけ。D37 の仮置き 25）。`None` なら関門のツールが手元でコマンドを実行する
     #: （いまの動き）。
     report_codes: Mapping[str, int] | None = None
 
 
 class GateCheck(Protocol):
     def check(self, inputs: GateInputs) -> GateResult:
-        """項目 1〜5 の合否。道具が動かなければ `ToolFailure`、項目 3 のコマンドが許可の一覧に
+        """項目 1〜5 の合否。ツールが動かなければ `ToolFailure`、項目 3 のコマンドが許可の一覧に
         無ければ `CommandNotAllowed`。"""
         ...

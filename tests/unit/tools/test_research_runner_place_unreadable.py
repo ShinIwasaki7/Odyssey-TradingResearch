@@ -306,14 +306,14 @@ def test_the_budget_list_marks_an_unreadable_card(tmp_path: Path) -> None:
     ]
 
 
-# --- 人間の答え: 読めない記録のカードに「終える」「走らせ直す」を当てない ----------------------
+# --- 人間の答え: 読めない記録のカードに「終える」「実行し直す」を当てない ----------------------
 
 
 @pytest.mark.parametrize("number", [1, 2], ids=["rerun", "end"])
 def test_an_answer_on_an_unreadable_card_does_not_fail_the_step(
     tmp_path: Path, number: int
 ) -> None:
-    """止まったカードの問いに「走らせ直す」（1）か「終える」（2）と答えても、場所の記録を読めない
+    """止まったカードの問いに「実行し直す」（1）か「終える」（2）と答えても、場所の記録を読めない
     間は当てずに知らせの行を出す（1 歩は落ちない。issue は開いたまま）。"""
     rig = make_rig(tmp_path)
     issue = rig.github.create_issue(title="[runner] 試験 RUN_FAILED ", body="", label="runner-stop")

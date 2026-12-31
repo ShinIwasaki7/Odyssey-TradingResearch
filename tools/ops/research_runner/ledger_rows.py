@@ -2,7 +2,7 @@
 
 審査台帳・最終検証の台帳に、ある実行（記録票の識別子と実行番号）の行があるかだけを見る。行の
 判定の値・指標は読まない（審査の結果の語彙 `PROCEED`・`DO_NOT_PROCEED`・`DEFERRED` だけを返す）。
-例外は自動の削除の確かめ（D25 §4.5 の 2）で、試行台帳の結末の行の判定の語彙だけを読む。
+例外は自動の削除の検査（D25 §4.5 の 2）で、試行台帳の結末の行の判定の語彙だけを読む。
 
 行の形: 審査台帳は `{digest, entry, prev}`（識別子と結果は `entry` の中。`review_store` の
 `review_line_bytes`）、最終検証の台帳は最上位に `candidate`、消費の記録は最上位に `candidate`。
@@ -30,9 +30,9 @@ __all__ = [
 ]
 
 REVIEW_RESULTS: Final = frozenset({"PROCEED", "DO_NOT_PROCEED", "DEFERRED"})
-#: 前さばきの行の種類の値と、実験の名前の頭（`evaluation.domain.search` の
-#: `LedgerRowKind.SCREENING`・`SCREENING_EXPERIMENT_PREFIX` と同じ値。実行器は評価の内側を import
-#: しないので値を写す。試験が同じ値を確かめる）。
+#: 事前スクリーニングの行の種類の値と、実験の名前の頭（`evaluation.domain.search` の
+#: `LedgerRowKind.SCREENING`・`SCREENING_EXPERIMENT_PREFIX` と同じ値。Voyager Research Engine は
+#: 評価の内側を import しないので値を写す。テストが同じ値を確かめる）。
 SCREENING_KIND: Final = "SCREENING"
 SCREENING_PREFIX: Final = "screening_"
 
@@ -100,7 +100,7 @@ def review_result(
 
 def finished_verdict(data: bytes | None, experiment_id: str, execution: int) -> str | None:
     """試行台帳のこの実行の結末の行（`event` = `FINISHED`）のうち最新の行の判定の語彙（無ければ
-    `None`）。自動の削除の「審査の入口を通りえない」の確かめ（D25 §4.5 の 2）だけに使う。判定の
+    `None`）。自動の削除の「審査の入口を通りえない」の検査（D25 §4.5 の 2）だけに使う。判定の
     語彙のほかは読まない。"""
     found: str | None = None
     for row in _rows(data or b""):
@@ -114,8 +114,8 @@ def finished_verdict(data: bytes | None, experiment_id: str, execution: int) -> 
 def latest_verdicts(data: bytes) -> tuple[dict[tuple[str, int], str | None], int]:
     """試行台帳の、実験の名前と版ごとの最新の結末の行の判定の語彙と、読めない行の数。
 
-    後から当てた前さばきの突き合わせ（D46 §7.3、決定 D46-N16）だけに使う。読むのは実験の名前・版・
-    行の種類・判定の語彙だけ。空の行は数えない。
+    後から当てた事前スクリーニングの突き合わせ（D46 §7.3、決定 D46-N16）だけに使う。読むのは実験の
+    名前・版・行の種類・判定の語彙だけ。空の行は数えない。
     """
     found: dict[tuple[str, int], str | None] = {}
     broken = 0
@@ -139,7 +139,8 @@ def latest_verdicts(data: bytes) -> tuple[dict[tuple[str, int], str | None], int
 
 
 def screening_experiments(data: bytes) -> tuple[str, ...]:
-    """前さばきの行の、本番の実験の名前（頭を外したもの。現れた順、重複なし。D46 第6.3節）。
+    """事前スクリーニングの行の、本番の実験の名前（頭を外したもの。現れた順、重複なし。
+    D46 第6.3節）。
 
     読むのは行の種類と実験の名前だけ（結果は読まない）。
     """

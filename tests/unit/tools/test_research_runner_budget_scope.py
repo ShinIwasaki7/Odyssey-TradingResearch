@@ -556,7 +556,7 @@ def test_status_shows_the_aws_launch_stop_apart_from_the_global_state(
     # 「全体」の行の中に分けて書く（D40 §3.5・仮置き 6）。全体の状態は行の頭にいまどおり残る。
     assert lines[0] == (
         "全体: G0 稼働（未解除の理由: なし）／AWS の起動だけ止まっている（未解除の理由: "
-        "CLOUD_BUDGET。Mac のカード・作業役・発想役は続く）"
+        "CLOUD_BUDGET。Mac のカード・エージェント・発想役は続く）"
     )
     assert lines[1].startswith("失敗の連続の数")
     open_global_reasons(rig, "HUMAN_PAUSE")

@@ -665,7 +665,7 @@ def test_a_place_conflict_does_not_read_the_report(tmp_path: Path) -> None:
 def test_an_unreachable_store_keeps_the_running_mark(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """報告を読み終えるまで「走っている」の印を消さず、不一致とも数えない（D56 §5.3）。"""
+    """報告を読み終えるまで「実行中」の印を消さず、不一致とも数えない（D56 §5.3）。"""
     from tools.ops.research_runner.store import S3Store, StoreUnavailable
 
     world = _aws(tmp_path)
@@ -1019,8 +1019,8 @@ def test_a_failed_report_job_waits_for_its_issue(
 
 #: 終わったカードの再現の終わり方（終了コード・報告・記録・知らせの言葉。行 3〜6・8a・8b・9・10）。
 FINISHED_ENDS = [
-    (6, ENV, None, "環境が違い、走らせられなかった（未記録のまま）"),
-    (1, ENV, None, "環境が違い、走らせられなかった（未記録のまま）"),
+    (6, ENV, None, "環境が違い、実行できなかった（未記録のまま）"),
+    (1, ENV, None, "環境が違い、実行できなかった（未記録のまま）"),
     (6, RESULT, "MISMATCH", "結果が一致しない（「不一致」と記録）"),
     (6, "MANIFEST_TAMPERED", "MISMATCH", "結果が一致しない（「不一致」と記録）"),
     (6, "RUN_ID_MISMATCH", "MISMATCH", "結果が一致しない（「不一致」と記録）"),
@@ -1067,7 +1067,7 @@ def test_a_finished_cards_reproduction_that_does_not_launch_is_noticed(rig: Rig,
     assert card["repro"] is None and card["phase"] == "C14" and _reasons(rig) == []
     assert card["reservations"] == [] and not _spawns(rig)
     (issue,) = _notices(rig)
-    assert "起動の前に止まり、走らせなかった（未記録のまま）" in issue.body
+    assert "起動の前に止まり、実行しなかった（未記録のまま）" in issue.body
     assert not issue.comments
 
 
@@ -1819,7 +1819,7 @@ def test_a_finished_aws_cards_reproduction_that_does_not_launch_is_noticed(
     assert card["reservations"] == [] and "reproduce" not in card["procs"]
     assert _launched_jobs(world) == []
     (issue,) = _notices(world.rig)
-    assert "起動の前に止まり、走らせなかった（未記録のまま）" in issue.body and not issue.comments
+    assert "起動の前に止まり、実行しなかった（未記録のまま）" in issue.body and not issue.comments
     if number is not None:
         _pass_checks(world.rig, number)
 
@@ -1892,7 +1892,7 @@ def test_a_first_result_whose_report_cannot_be_reached_is_not_taken(
         patch.setattr(S3Store, "read", read)
         world.rig.step()
     assert world.reasons() == ["VERSION_DIR_CONFLICT"]
-    assert "研究の置き場の報告を読めない" in _runner_comments(world)[0]
+    assert "研究の保存先の報告を読めない" in _runner_comments(world)[0]
     _answer(world, "3")
     world.rig.step()
     assert world.reasons() == ["REPRO_ENV_MISMATCH"]

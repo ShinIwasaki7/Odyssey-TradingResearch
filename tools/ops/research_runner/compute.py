@@ -1,24 +1,26 @@
 """カードごとの実行の場所の設定と固定（D37 §5.7、決定 17、仮置き 34・62）。
 
 - **設定**: 版管理の `configs/runner/compute.yaml`（人間の PR の merge）。`place: mac | aws | auto`
-  と、AWS の計算機の設定（研究の置き場の名前・名乗りのプロファイル・起動の型板・台数・審査の本数・
-  月の上限・単価・作業用の写しの根）。実行器は 1 歩ごとに `origin/main` のこのファイルを読む
-  （`configs/runner/intake.yaml` と同じ扱い）。ファイルが無ければ `place: mac` で研究の置き場なし
-  （いまの動き）。形が違えば `ToolFailure`（その 1 歩では取り出さない。`mac` に倒さない）。
+  と、AWS の計算機の設定（研究の保存先の名前・名乗りのプロファイル・起動の型板・台数・審査の本数・
+  月の上限・単価・作業用の写しのルートディレクトリ）。Voyager Research Engine は 1 歩ごとに
+  `origin/main` のこのファイルを読む（`configs/runner/intake.yaml` と同じ扱い）。
+  ファイルが無ければ `place: mac` で研究の保存先なし（いまの動き）。形が違えば `ToolFailure`
+  （その 1 歩では取り出さない。`mac` に倒さない）。
 - **`place: auto`**（D40 §3.2、D40 の仮置き 3）: 取り出しのときに振り分けの決まり（D40 §3.1、
-  `placement.py`）で場所を選ぶ 3 つ目の値。項目 `auto: {rule: aws_first}` と研究の置き場の名前が
+  `placement.py`）で場所を選ぶ 3 つ目の値。項目 `auto: {rule: aws_first}` と研究の保存先の名前が
   必須（名前は `aws` と同じ）。`mac`・`aws` の意味は変えない。項目 `auto` を読むのは `place: auto`
   のときだけで、`mac`・`aws` のときはあっても読まない。項目 `auto` の無い、いまの形の設定は
   いまと同じに読む（D40 §8.2「新しい項目は無くてもよい形」）。`auto` で Mac を選ぶのは判定の
-  ときだけで、形が違うときは Mac に倒さない（D37 §5.8.1 の 1 への D40 の注記）。実行器が `auto` を
-  使うのは D40 の実装 PR 3 から（取り出しの段で判定を呼ぶ。`runner.py` の `_intake`）。
+  ときだけで、形が違うときは Mac に倒さない（D37 §5.8.1 の 1 への D40 の注記）。
+  Voyager Research Engine が `auto` を使うのは D40 の実装 PR 3 から（取り出しの段で判定を呼ぶ。
+  `runner.py` の `_intake`）。
 - **固定する場所**は `mac` か `aws` だけ（`PLACES`）。`auto` はカードの場所の記録に書かない。
   `auto` で固定したカードの記録には、監査の項目（決まりの名前・理由・入力の値）を足す（D40
   §3.1.4）。
 - **固定**: カードを取り出したとき（段 1）の `place` を
   `runs/runner/state/cloud/places/<カード>.json` に書く（カードの状態のファイルには足さない。
   仮置き 62）。記録の無いカード（この PR の前に取り出したもの）は Mac（仮置き 54）。そのカードの
-  全版・再現・審査・関門のレポートは同じ場所で走る。
+  全版・再現・審査・関門のレポートは同じ場所で実行する。
 - **Mac の結果の写し**（D40 §4、実装 PR 4）: 項目 `aws.mirror_mac_results`（既定は偽。項目が無い
   いまの形の設定は偽と読む。D40 §8.2「新しい項目は無くてもよい形」）。真の間に取り出して Mac に
   固定したカードの場所の記録に「写しの対象」の印（`mirror_results`）を書く（`place` の値に
@@ -107,13 +109,13 @@ class Prices:
     instance_hour: float
     disk_gb_month: float
     public_ip_hour: float
-    #: 研究の置き場の保管などの月の見込み（D37 §9.2 の「置き場とその他」の上の端）。
+    #: 研究の保存先の保管などの月の見込み（D37 §9.2 の「置き場とその他」の上の端）。
     storage_month: float
 
 
 @dataclass(frozen=True, slots=True)
 class AwsSettings:
-    """AWS の計算機の設定（`place: aws` のカードと、研究の置き場があるときだけ使う）。"""
+    """AWS の計算機の設定（`place: aws` のカードと、研究の保存先があるときだけ使う）。"""
 
     research_bucket: str | None
     profile: str | None
@@ -145,7 +147,7 @@ class ComputeSettings:
         return self.aws is not None and self.aws.mirror_mac_results
 
 
-#: ファイルが無いとき（いまの動き: Mac だけ・研究の置き場なし）。
+#: ファイルが無いとき（いまの動き: Mac だけ・研究の保存先なし）。
 MAC_ONLY: Final = ComputeSettings(place=PLACE_MAC, aws=None)
 
 
@@ -241,7 +243,7 @@ def parse_compute(data: dict[str, Any], where: str = COMPUTE_PATH) -> ComputeSet
     if place == PLACE_AUTO and rule is None:
         raise _fail(where, "place が auto のときは auto.rule を書く（D40 §3.2）")
     if aws is not None and aws.research_bucket is not None and aws.workcopy_root is None:
-        raise _fail(where, "研究の置き場を書くときは aws.workcopy_root も書く（D37 の仮置き 53）")
+        raise _fail(where, "研究の保存先を書くときは aws.workcopy_root も書く（D37 の仮置き 53）")
     return ComputeSettings(place=str(place), aws=aws, rule=rule)
 
 
@@ -266,7 +268,8 @@ def compute_from_view(view: RepoView) -> ComputeSettings:
 
 
 def load_compute(path: Path) -> ComputeSettings:
-    """手元のファイルの設定（実行器のコマンドが口を組み立てるとき。無ければ `MAC_ONLY`）。"""
+    """手元のファイルの設定（Voyager Research Engine のコマンドが口を組み立てるとき。
+    無ければ `MAC_ONLY`）。"""
     if not path.is_file():
         return MAC_ONLY
     try:
@@ -318,7 +321,7 @@ class PlaceStore:
         if _RECORD_KEYS & set(extra):
             raise ValueError(f"土台の項目は足す項目にできない: {sorted(_RECORD_KEYS & set(extra))}")
         if MIRROR_MARK in extra or RESULTS_STORE in extra:
-            raise ValueError("写しの印と結果の置き場は `mirror`・`switch_results` で書く")
+            raise ValueError("写しの印と結果の保存先は `mirror`・`switch_results` で書く")
         if mirror:
             extra[MIRROR_MARK] = True
         if self._path(card_id).is_file():

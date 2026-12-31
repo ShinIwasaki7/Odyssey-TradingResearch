@@ -5,15 +5,16 @@
 D46-P19・D46-P20・D46-J1）:
 
 - 取り出しの時点の `configs/runner/screening.yaml` を固定し（コミットと SHA-256 をカードの状態に、
-  写しを版 1 の事前登録の注記に）、版 1 の事前登録の merge の後に起動待ちの代わりに前さばき待ちへ
-  進む（TS1）。設定が無い・無効なら今までどおり起動待ちへ（T5）。
+  写しを版 1 の事前登録の注記に）、版 1 の事前登録の merge の後に起動待ちの代わりに
+  事前スクリーニング待ちへ進む（TS1）。設定が無い・無効なら今までどおり起動待ちへ（T5）。
 - 事前スクリーニングは Mac の枠 1 つで、起動待ちのカードより先に起動され（TS2）、正常に終われば
   分類・試行の数・時間・最大メモリを状態に残して起動待ちへ（TS3。表示だけなのでカードを
   落とさない）。
 - 失敗は 1 回目にやり直し（TS6）、2 回目は事前スクリーニングなしで起動待ちへ進めて知らせの
   issue を出す（TS7）。全体の失敗の連続の数え・棄却の連続の数えは変わらない。
   時間の上限を超えたら止める（es3）。
-- 人間の「止めて」は前さばき待ちで受け付け（TS8・TS9）、前さばき中は受け付けない。
+- 人間の「止めて」は事前スクリーニング待ちで受け付け（TS8・TS9）、事前スクリーニング中は
+  受け付けない。
 - 起動の途中で Voyager Research Engine が止まっても、同じ試みで 2 つ起こさない（CS1 の e17）。
 
 本物の run・GitHub・エージェント・`runs/` には触れない（`tests.fixtures.research_runner`）。
@@ -127,7 +128,7 @@ def _until(rig: Rig, phase: str, *, card: str = A, limit: int = 8) -> None:
 
 @contextmanager
 def _no_launch(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """起動（`_schedule`）だけを止める（前さばき待ち・起動待ちに置いておくため）。"""
+    """起動（`_schedule`）だけを止める（事前スクリーニング待ち・起動待ちに置いておくため）。"""
     with monkeypatch.context() as patch:
         patch.setattr(Runner, "_schedule", lambda self, ctx: None)
         yield
@@ -194,7 +195,7 @@ def _events(rig: Rig, kind: str) -> list[dict[str, Any]]:
     return [item for item in map(json.loads, lines) if item["kind"] == kind]
 
 
-# --- TS1: 取り出しの時点の設定の固定と、事前登録の後の前さばき待ち ---
+# --- TS1: 取り出しの時点の設定の固定と、事前登録の後の事前スクリーニング待ち ---
 
 
 def test_the_setting_is_fixed_at_take_time_and_copied_into_the_prereg_note(
@@ -222,7 +223,8 @@ def test_the_setting_is_fixed_at_take_time_and_copied_into_the_prereg_note(
                 "screening_version": 1,
             },
         }
-        _until(rig, "CS1")  # 事前登録の merge の後、起動待ち（C3）の代わりに前さばき待ち（TS1）
+        # 事前登録の merge の後、起動待ち（C3）の代わりに事前スクリーニング待ち（TS1）。
+        _until(rig, "CS1")
     card = rig.card(A)
     assert card["return_phase"] is None and card["screening"]["version"] == 1
     assert rig.wrapper.launched == []
@@ -770,7 +772,7 @@ def test_stop_while_screening_runs_is_refused_with_one_line(rig: Rig) -> None:
     rig.step()
     assert _phase(rig) == "CS2" and rig.card(A)["reasons"] == []
     replies = [comment.body for comment in weekly.comments if comment.by_runner]
-    assert any("前さばきが走っている" in body for body in replies), replies
+    assert any("事前スクリーニングが実行中" in body for body in replies), replies
 
 
 # --- 全体の停止の間 ---
@@ -969,7 +971,7 @@ def test_a_result_that_cannot_be_copied_stops_only_that_card(rig: Rig) -> None:
         "screening.json",
     ]  # 書きかけを残さない
     question = _stop_question(rig)
-    assert "前さばきは終わったが" in question.body and str(blocked) not in question.body
+    assert "事前スクリーニングは終わったが" in question.body and str(blocked) not in question.body
     blocked.rmdir()
     rig.world.answer(question.number, "1")
     rig.step()
@@ -1295,7 +1297,8 @@ def test_a_mac_card_screens_in_its_version_dir_and_not_in_the_runner_place(rig: 
 
 
 def _aws_screening(tmp_path: Path) -> AwsWorld:
-    """AWS で版 1 を実行するカード（研究の保存先は記憶の中の S3。人工）を前さばき中まで進める。"""
+    """AWS で版 1 を実行するカード（研究の保存先は記憶の中の S3。人工）を事前スクリーニング中まで
+    進める。"""
     world = _aws_world(tmp_path)
     world.rig.world.put_on_main({SCREENING_CONFIG_PATH: CONFIG})
     _until(world.rig, "CS2", card=CARD_ID)
@@ -1338,7 +1341,7 @@ def test_an_aws_card_keeps_attempts_on_the_mac_and_puts_the_result_in_s3(
 def test_an_unreachable_store_keeps_screening_and_stops_after_six_hours(
     tmp_path: Path,
 ) -> None:
-    """S3 に届かない（決定 D46-M2 = A）: 前さばき中のまま 1 歩ごとに書き直し、
+    """S3 に届かない（決定 D46-M2 = A）: 事前スクリーニング中のまま 1 歩ごとに書き直し、
     事前スクリーニングは実行し直さない。6 時間を超えたらツールの失敗でカードを止める。
     答えの後は同じ試みの成果物を書く。"""
     world = _aws_screening(tmp_path)

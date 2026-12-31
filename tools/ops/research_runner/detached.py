@@ -1,19 +1,20 @@
 """切り離して起動する処理の小さな包み（D25 §2.4「起動し直したときの照合」）。
 
-実行器は、審査・最終検証・再現・固定の前の確かめ・作業役を、この包みで起動する。包みは
-`<状態のディレクトリ>/` に `pid.txt`（包み自身の PID）を書き、`command` を走らせ、標準出力と
-標準エラーを `output.log` に保存し、終わったら `exit_code.txt` と `finished_at_utc.txt` を書く。
-`output.log` は実行器が読むことがある（審査・固定のコマンドは成績の数値を出さない。D16 §11.2、
-PR 4c）。探索の run は `run_experiment.py` が同じ役をするので、この包みを使わない。
+Voyager Research Engine は、審査・最終検証・再現・固定の前の検査・エージェントを、この包みで
+起動する。包みは `<状態のディレクトリ>/` に `pid.txt`（包み自身の PID）を書き、`command` を実行し、
+標準出力と標準エラーを `output.log` に保存し、終わったら `exit_code.txt` と `finished_at_utc.txt` を
+書く。`output.log` は Voyager Research Engine が読むことがある（審査・固定のコマンドは成績の数値を
+出さない。D16 §11.2、PR 4c）。探索の run は `run_experiment.py` が同じ役をするので、この包みを
+使わない。
 
-作業役のときだけ、次の 2 つを使う（後追いの PR の仮置き H3・H5）:
+エージェントのときだけ、次の 2 つを使う（後追いの PR の仮置き H3・H5）:
 
-- `--env KEY=VALUE`（繰り返せる）: `command` にだけ足す環境変数（作業役の文脈を絞る）。
+- `--env KEY=VALUE`（繰り返せる）: `command` にだけ足す環境変数（エージェントの文脈を絞る）。
 - `--timeout-seconds N`: 壁時計の時間の上限。超えたら、包みが自分で起動した `command` の
   プロセスだけを、その PID で止める（`SIGTERM`、30 秒待って `SIGKILL`）。`timed_out.txt` を書き、
   終了コードは `EXIT_TIMED_OUT`（124）。名前の型でプロセスを探して止めることはしない。
 
-使い方（実行器が起動する）::
+使い方（Voyager Research Engine が起動する）::
 
     python -m tools.ops.research_runner.detached --state-dir <dir> --cwd <dir> -- <command> ...
 """
@@ -51,7 +52,7 @@ def command_line(
     env: Mapping[str, str] | None = None,
     timeout_seconds: int | None = None,
 ) -> list[str]:
-    """この包みで `command` を走らせるコマンド。"""
+    """この包みで `command` を実行するコマンド。"""
     options: list[str] = []
     for key, value in sorted((env or {}).items()):
         options += ["--env", f"{key}={value}"]
@@ -89,9 +90,9 @@ def _run(
     env: Mapping[str, str] | None,
     timeout: int | None,
 ) -> tuple[int, bool]:
-    """`command` を走らせ、（終了コード, 時間切れか）を返す。"""
+    """`command` を実行し、（終了コード, 時間切れか）を返す。"""
     child_env = None if not env else {**os.environ, **env}
-    process = subprocess.Popen(  # noqa: S603 - 実行器が組み立てた固定のコマンド
+    process = subprocess.Popen(  # noqa: S603 - Voyager Research Engine が組み立てた固定のコマンド
         list(command),
         cwd=cwd,
         stdin=subprocess.DEVNULL,
@@ -115,7 +116,7 @@ def _run(
 def main(argv: Sequence[str] | None = None) -> int:
     given = list(sys.argv[1:] if argv is None else argv)
     if "--" not in given:
-        print("`--` の後に走らせるコマンドを書く", file=sys.stderr)
+        print("`--` の後に実行するコマンドを書く", file=sys.stderr)
         return 2
     split = given.index("--")
     parser = argparse.ArgumentParser(prog="python -m tools.ops.research_runner.detached")
@@ -126,7 +127,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(given[:split])
     command = given[split + 1 :]
     if not command:
-        print("走らせるコマンドが無い", file=sys.stderr)
+        print("実行するコマンドが無い", file=sys.stderr)
         return 2
     env = _parse_env(args.env)
     if env is None:

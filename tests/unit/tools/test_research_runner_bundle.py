@@ -496,5 +496,5 @@ def test_a_summary_in_another_roles_bundle_stops_before_copying(role: str, runs:
     good = _plan(role, runs)
     origin = "repo:research/knowledge/k-demo-alpha.md"
     summary = Entry("knowledge/k-demo-alpha.md", origin, SUMMARY_A)
-    with pytest.raises(BundleOutOfScope, match="この役に写さない置き場 knowledge/"):
+    with pytest.raises(BundleOutOfScope, match="この役に写さない保存先 knowledge/"):
         check_plan(BundlePlan(good.scope, (*good.entries, summary)))

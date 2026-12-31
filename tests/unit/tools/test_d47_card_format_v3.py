@@ -214,7 +214,7 @@ def test_the_gate_1_body_carries_the_kind_and_the_three_sentences() -> None:
         reason_lines=lines,
     )
     body = text.body
-    assert body.index(REASON_HEADING) < body.index("固定の前の確かめの出力:")
+    assert body.index(REASON_HEADING) < body.index("固定の前の検査の出力:")
     assert all(sentence in body for sentence in RATIONALE.values())
 
 
@@ -397,4 +397,4 @@ def test_the_gate_1_pr_carries_the_rationale_of_the_taken_card(tmp_path: Path) -
     body = _gate_1_body(_gate_1_rig(tmp_path, raw))
     assert "- 案の種類: キャリー" in body
     assert all(text in body for text in RATIONALE.values())
-    assert body.index(REASON_HEADING) < body.index("固定の前の確かめの出力:")
+    assert body.index(REASON_HEADING) < body.index("固定の前の検査の出力:")

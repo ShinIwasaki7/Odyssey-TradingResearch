@@ -114,7 +114,7 @@ def test_the_latest_five_runs_are_counted_after_leaving_out_other_repositories()
 
 @pytest.mark.parametrize("rows", NO_OWN_RUNS.values(), ids=NO_OWN_RUNS)
 def test_no_run_of_this_repository_is_a_tool_failure(rows: list[dict[str, Any]]) -> None:
-    with pytest.raises(ToolFailure, match="走らせ直す検査の実行が見つからない"):
+    with pytest.raises(ToolFailure, match="実行し直す検査の実行が見つからない"):
         recent_own_runs(rows)
 
 
@@ -251,7 +251,7 @@ def test_a_known_pr_from_another_repository_is_a_tool_failure(
 ) -> None:
     for wrong in (True, None):
         gh.answers[VIEW] = {**STATUS, "state": state, "isCrossRepository": wrong}
-        with pytest.raises(ToolFailure, match="PR #5 は、このリポジトリの枝の PR ではない"):
+        with pytest.raises(ToolFailure, match="PR #5 は、このリポジトリのブランチの PR ではない"):
             GhGitHub(tmp_path).pr_status(5)
     gh.answers[VIEW] = {**STATUS, "state": state}
     assert GhGitHub(tmp_path).pr_status(5).state is PrState(state)
@@ -266,7 +266,7 @@ def test_nothing_is_rerun_without_a_run_of_this_repository(
     gh: FakeGh, tmp_path: Path, rows: list[dict[str, Any]]
 ) -> None:
     gh.answers = {VIEW: {"headRefName": "runner/x"}, RUNS: {"workflow_runs": rows}}
-    with pytest.raises(ToolFailure, match="走らせ直す検査の実行が見つからない"):
+    with pytest.raises(ToolFailure, match="実行し直す検査の実行が見つからない"):
         _rerun(GhGitHub(tmp_path))
     assert [call[:2] for call in gh.calls] == [VIEW, RUNS]
 

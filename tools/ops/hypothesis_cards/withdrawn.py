@@ -4,7 +4,7 @@
 こと。終える操作は今の「このカードを終える」のままで、本モジュールは終わった後の印だけを扱う。
 
 - 一覧は `configs/runner/withdrawn_cards.yaml`。人間が PR の merge で承認する（定型 PR が変えられる
-  置き場の外）。ファイルが無ければ、取り下げたカードは無い。
+  保存先の外）。ファイルが無ければ、取り下げたカードは無い。
 - 相手から外すのは、一覧に載り、かつ報告の PR を出す前に人間が途中で終えた（`ended_midway`）
   カードと、その実験の戦略の宣言。両方を一緒に外す（片方だけ残ると、残った方に当たって落ちる）。
 - 宣言は、そのカードの版 1 と同じ規則の物だけを外す（`Released.covers`）。値だけを変えた改善の版は
@@ -53,18 +53,18 @@ __all__ = [
     "withdrawn_cards",
 ]
 
-#: 取り下げの一覧の置き場。
+#: 取り下げの一覧の保存先。
 WITHDRAWN_PATH: Final = "configs/runner/withdrawn_cards.yaml"
 #: 終わり方の名前だけで「報告の PR を出す前に人間が終えた」と分かる止まりの理由。人間の「止めて」は
-#: 起動待ち・前さばき待ち・分析中だけで受け付ける。再現が合わないカードは関門を通れないので、
-#: 報告の PR を出す段に進めない（D38 第13.2節）。
+#: 起動待ち・事前スクリーニング待ち・分析中だけで受け付ける。再現が合わないカードは関門を
+#: 通れないので、報告の PR を出す段に進めない（D38 第13.2節）。
 ENDED_BEFORE_REPORT_REASONS: Final = frozenset(
     {"HUMAN_CARD_STOP", "REPRO_ENV_MISMATCH", "REPRO_MISMATCH"}
 )
 #: 報告の PR を出した後にも起きうる（か、起きないと名前だけでは言い切れない）止まりの理由。名前の
 #: ほかに、報告の PR を出せなかった印（`_never_reported`）が要る。
-#: 2 つを合わせた並びと、実行器の `reasons.REASONS` との一致は試験で確かめる。機械の検査の棄却・
-#: 一巡の報告・審査・関門の不合格で終わったカードの名前は、どちらにも入れない。
+#: 2 つを合わせた並びと、Voyager Research Engine の `reasons.REASONS` との一致はテストで確かめる。
+#: 機械の検査の棄却・一巡の報告・審査・関門の不合格で終わったカードの名前は、どちらにも入れない。
 ENDED_ANYTIME_REASONS: Final = frozenset(
     {
         "AMBIGUOUS_RULE",
@@ -202,8 +202,8 @@ def _never_reported(view: RepoView, card_id: str, last_version: object) -> bool:
 
 def ended_midway(view: RepoView, card_id: str) -> bool:
     """報告の PR を出す前（終わり方が「報告済み」になる前）に、人間が途中で終えたカードか。
-    終わり方の記録の理由と最後の版で見る。まだ途中のカード・ほかの終わり方・印を読めないか、言い切れない
-    ときは `False`。"""
+    終わり方の記録の理由と最後の版で見る。まだ途中のカード・ほかの終わり方・印を読めないか、
+    言い切れないときは `False`。"""
     if view.read(_done_path(card_id)) is None or view.read(_taken_path(card_id)) is not None:
         return False
     path = f"{HYPOTHESES_DIR}/done/{card_id}.outcome.yaml"

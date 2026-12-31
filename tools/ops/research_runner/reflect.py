@@ -1,21 +1,24 @@
 """版のディレクトリの反映の規則（D37 §5.3.3、仮置き 52）。
 
-1 つの版のディレクトリに同時に書くのは 1 者（計算機の仕事か、Mac の実行器）。書き手は:
+1 つの版のディレクトリに同時に書くのは 1 者（計算機の仕事か、Mac の Voyager Research Engine）。
+書き手は:
 
-1. **控え**（`Baseline`）: 作業用の写しを取ってきた時点の正本の一覧（物の名前・ETag・SHA-256）。
+1. **記録**（`Baseline`）: 作業用の写しを取ってきた時点の正本の一覧（物の名前・ETag・SHA-256）。
 2. **反映の計画**（`ReflectPlan`）: 物ごとの「書く（新しい SHA-256）・消す」の並び。完成の印に
    なる記録（束縛の記録・結末記録・終了の印）は最後。退避の世代の付け替えは「新しい名前に書いて
    から古い名前を消す」（書く → 消す → 完成の印の順に並べる）。計画は反映の前にファイルに書く
-   （計算機の係は `jobs/<id>/reflect_plan.json`、Mac の実行器は `runs/runner/state/cloud/` の中）。
+   （計算機の係は `jobs/<id>/reflect_plan.json`、Mac の Voyager Research Engine は
+   `runs/runner/state/cloud/` の中）。
 3. **反映**（`apply_plan`）: 反映の前とやり直しのときに正本の一覧を読み、物ごとに「控えのまま」か
    「計画の操作を済ませた姿」のどちらかなら続ける（済んだ操作は飛ばす）。どちらでもない物が 1 つ
-   でもあれば何も書かずに `VersionDirConflict`（実行器はカードを `VERSION_DIR_CONFLICT` で止め、
-   停止に残す。D37 §5.6）。
-4. 計算機が反映の途中で消えたとき、実行器は `plan_progress` で計画と正本を照らす（すべて済み・
-   手つかず・途中・食い違い）。途中なら正本を変えずに `VERSION_DIR_CONFLICT`（D37 §5.3.3 の最後）。
+   でもあれば何も書かずに `VersionDirConflict`（Voyager Research Engine はカードを
+   `VERSION_DIR_CONFLICT` で止め、停止に残す。D37 §5.6）。
+4. 計算機が反映の途中で消えたとき、Voyager Research Engine は `plan_progress` で計画と正本を照らす
+   （すべて済み・手つかず・途中・食い違い）。途中なら正本を変えずに `VERSION_DIR_CONFLICT`
+   （D37 §5.3.3 の最後）。
 
-この部品は実行器の状態に依存せず、macOS の前提を入れない（計算機の係からも呼べる。D37 §11 の 1）。
-読むのは物の名前と識別だけで、中身は書くために写すだけ（開いて解釈しない）。
+この部品は Voyager Research Engine の状態に依存せず、macOS の前提を入れない（計算機の係からも
+呼べる。D37 §11 の 1）。読むのは物の名前と識別だけで、中身は書くために写すだけ（開いて解釈しない）。
 """
 
 from __future__ import annotations
@@ -61,9 +64,9 @@ COMPLETION_NAMES: Final = (
 )
 #: 正本に反映しない物（`console.log` は判定が出うるので上げない。D37 §5.2 の手順 7）。
 NEVER_REFLECTED: Final = frozenset({"console.log"})
-#: 物を別の名前へ移すとき（走らせ直しの退避）に、元を最後に消す物の順。起動の印 → 完成の印
+#: 物を別の名前へ移すとき（再実行の退避）に、元を最後に消す物の順。起動の印 → 完成の印
 #: （決まった順。終了コードが最後）。途中で止まっても、元の場所に終了コードが残る間は「同じ終了
-#: コードで終わった run」と読まれ、同じ判断（走らせ直しの退避）がもう一度当たって計画の続きを行う
+#: コードで終わった run」と読まれ、同じ判断（再実行の退避）がもう一度当たって計画の続きを行う
 #: （読み手が「起動したが終了コードが無い = プロセスが消えた」と取り違えない。D37 §5.3.6）。
 MOVE_LAST: Final = ("launch.json", *COMPLETION_NAMES)
 #: 計画の書式の版。
@@ -71,7 +74,7 @@ PLAN_SCHEMA: Final = 1
 
 
 class VersionDirConflict(Exception):
-    """正本が控えのままでも計画を済ませた姿でもない（書き手が 1 者の規則が崩れた疑い）。
+    """正本が記録のままでも計画を済ませた姿でもない（書き手が 1 者の規則が崩れた疑い）。
 
     `keys` は食い違った物の名前（版のディレクトリからの相対）。成績は含まない。
     """
@@ -84,7 +87,7 @@ class VersionDirConflict(Exception):
 
 @dataclass(frozen=True, slots=True)
 class Baseline:
-    """控え: 取ってきた時点の正本の一覧（名前 → (ETag, SHA-256)）。
+    """記録: 取ってきた時点の正本の一覧（名前 → (ETag, SHA-256)）。
 
     渡された辞書は作るときに複製して読み取り専用にする（計画を作った後に呼び手の辞書が変わっても、
     比べる基準が変わらない）。
@@ -145,7 +148,7 @@ class Step:
 
 @dataclass(frozen=True, slots=True)
 class ReflectPlan:
-    """反映の計画（控えと、順に並べた操作）。"""
+    """反映の計画（記録と、順に並べた操作）。"""
 
     prefix: str
     baseline: Baseline
@@ -197,7 +200,7 @@ def _ordered(puts: Mapping[str, str], deletes: Iterable[str]) -> tuple[Step, ...
     """書く（完成の印でないもの）→ 消す（完成の印でないもの）→ 完成の印を書く（決まった順）
     → 完成の印を消す（逆の順）。
 
-    完成の印を消すのは、すべての書く操作の後に置く。走らせ直しの退避で `search/` が
+    完成の印を消すのは、すべての書く操作の後に置く。再実行の退避で `search/` が
     `search.1/` へ移るとき、退避先の束縛の記録などを書いてから元の印を消すため（D37 §5.3.3 の
     「新しい名前に写してから古い名前を消す」。途中で止まっても元の記録を失わない）。
     """
@@ -248,10 +251,10 @@ def plan_from_working_copy(
     *,
     exclude: Callable[[str], bool] | None = None,
 ) -> ReflectPlan:
-    """作業用の写しと控えを比べて計画を作る（足した・変えた物を書き、無くなった物を消す）。
+    """作業用の写しと記録を比べて計画を作る（足した・変えた物を書き、無くなった物を消す）。
 
-    `console.log` は書きも消しもしない。`exclude` が真を返す名前（作業用の写しにだけ置いた道具の
-    ファイルなど）も同じ。控えの SHA-256 が分からない物は、中身が変わったものとして書く。
+    `console.log` は書きも消しもしない。`exclude` が真を返す名前（作業用の写しにだけ置いたツールの
+    ファイルなど）も同じ。記録の SHA-256 が分からない物は、中身が変わったものとして書く。
     """
 
     def kept(key: str) -> bool:
@@ -264,7 +267,8 @@ def plan_from_working_copy(
 
 
 def plan_files(prefix: str, baseline: Baseline, files: Mapping[str, bytes]) -> ReflectPlan:
-    """決まった物だけを書く計画（Mac の実行器の分析メモ・比較表など。消す物は無い）。"""
+    """決まった物だけを書く計画（Mac の Voyager Research Engine の分析メモ・比較表など。
+    消す物は無い）。"""
     puts = {
         check_key(key): sha256_hex(data)
         for key, data in files.items()
@@ -316,7 +320,7 @@ def _judge(target: VersionDir, plan: ReflectPlan) -> _Judged:
         elif present.sha256 is not None:
             finished = present.sha256 == step.sha256
         elif untouched:
-            # 控えのままの物（ETag が同じ）は、まだ書いていない。付記を読まなくてよい。
+            # 記録のままの物（ETag が同じ）は、まだ書いていない。付記を読まなくてよい。
             finished = False
         else:
             info = target.info(key)
@@ -331,7 +335,8 @@ def _judge(target: VersionDir, plan: ReflectPlan) -> _Judged:
 
 
 def plan_progress(target: VersionDir, plan: ReflectPlan) -> PlanProgress:
-    """計画がどこまで済んだか（計算機が反映の途中で消えたときの実行器の照らし。D37 §5.3.3）。"""
+    """計画がどこまで済んだか（計算機が反映の途中で消えたときの Voyager Research Engine の照らし。
+    D37 §5.3.3）。"""
     judged = _judge(target, plan)
     if judged.conflicts:
         return PlanProgress.CONFLICT
@@ -382,11 +387,12 @@ def apply_plan(
 
 
 def reflect_files(target: VersionDir, files: Mapping[str, bytes], plan_path: Path) -> ReflectResult:
-    """決まった物を正本に書く（Mac の実行器の書き込み。控え → 計画をファイルへ → 反映）。
+    """決まった物を正本に書く（Mac の Voyager Research Engine の書き込み。記録 → 計画をファイルへ
+    → 反映）。
 
-    控えは書く直前の正本の一覧（書く物は付記の SHA-256 まで読む）。計画は `plan_path` に残し、
+    記録は書く直前の正本の一覧（書く物は付記の SHA-256 まで読む）。計画は `plan_path` に残し、
     反映し終えたら消す。前の試みの計画が残っていて、同じ版のディレクトリに同じ物（名前と
-    SHA-256）を書くものなら、その計画（とその控え）で続ける（通信の途切れの後のやり直しで、自分の
+    SHA-256）を書くものなら、その計画（とその記録）で続ける（通信の途切れの後のやり直しで、自分の
     途中までの反映を食い違いと取り違えない。D37 §5.3.3）。
     """
     wanted = {check_key(key): sha256_hex(data) for key, data in files.items() if _reflected(key)}
@@ -425,10 +431,11 @@ def reflect_moves(target: VersionDir, moves: Mapping[str, str], plan_path: Path)
     """物を別の名前へ移す（退避の世代の付け替え。D37 §5.3.3「新しい名前に写して古い名前を消す」）。
 
     `moves` は元の名前 → 新しい名前（版のディレクトリからの相対）。元が無い物と、正本に反映しない物
-    （`console.log`。正本に無い）は飛ばす。計画はすべての「書く」の後にすべての「消す」を置く（途中で
-    止まっても、元を消すのは写し終えた後だけ）。元を消す順は `MOVE_LAST` の物を最後に（終了コードが
-    最後）。計画は `plan_path` に残し、反映し終えたら消す。前の試みの計画が残っていて同じ付け替え
-    （`resumable_moves`）なら、その計画で続ける（書く物の中身は、まだ残っている元から読む）。
+    （`console.log`。正本に無い）は飛ばす。計画はすべての「書く」の後にすべての「消す」を置く
+    （途中で止まっても、元を消すのは写し終えた後だけ）。元を消す順は `MOVE_LAST` の物を最後に
+    （終了コードが最後）。計画は `plan_path` に残し、反映し終えたら消す。前の試みの計画が残っていて
+    同じ付け替え（`resumable_moves`）なら、その計画で続ける（書く物の中身は、まだ残っている元から
+    読む）。
     """
     moves = _movable(moves)
     origin = {new_name: old_name for old_name, new_name in moves.items()}

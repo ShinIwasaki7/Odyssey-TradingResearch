@@ -1,25 +1,26 @@
-"""置き場の口（D37 §5.3.1、決定 21・24、仮置き 51）。
+"""保存先の口（D37 §5.3.1、決定 21・24、仮置き 51）。
 
 版のディレクトリ（`runs/experiments/<実験>/v<版>/`）などを、物の名前（`/` で区切った相対の名前）で
 読み書きする口と、その実装 2 つ:
 
 - **手元のディレクトリの実装**（`LocalStore`）: Mac のカード（仮置き 54）。いまの `runs/` をそのまま
   正本として読み書きする（名前の付け替え・排他の作成は手元のファイルの仕組みのまま）。
-- **S3 の実装**（`S3Store`）: AWS のカード。研究の置き場（S3。版の保持なし）を boto3 で呼ぶ
+- **S3 の実装**（`S3Store`）: AWS のカード。研究の保存先（S3。版の保持なし）を boto3 で呼ぶ
   （決定 20）。
 
 口の操作は、読む・中身の識別（ETag と SHA-256）・一覧・無ければ作る（排他）・書く・消す・移す
-（写してから元を消す）だけ。反映の規則（控えと計画。`VERSION_DIR_CONFLICT`）は `reflect`、
+（写してから元を消す）だけ。反映の規則（記録と計画。`VERSION_DIR_CONFLICT`）は `reflect`、
 作業用の写しは `workcopy` に置く。
 
-この口は実行器の状態（カードの状態・全体の状態）に依存せず、macOS の前提（`caffeinate`・`open`
-など）も入れない。計算機の係（Linux。実行器なし。D37 §5.2）からも同じ形で呼べる（D37 §11 の 1）。
+この口は Voyager Research Engine の状態（カードの状態・全体の状態）に依存せず、macOS の前提
+（`caffeinate`・`open` など）も入れない。計算機の係（Linux。Voyager Research Engine なし。
+D37 §5.2）からも同じ形で呼べる（D37 §11 の 1）。
 
-**キーの形**: 手元の実装はリポジトリの根（`--out` の基点）、S3 の実装は研究の置き場の根からの
-相対の名前。どちらでも版のディレクトリは `runs/experiments/<実験>/v<版>/` で同じ名前になる
-（D37 §4.3）。
+**キーの形**: 手元の実装はリポジトリのルートディレクトリ（`--out` の基点）、S3 の実装は研究の
+保存先のルートディレクトリからの相対の名前。どちらでも版のディレクトリは
+`runs/experiments/<実験>/v<版>/` で同じ名前になる（D37 §4.3）。
 
-**無い物と 403**: 研究の置き場の一覧の権限には名前の頭の条件が付いている
+**無い物と 403**: 研究の保存先の一覧の権限には名前の頭の条件が付いている
 （`odyssey_foundation.yaml` の `RunnerPolicy`）。そのため無い物を読む・頭を読む・写すと、404 で
 なく 403 が返りうる。S3 の実装は、403 のときに一覧でその名前を確かめ、一覧に無ければ「無い」、
 あれば（または一覧も届かなければ）「届かない」（`StoreUnavailable`）と読む。「無い」の判定は
@@ -60,12 +61,13 @@ __all__ = [
     "version_prefix",
 ]
 
-#: 研究の置き場の地域（D37 の決定 1: AWS の東京リージョン）。
+#: 研究の保存先の地域（D37 の決定 1: AWS の東京リージョン）。
 RESEARCH_STORE_REGION: Final = "ap-northeast-1"
 #: S3 の物の付記に置く中身の SHA-256 の名前（D37 §5.3.3「書く物には SHA-256 を物の付記として」）。
 SHA256_METADATA: Final = "sha256"
 #: S3 の実装が呼ぶ操作の一覧（D37 仮置き 61 の「決まったバケットの物の読み書き・一覧・消す」。
-#: 試験でこの一覧の外を呼ばないことを固定する）。計算機を起こす・消す操作は AWS の口（実装 PR 6）。
+#: テストでこの一覧の外を呼ばないことを固定する）。計算機を起こす・消す操作は AWS の口（実装 PR
+#: 6）。
 S3_OPERATIONS: Final = frozenset(
     {"get_object", "head_object", "put_object", "list_objects_v2", "delete_object", "copy_object"}
 )
@@ -87,10 +89,10 @@ def sha256_hex(data: bytes) -> str:
 
 
 class StoreUnavailable(ToolFailure):
-    """置き場に届かない・読めない・書けない（物が無いのとは分ける）。
+    """保存先に届かない・読めない・書けない（物が無いのとは分ける）。
 
-    実行器は道具の失敗（`ToolFailure`）として扱う。AWS のカードで「6 時間まで変化なしで待つ」
-    （D37 §5.3.5、仮置き 19）は外の仕事の扱いと一緒に実装 PR 6 で足す。
+    Voyager Research Engine はツールの失敗（`ToolFailure`）として扱う。AWS のカードで「6 時間まで
+    変化なしで待つ」（D37 §5.3.5、仮置き 19）は外の仕事の扱いと一緒に実装 PR 6 で足す。
     """
 
 
@@ -131,7 +133,7 @@ class ObjectInfo:
 
 
 class ObjectStore(Protocol):
-    """置き場の口（D37 §5.3.1。実物は `LocalStore` と `S3Store`）。"""
+    """保存先の口（D37 §5.3.1。実物は `LocalStore` と `S3Store`）。"""
 
     def read(self, key: str) -> bytes | None:
         """物の中身。無ければ `None`。届かない・読めなければ `StoreUnavailable`。"""
@@ -163,7 +165,8 @@ class ObjectStore(Protocol):
         ...
 
     def local_root(self) -> Path | None:
-        """手元のディレクトリの実装なら、その根（作業用の写しを作らずにそのまま渡せる）。"""
+        """手元のディレクトリの実装なら、そのルートディレクトリ（作業用の写しを作らずにそのまま
+        渡せる）。"""
         ...
 
 
@@ -314,7 +317,7 @@ class LocalStore:
 
 
 class S3Client(Protocol):
-    """研究の置き場の物を読み書きする口（boto3 の S3 の client が構造的に満たす）。"""
+    """研究の保存先の物を読み書きする口（boto3 の S3 の client が構造的に満たす）。"""
 
     def get_object(self, **kwargs: Any) -> Mapping[str, Any]: ...
 
@@ -330,11 +333,12 @@ class S3Client(Protocol):
 
 
 def research_store_client(*, profile: str | None, region: str = RESEARCH_STORE_REGION) -> S3Client:
-    """研究の置き場を読み書きする S3 の client を作る（D37 §4.4 の「鍵」。AWS はまだ呼ばない）。
+    """研究の保存先を読み書きする S3 の client を作る（D37 §4.4 の「鍵」。AWS はまだ呼ばない）。
 
-    `profile` を渡すとそのプロファイルの名乗りだけを使い（Mac の実行器専用の利用者。決定 18）、
-    `None` なら既定の名乗りの順（計算機の役割。鍵を置かない）。標準の再試行（3 回まで）と、接続
-    10 秒・読み 60 秒の時間の上限（試行台帳の置き場の client と同じ。実装 PR 4）。
+    `profile` を渡すとそのプロファイルの名乗りだけを使い（Mac の Voyager Research Engine 専用の
+    利用者。決定 18）、`None` なら既定の名乗りの順（計算機の役割。鍵を置かない）。
+    標準の再試行（3 回まで）と、接続 10 秒・読み 60 秒の時間の上限（試行台帳の保存先の client と
+    同じ。実装 PR 4）。
     """
     import boto3
     from botocore.config import Config
@@ -377,10 +381,10 @@ def _unavailable(what: str, error: BaseException) -> StoreUnavailable:
 
 @dataclass(frozen=True, slots=True)
 class S3Store:
-    """研究の置き場（S3）の実装（AWS のカード。D37 §4.3・§5.3）。
+    """研究の保存先（S3）の実装（AWS のカード。D37 §4.3・§5.3）。
 
-    `prefix` はバケットの中の根（既定は空。試験や案 2 で根をずらすため）。client は呼ぶときに
-    1 回だけ作る（`client_factory`）。
+    `prefix` はバケットの中のルートディレクトリ（既定は空。テストや案 2 でルートディレクトリ
+    をずらすため）。client は呼ぶときに 1 回だけ作る（`client_factory`）。
     """
 
     bucket: str
@@ -400,7 +404,7 @@ class S3Store:
         return f"{self.prefix}{check_key(key)}"
 
     def _listed(self, key: str) -> bool:
-        """その名前の物が一覧にあるか（読みが 403 だったときの確かめ。一覧も届かなければ
+        """その名前の物が一覧にあるか（読みが 403 だったときの検査。一覧も届かなければ
         `StoreUnavailable`）。名前の頭が同じほかの物より、その名前の物が先に並ぶ。"""
         from botocore.exceptions import BotoCoreError, ClientError
 
@@ -465,7 +469,7 @@ class S3Store:
             try:
                 response = self.client.list_objects_v2(**request)
             except (ClientError, BotoCoreError) as exc:
-                raise _unavailable(base or "(根)", exc) from exc
+                raise _unavailable(base or "(ルートディレクトリ)", exc) from exc
             for item in response.get("Contents", []) or []:
                 key = self._relative(str(item["Key"]))
                 if key.endswith("/"):
@@ -552,7 +556,7 @@ class S3Store:
 
 @dataclass(frozen=True, slots=True)
 class VersionDir:
-    """置き場の中の版のディレクトリ 1 つ（`prefix` は `runs/experiments/<実験>/v<版>`）。
+    """保存先の中の版のディレクトリ 1 つ（`prefix` は `runs/experiments/<実験>/v<版>`）。
 
     名前はこの版のディレクトリからの相対（`launch.json`・`search/ledger_execution.json` など）。
     """
@@ -605,16 +609,17 @@ class VersionDir:
 
 @dataclass(frozen=True, slots=True)
 class VersionStores:
-    """カードごとに版のディレクトリの置き場を選ぶ（D37 §5.3.1「カードの場所で実装を選ぶ」）。
+    """カードごとに版のディレクトリの保存先を選ぶ（D37 §5.3.1「カードの場所で実装を選ぶ」）。
 
-    - `local`: 手元のディレクトリ（リポジトリの根。Mac のカード）。
-    - `remote`: 研究の置き場（S3）。置かれていなければ（`None`）すべてのカードが手元。
+    - `local`: 手元のディレクトリ（リポジトリのルートディレクトリ。Mac のカード）。
+    - `remote`: 研究の保存先（S3）。置かれていなければ（`None`）すべてのカードが手元。
     - `is_remote`: カードの識別子 → AWS のカードか。カードの場所の固定
       （`configs/runner/compute.yaml` と `runs/runner/state/cloud/`。D37 §5.7、仮置き 34・62）は
       実装 PR 6 で足す。それまではすべて手元（本 PR の仮置き）。
-    - `workcopy_root`: 研究の置き場の作業用の写しの根（リポジトリの外。D37 仮置き 53）。
+    - `workcopy_root`: 研究の保存先の作業用の写しのルートディレクトリ（リポジトリの外。
+      D37 仮置き 53）。
     - `results_remote`: カードの識別子 → 版のディレクトリの正本を S3 に切り替えた Mac のカードか
-      （D40 §4.2 の正本の切り替え。実装 PR 4）。切り替えたカードも S3 を返す。研究の置き場が
+      （D40 §4.2 の正本の切り替え。実装 PR 4）。切り替えたカードも S3 を返す。研究の保存先が
       無ければ（`remote` が `None`）切り替えたカードも手元（D40 §8.6 の 4 (b)）。
     """
 
@@ -639,8 +644,9 @@ class VersionStores:
     def at_path(self, card_id: str | None, path: Path) -> VersionDir:
         """状態に残したパス（`card.run["version_dir"]`）の版のディレクトリ。
 
-        リポジトリの根の下なら、その相対の名前でカードの置き場を引く（S3 でも同じ名前。D37 §4.3）。
-        根の外のパス（試験など）は手元のディレクトリとして、そのパスを根にして扱う。
+        リポジトリのルートディレクトリの下なら、その相対の名前でカードの保存先を引く（S3 でも
+        同じ名前。D37 §4.3）。ルートディレクトリの外のパス（テストなど）は手元のディレクトリとして、
+        そのパスをルートディレクトリにして扱う。
         """
         try:
             relative = path.relative_to(self.local.root).as_posix()
