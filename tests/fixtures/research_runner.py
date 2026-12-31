@@ -1,17 +1,18 @@
-"""実行器（`tools.ops.research_runner`）の試験の人工の世界。
+"""Voyager Research Engine（`tools.ops.research_runner`）のテストの人工の世界。
 
-本物の run・GitHub・origin・作業役には触れない。git の履歴と GitHub の PR・issue を辞書で持つ偽物
-（`World`）と、偽のプロセス・包み・評価の基盤・作業役を組み、`Runner` に渡す。
+本物の run・GitHub・origin・エージェントには触れない。git の履歴と GitHub の PR・issue を辞書で持つ
+偽物（`World`）と、偽のプロセス・包み・評価の基盤・エージェントを組み、`Runner` に渡す。
 
-- 履歴の各コミットは、作業場（`tests.fixtures.hypothesis_cards.workspace` に試験用の第 5 版を置いた
-  もの）の上に重ねるファイルの辞書を持つ。台帳は空のファイルから始める（人工の行だけを足す）。
-- 偽の GitHub は、実行器が作った PR に CI の段（`tools.ops.runner_ci.cli.run_checks`）を本物の
-  まま当て、全部の検査が通れば必須の検査 2 つが合格したとする（作った 1 歩の中では CI の途中）。
-  実行器が merge を頼む（`request_merge`）と、読んだ head が PR の head と同じで検査が合格なら
-  merge のコミットの方式で main に入る（D33 の決定 1・2）。規則の評価の記録は、merge ごとに
+- 履歴の各コミットは、作業場（`tests.fixtures.hypothesis_cards.workspace` にテスト用の第 5 版を
+  置いたもの）の上に重ねるファイルの辞書を持つ。台帳は空のファイルから始める（人工の行だけを足す）。
+- 偽の GitHub は、Voyager Research Engine が作った PR に CI の段
+  （`tools.ops.runner_ci.cli.run_checks`）を本物のまま当て、全部の検査が通れば必須の検査 2 つが
+  合格したとする（作った 1 歩の中では CI の途中）。Voyager Research Engine が merge を頼む
+  （`request_merge`）と、読んだ head が PR の head と同じで検査が合格なら merge の
+  コミットの方式で main に入る（D33 の決定 1・2）。規則の評価の記録は、merge ごとに
   `World.rule_result`（既定 `pass`）を残す。
 - コメントと issue の行は、GitHub が付ける書き手の印（`author_association`。既定は持ち主）を持つ。
-  実行器が読む物は、本物の口と同じ関数（`github_rows`）で選ぶ。
+  Voyager Research Engine が読む物は、本物の口と同じ関数（`github_rows`）で選ぶ。
 - 台帳の行・カード・記録はすべて人工の値（成績・判定の値・価格を読まない・書かない）。
 """
 
@@ -93,7 +94,7 @@ FINAL = "research/final_validations.jsonl"
 LEDGERS = (TRIAL, REVIEW, FINAL)
 START = datetime(2026, 11, 24, 1, 0, tzinfo=UTC)  # 月曜 10:00 JST
 
-#: 回復と merge の試験が共有する人間の口のカード（`_inject` が使う。D35 の PR 2-3 で寄せた）。
+#: 回復と merge のテストが共有する人間の口のカード（`_inject` が使う。D35 の PR 2-3 で寄せた）。
 CARD_ID = "h-20261120-dual-ema"
 EXPERIMENT = "c_h20261120_dual_ema_gbpusd"
 QUEUE = f"research/hypotheses/queue/{CARD_ID}.yaml"
@@ -105,8 +106,8 @@ NAME_ONLY = b"{}"
 
 
 def origin_outcome(commit: str | None, **changes: Any) -> bytes:
-    """元の計算の結末の記録の人工の写し（実行器が再現の起動の前に読む項目だけ。D56 §4.1 の
-    2026-12-28 の注記）。"""
+    """元の計算の結末の記録の人工の写し（Voyager Research Engine が再現の起動の前に読む項目だけ。
+    D56 §4.1 の 2026-12-28 の注記）。"""
     data = {
         "git_commit": commit,
         "git_dirty": False,
@@ -138,22 +139,23 @@ class FakePr:
     forced_fail: int = 0
     reruns: int = 0
     merge_commit: str | None = None
-    #: 作った時刻（同じ 1 歩の中では CI が走っている途中とする）。
+    #: 作った時刻（同じ 1 歩の中では CI がまだ実行中とする）。
     created_at: datetime | None = None
-    #: 必須の検査の読みを試験が決める（`None` なら CI の結果から作る）。
+    #: 必須の検査の読みをテストが決める（`None` なら CI の結果から作る）。
     required: tuple[tuple[str, RequiredCheck], ...] | None = None
-    #: 検査の一覧（`statusCheckRollup` の形）を試験が決める（本物の読み方に当てる）。
+    #: 検査の一覧（`statusCheckRollup` の形）をテストが決める（本物の読み方に当てる）。
     rollup: list[dict[str, Any]] | None = None
     #: merge の頼みを GitHub が拒む文（`None` なら受ける）。
     merge_refusal: str | None = None
-    #: フォーク（ほかのリポジトリ）の枝か・向き先の枝。
+    #: フォーク（ほかのリポジトリ）のブランチか・向き先のブランチ。
     fork: bool = False
     target: str = "main"
-    #: 枝の名前で引いた検査の実行の、枝のあるリポジトリの番号（1 がこのリポジトリ。新しい順）。
+    #: ブランチの名前で引いた検査の実行の、ブランチのあるリポジトリの番号（1 がこのリポジトリ。
+    #: 新しい順）。
     run_repositories: tuple[int, ...] = (1,)
 
     def row(self) -> dict[str, Any]:
-        """GitHub の PR の一覧の 1 行（実行器が読む欄だけ）。"""
+        """GitHub の PR の一覧の 1 行（Voyager Research Engine が読む欄だけ）。"""
         return {
             "number": self.number,
             "head": {"ref": self.branch, "repo": {"id": 2 if self.fork else 1}},
@@ -170,11 +172,12 @@ class FakeComment:
     created_at: str
     #: 書き手の印（`None` は印の無い行）。
     association: str | None = "OWNER"
-    #: 実行器が書いたか（試験が人間の書き込みと分けるための印。GitHub の応答には無い）。
+    #: Voyager Research Engine が書いたか（テストが人間の書き込みと分けるための印。GitHub の応答には
+    #: 無い）。
     by_runner: bool = False
 
     def row(self) -> dict[str, Any]:
-        """GitHub のコメントの一覧の 1 行（実行器が読む欄だけ）。"""
+        """GitHub のコメントの一覧の 1 行（Voyager Research Engine が読む欄だけ）。"""
         fields = {"id": int(self.identifier), "body": self.body, "created_at": self.created_at}
         return _marked(fields, self.association)
 
@@ -191,7 +194,7 @@ class FakeIssue:
     association: str | None = "OWNER"
 
     def row(self) -> dict[str, Any]:
-        """GitHub の issue の一覧の 1 行（実行器が読む欄だけ）。"""
+        """GitHub の issue の一覧の 1 行（Voyager Research Engine が読む欄だけ）。"""
         return _marked({"number": self.number, "title": self.title}, self.association)
 
 
@@ -223,9 +226,10 @@ def _changes(base: Mapping[str, bytes], head: Mapping[str, bytes]) -> tuple[Chan
 
 
 def _put_mac_compute(root: Path) -> None:
-    """`root` の計算の場所の設定を `place: mac`・研究の置き場なしにし、D40 で足した 2 つの項目
+    """`root` の計算の場所の設定を `place: mac`・研究の保存先なしにし、D40 で足した 2 つの項目
     （振り分けの決まり `auto`・写しの項目 `aws.mirror_mac_results`。実装 PR 5 で出荷ファイルに
-    入った）をキーごと消す（ほかの値はそのまま）。試験が書かれたときの形（写しは偽）から始める。"""
+    入った）をキーごと消す（ほかの値はそのまま）。テストが書かれたときの形（写しは偽）から
+    始める。"""
     path = root / COMPUTE_PATH
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
     data["place"] = "mac"
@@ -263,7 +267,7 @@ def _put_fake_spread_table(workspace_root: Path, tables: Path) -> str:
 
 
 class World:
-    """偽の origin・GitHub・主の作業木・実行用の作業木。"""
+    """偽の origin・GitHub・メインの worktree・実行用の worktree。"""
 
     def __init__(self, root: Path, clock: FakeClock) -> None:
         self.clock = clock
@@ -273,23 +277,24 @@ class World:
         self.spread_tables = root / "fake_spread_tables"
         self.spread_table = _put_fake_spread_table(self.workspace, self.spread_tables)
         # 口ごとの上限の設定（決定 256）は、リポジトリの通しの値を写さず「設定なし」（上限なし。
-        # いまの動き）から始める。上限を確かめる試験は `put_on_main` で main に置く。
+        # いまの動き）から始める。上限を確かめるテストは `put_on_main` で main に置く。
         (self.workspace / INTAKE_PATH).unlink(missing_ok=True)
         # 計算の場所の設定（D37 §5.7）は、リポジトリの値（place: aws）を写さず、切り替えの前の
-        # Mac の形（写しの place を mac・研究の置き場なしに置き換えたもの）から始める。AWS の
-        # カードを確かめる試験は `put_on_main` で main に AWS の設定を置く。
+        # Mac の形（写しの place を mac・研究の保存先なしに置き換えたもの）から始める。AWS の
+        # カードを確かめるテストは `put_on_main` で main に AWS の設定を置く。
         _put_mac_compute(self.workspace)
-        # 比較の基準の定義（D45。実装 A-2 で実行器が読む）は、リポジトリの値を写さず
-        # 「定義なし」（基準を作らない。A-2 の前の動き）から始める。基準を確かめる試験は
-        # `put_on_main` で main に定義を置く。
+        # 比較の基準の定義（D45。実装 A-2 で Voyager Research Engine が読む）は、
+        # リポジトリの値を写さず「定義なし」（基準を作らない。A-2 の前の動き）から始める。基準を
+        # 確かめるテストは `put_on_main` で main に定義を置く。
         shutil.rmtree(self.workspace / "configs" / "baselines", ignore_errors=True)
-        # 本物の基準の事前登録（実行器の定型 PR が足す `baseline_` で始まる実験設定）も写さない。
-        # 写すと、本物の基準が 1 本でも入った後は「基準がまだ無い」から始める試験が成り立たない。
+        # 本物の基準の事前登録（Voyager Research Engine の定型 PR が足す `baseline_` で始まる
+        # 実験設定）も写さない。写すと、本物の基準が 1 本でも入った後は「基準がまだ無い」から始める
+        # テストが成り立たない。
         for baseline in (self.workspace / EXPERIMENTS_DIR).glob(f"{EXPERIMENT_PREFIX}*.yaml"):
             baseline.unlink()
-        # 前さばきの設定（D46。実装 PR 4 で実行器が読む）も、リポジトリの値を写さず「設定なし」
-        # （前さばきをしない。実装 PR 4 の前の動き）から始める。前さばきを確かめる試験は
-        # `put_on_main` で main に設定を置く。
+        # 事前スクリーニングの設定（D46。実装 PR 4 で Voyager Research Engine が読む）も、リポジトリ
+        # の値を写さず「設定なし」（事前スクリーニングをしない。実装 PR 4 の前の動き）から始める。
+        # 事前スクリーニングを確かめるテストは `put_on_main` で main に設定を置く。
         (self.workspace / SCREENING_CONFIG_PATH).unlink(missing_ok=True)
         self.base = DirView(self.workspace)
         self.repo = root / "repo"
@@ -310,9 +315,10 @@ class World:
         self.exec_head = self.main
         self.main_head = self.main
         self.main_clean = True
-        #: 実行器の merge の頼み（PR の番号・head）。
+        #: Voyager Research Engine の merge の頼み（PR の番号・head）。
         self.merge_calls: list[tuple[int, str]] = []
-        #: 閉じた出来事のあった PR の番号（人間・実行器のどちらが閉じても）。
+        #: 閉じた出来事のあった PR の番号（人間・Voyager Research Engine の
+        #: どちらが閉じても）。
         self.closed_events: set[int] = set()
         #: 規則の評価の記録（merge のコミット → 結果）と、次の merge に付ける結果。
         self.rule_results: dict[str, str] = {}
@@ -327,7 +333,7 @@ class World:
         self.before_repro_floor: set[str] = set()
         #: コミット → 偽の git が答える要約値（無ければ `SOURCE`）。
         self.sources: dict[str, SourceDigests] = {}
-        #: 再現の作業木の名前 → コミット。作れない・消せないときの理由の文（`None` はできる）。
+        #: 再現の worktree の名前 → コミット。作れない・消せないときの理由の文（`None` はできる）。
         self.repro_trees: dict[str, str] = {}
         self.repro_checkout_error: str | None = None
         self.repro_discard_error: str | None = None
@@ -393,7 +399,8 @@ class World:
         return number
 
     def push(self, branch: str, commit: str) -> None:
-        """枝を `commit` に置く。その枝の開いた PR は head が変わり、検査が始めから走る。"""
+        """ブランチを `commit` に置く。そのブランチの開いた PR は head が変わり、検査が始めから実行
+        される。"""
         self.branches[branch] = commit
         for pr in self.prs.values():
             if (pr.branch, pr.fork, pr.state) == (branch, False, PrState.OPEN):
@@ -446,7 +453,7 @@ class World:
             self.rule_results[self.main] = self.rule_result
 
     def close(self, number: int) -> None:
-        """PR を閉じる（人間か実行器）。"""
+        """PR を閉じる（人間か Voyager Research Engine）。"""
         self.prs[number].state = PrState.CLOSED
         self.closed_events.add(number)
 
@@ -509,7 +516,7 @@ class FakeGit:
         }
 
     def card_first_seen(self, ref: str, card_ids: Sequence[str]) -> dict[str, int]:
-        """置き場を問わない初めて現れた時刻（3 つのパスのうち最も早いもの。D47 §5.3）。"""
+        """保存先を問わない初めて現れた時刻（3 つのパスのうち最も早いもの。D47 §5.3）。"""
         found: dict[str, int] = {}
         for card_id in card_ids:
             times = [
@@ -626,7 +633,8 @@ class FakeGitHub:
         existing = own_pulls((pr.row() for pr in opened), branch)
         if existing:
             return existing[0]
-        # GitHub は、同じ枝から同じ向き先の 2 本目と、main に無いコミットを持たない枝を断る。
+        # GitHub は、同じブランチから同じ向き先の 2 本目と、main に無いコミットを持たないブランチを
+        # 断る。
         if any(not pr.fork for pr in opened):
             raise ToolFailure(f"gh pr create: a pull request for branch {branch} already exists")
         if world.branches[branch] in world.ancestors(world.main):
@@ -638,7 +646,7 @@ class FakeGitHub:
     def pr_status(self, number: int) -> PullStatus:
         pr = self.world.prs[number]
         if pr.fork:
-            raise ToolFailure(f"PR #{number} は、このリポジトリの枝の PR ではない")
+            raise ToolFailure(f"PR #{number} は、このリポジトリのブランチの PR ではない")
         running = pr.created_at == self.world.clock.now() and pr.state is PrState.OPEN
         passing = pr.ci_ok and pr.forced_fail == 0
         if running:
@@ -708,7 +716,7 @@ class FakeGitHub:
         pr = self.world.prs[number]
         here = {"id": 1}
         rows = [{"head_repository": {"id": one}, "repository": here} for one in pr.run_repositories]
-        recent_own_runs(rows)  # 1 本も無ければ道具の失敗
+        recent_own_runs(rows)  # 1 本も無ければツールの失敗
         pr.reruns += 1
         if pr.forced_fail:
             pr.forced_fail -= 1
@@ -879,7 +887,7 @@ class FakeWrapper:
         return 0
 
     def append_lines(self, count: int) -> None:
-        """実行用の作業木の試行台帳に人工の行を `count` 行足す（`experiment run` の代わり）。"""
+        """実行用の worktree の試行台帳に人工の行を `count` 行足す（`experiment run` の代わり）。"""
         path = self.world.exec_dir / TRIAL
         current = len(path.read_bytes().splitlines())
         path.write_bytes(trial_ledger(current + count))
@@ -907,7 +915,7 @@ class FakeEvaluation:
     declaration: bool = False
     bindings: dict[str, Binding] = field(default_factory=dict)
     prepare_calls: int = 0
-    #: 台帳の確かめに渡した `--out`（置き場の口の試験が見る。D37 §5.3.4）。
+    #: 台帳の検査に渡した `--out`（保存先の口のテストが見る。D37 §5.3.4）。
     ledger_outs: list[Path] = field(default_factory=list)
 
     def ledger_check(self, worktree: Path, out: Path) -> int:
@@ -934,7 +942,7 @@ class FakeEvaluation:
 
 @dataclass
 class FakeWorkers:
-    """作業役の偽物: 役ごとに台本の出力を順に返す（起動の後、最初の様子の読みで終わる）。"""
+    """エージェントの偽物: 役ごとに台本の出力を順に返す（起動の後、最初の様子の読みで終わる）。"""
 
     script: dict[str, list[WorkerPoll]] = field(default_factory=dict)
     launched: list[WorkerRequest] = field(default_factory=list)
@@ -952,8 +960,9 @@ class FakeWorkers:
             and not self.script.get("ideator")
             and "ideator" not in self.hold
         ):
-            # 台本の無い発想役は「定義が無い」（起動の印を残さない）。作業役は同時に 1 つまで
-            # （D25 §4.4）なので、走り続ける発想役がカードの作業役を待たせないようにする。
+            # 台本の無い発想役は「定義が無い」（起動の印を残さない）。エージェントは同時に
+            # 1 つまで（D25 §4.4）なので、実行が終わらない発想役がカードのエージェントを待たせない
+            # ようにする。
             raise WorkerUnavailable("試験: 発想役の台本が無い")
         if (
             request.role == "figure_writer"
@@ -961,7 +970,8 @@ class FakeWorkers:
             and "figure_writer" not in self.hold
         ):
             # 台本の無い図の書き手も「定義が無い」（D41 §4.8。起動の印を残さず、図の作成の
-            # 失敗として数えられる）。走り続ける図の書き手がほかの作業役を待たせないようにする。
+            # 失敗として数えられる）。実行が終わらない図の書き手がほかのエージェントを
+            # 待たせないようにする。
             raise WorkerUnavailable("試験: 図の書き手の台本が無い")
         self.launched.append(request)
 
@@ -991,7 +1001,7 @@ class FakeGate:
 
 @dataclass
 class Rig:
-    """試験の 1 つの世界（偽物の組と、毎回作り直す実行器）。"""
+    """テストの 1 つの世界（偽物の組と、毎回作り直す Voyager Research Engine）。"""
 
     world: World
     clock: FakeClock
@@ -1002,9 +1012,9 @@ class Rig:
     workers: FakeWorkers
     gate: FakeGate
     github: FakeGitHub
-    #: 版のディレクトリの置き場の選び方（`None` は手元だけ。D37 §5.3、実装 PR 5）。
+    #: 版のディレクトリの保存先の選び方（`None` は手元だけ。D37 §5.3、実装 PR 5）。
     stores: VersionStores | None = None
-    #: AWS の計算機の口と試行台帳の置き場の口（`None` はいまの動き。D37 §5.1・§5.4.3、実装 PR 6）。
+    #: AWS の計算機の口と試行台帳の保存先の口（`None` はいまの動き。D37 §5.1・§5.4.3、実装 PR 6）。
     cloud: CloudPorts | None = None
     ledger: LedgerSource | None = None
 
@@ -1019,7 +1029,7 @@ class Rig:
 
     @property
     def pending_file(self) -> Path:
-        """人工の判定待ちの控え（本物の `~/odyssey_d50_seen/` は読まない）。"""
+        """人工の判定待ちの記録（本物の `~/odyssey_d50_seen/` は読まない）。"""
         return self.world.repo.parent / "seen" / "pending_judgments.md"
 
     def runner(self) -> Runner:
@@ -1040,7 +1050,7 @@ class Rig:
         return Runner(self.paths, ports)
 
     def step(self, minutes: float = 5) -> tuple[str, ...]:
-        """5 分進めて「1 歩」（実行器は毎回作り直す。状態はファイルから読む）。"""
+        """5 分進めて「1 歩」（Voyager Research Engine は毎回作り直す。状態はファイルから読む）。"""
         self.clock.advance(minutes=minutes)
         return self.runner().step().notes
 
@@ -1071,22 +1081,23 @@ def make_rig(root: Path) -> Rig:
         gate=FakeGate(),
         github=FakeGitHub(world),
     )
-    # 行の無い控えを先に置く（D50 §5.5。無いことは異常で、最終検証が始まらない）。
+    # 行の無い記録を先に置く（D50 §5.5。無いことは異常で、最終検証が始まらない）。
     rig.pending_file.parent.mkdir(parents=True, exist_ok=True)
     rig.pending_file.touch()
     return rig
 
 
-# --- 回復・ディスク・merge の試験が共有する補助（D35 の PR 2-3） ---------------------------------
+# --- 回復・ディスク・merge のテストが共有する補助（D35 の PR 2-3） -------------------------------
 
 
 class _Crash(BaseException):
-    """実行器のプロセスが途中で止まった（`ToolFailure` ではない）。"""
+    """Voyager Research Engine のプロセスが途中で止まった（`ToolFailure` ではない）。"""
 
 
 @contextmanager
 def _kill(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[], None]]:
-    """呼ぶと「実行器が止まった」になる関数を渡す。止まった後の状態の保存はすべて捨てる。"""
+    """呼ぶと「Voyager Research Engine が止まった」になる関数を渡す。止まった後の状態の保存は
+    すべて捨てる。"""
     killed = {"on": False}
     save_card, save_global = StateStore.save_card, StateStore.save_global
 
@@ -1109,7 +1120,7 @@ def _kill(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[], None]]:
 
 
 def open_global_reasons(rig: Rig, *identifiers: str) -> None:
-    """全体の理由の並びに、問いの issue の無い理由を足す（範囲の試験。D40 §3.3、実装 PR 2）。
+    """全体の理由の並びに、問いの issue の無い理由を足す（範囲のテスト。D40 §3.3、実装 PR 2）。
 
     issue が無いので答えは読まれない。`CLOUD_BUDGET` は開いた月の間、`HUMAN_PAUSE` は答えが
     来るまで、自動では外れない。

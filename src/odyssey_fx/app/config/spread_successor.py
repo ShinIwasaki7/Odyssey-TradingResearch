@@ -1,8 +1,8 @@
 """最終検証が使う幅の表の後継の版の指し示し（D50 第6.3.1節の B6。実装 PR 8）。
 
-置き場は `configs/spread/sealed_successor.yaml`（版管理）。最終検証が使う後継の版（封印の期間の分を
+保存先は `configs/spread/sealed_successor.yaml`（版管理）。最終検証が使う後継の版（封印の期間の分を
 足した表の版）の識別子を 1 つだけ書き、人間が PR の merge で承認する。形はスワップの指し示し
-（`app.config.swap_successor`）と同じ。版の中身の確かめは `app.spread_final` が行う。
+（`app.config.swap_successor`）と同じ。版の中身の検査は `app.spread_final` が行う。
 
 ファイルが無い・形が違うときは、幅の表を使う候補の固定も最終検証も、始まる前に止まる。
 """
@@ -18,7 +18,7 @@ from odyssey_fx.app.config.models import StrictModel, require_schema_version, va
 
 __all__ = ["SPREAD_SUCCESSOR_PATH", "load_spread_successor"]
 
-#: 指し示しのファイルの置き場（リポジトリの根からの相対パス）。
+#: 指し示しのファイルの保存先（リポジトリのルートディレクトリからの相対パス）。
 SPREAD_SUCCESSOR_PATH: Final = Path("configs") / "spread" / "sealed_successor.yaml"
 
 _SCHEMA_VERSION: Final = 1

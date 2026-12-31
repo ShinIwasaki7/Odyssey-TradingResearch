@@ -1,7 +1,7 @@
-"""CI の検査 4（作り直しの一致。PR 6 の `tools.ops.runner_ci`）に仮説カードの生成の道具を差し込んだ
-後の通しの試験（D25 §3.4 の 3・§6.3 の 4、決定 172。PR 6 の仮置き 11 を解いた）。
+"""CI の検査 4（作り直しの一致。PR 6 の `tools.ops.runner_ci`）に仮説カードの生成のツールを
+差し込んだ後の通しのテスト（D25 §3.4 の 3・§6.3 の 4、決定 172。PR 6 の仮置き 11 を解いた）。
 
-人工のカードから本物の生成の道具で事前登録を作り、事前登録の定型 PR の入力（基点と先頭の時点）を
+人工のカードから本物の生成のツールで事前登録を作り、事前登録の定型 PR の入力（基点と先頭の時点）を
 組み立てて、PR 6 の 8 項目の検査を `REGENERATOR`（= `regenerate`）で当てる。生成物を 1 バイト
 変えると検査 4 が落ちる。成績も snapshot も読まない。
 """
@@ -22,7 +22,7 @@ from tools.ops.runner_ci.model import CheckInput, Status
 CARD_ID = "a-20261120-dual-ema"
 QUEUE = f"research/hypotheses/queue/{CARD_ID}.yaml"
 TAKEN = f"research/hypotheses/taken/{CARD_ID}.yaml"
-#: 生成の道具が読む設定（登録簿・研究ポリシー・型板）。
+#: 生成のツールが読む設定（登録簿・研究ポリシー・型板）。
 _INPUTS = (
     "configs/policies/research/registry.yaml",
     "configs/policies/research/research_policy_v7.yaml",

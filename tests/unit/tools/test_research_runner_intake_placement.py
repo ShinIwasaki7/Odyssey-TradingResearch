@@ -1,14 +1,16 @@
-"""取り出しのときの振り分け（D40 §3.1、実装 PR 3）を、組み立てた実行器で試す。
+"""取り出しのときの振り分け（D40 §3.1、実装 PR 3）を、組み立てた Voyager Research Engine で
+試す。
 
-- 組み立てた実行器（`cli.build_runner` と同じ配線）を通す流れ（D40 §8.3 の流れ (1)〜(4)）。
-- D40 §3.1.3 の判定の表の全行が、実行器を通しても表どおりの場所・理由になること（行 9 は設定の
-  形の道具の失敗）。
+- 組み立てた Voyager Research Engine（`cli.build_runner` と同じ配線）を通す流れ（D40 §8.3 の
+  流れ (1)〜(4)）。
+- D40 §3.1.3 の判定の表の全行が、Voyager Research Engine を通しても表どおりの場所・理由に
+  なること（行 9 は設定の形のツールの失敗）。
 - 場所の記録の監査の項目（§3.1.4、仮置き 4）。いまの形の記録もいまと同じに読む。
 - `place: mac`・`place: aws` のときは判定を呼ばず、いまと同じ動き（行 10・11）。
-- Mac の起動の前のデータの確かめ（§3.6、仮置き 5。`auto` で Mac に固定したカードだけ）。
+- Mac の起動の前のデータの検査（§3.6、仮置き 5。`auto` で Mac に固定したカードだけ）。
 - 表示（§3.5、仮置き 6）: `status` のカードの行・止まりの問いの背景・週の要約・`card_taken`。
 
-データはすべて人工。AWS を呼ばない（計算機・置き場・台帳の口は偽物）。
+データはすべて人工。AWS を呼ばない（計算機・保存先・台帳の口は偽物）。
 """
 
 from __future__ import annotations
@@ -67,14 +69,14 @@ pytestmark = pytest.mark.repo_inputs(
     "docs/design/time_rules/",
 )
 
-#: 2 枚目の待ち行列のカード（人工。CARD_ID より新しい）。
+#: 仮説カードキューの 2 枚目のカード（人工。CARD_ID より新しい）。
 SECOND = card_data(symbol="AUDUSD", title="mac-side", created_at="2026-11-21T03:00:00Z")
 SECOND_ID = str(SECOND["id"])
 SECOND_QUEUE = f"research/hypotheses/queue/{SECOND_ID}.yaml"
 
 
 def _auto_yaml(**aws_changes: object) -> bytes:
-    """`place: auto` の設定（出荷ファイルの写しの AWS の項目・研究の置き場は偽物の名前）。"""
+    """`place: auto` の設定（出荷ファイルの写しの AWS の項目・研究の保存先は偽物の名前）。"""
     data = yaml.safe_load(_aws_yaml(**aws_changes))
     data["place"] = "auto"
     data["auto"] = {"rule": RULE_AWS_FIRST}
@@ -87,18 +89,18 @@ def _place_yaml(place: str) -> bytes:
     return yaml.safe_dump(data).encode("utf-8")
 
 
-# --- 組み立てた実行器（`cli.build_runner` の配線） -----------------------------------------------
+# --- 組み立てた Voyager Research Engine（`cli.build_runner` の配線） -----------------------------
 #
-# 研究の置き場の口・AWS の口・台帳の口は `cli.build_runner` の配線をそのまま使い、git・GitHub・
-# 起動・作業役などの口だけを試験の偽物に替える（実装 PR 2 の試験と同じ形。差し替えの口は
+# 研究の保存先の口・AWS の口・台帳の口は `cli.build_runner` の配線をそのまま使い、git・GitHub・
+# 起動・エージェントなどの口だけをテストの偽物に替える（実装 PR 2 のテストと同じ形。差し替えの口は
 # 増やさない）。
 
 
 def _assembled(
     world: AwsWorld, monkeypatch: pytest.MonkeyPatch, compute: bytes
 ) -> Callable[..., tuple[str, ...]]:
-    """`compute` を `origin/main` の設定に置き、1 歩ごとに `cli.build_runner` で実行器を組み立てて
-    1 歩進める関数を返す。"""
+    """`compute` を `origin/main` の設定に置き、1 歩ごとに `cli.build_runner` で
+    Voyager Research Engine を組み立てて 1 歩進める関数を返す。"""
     rig = world.rig
     rig.world.put_on_main({COMPUTE_PATH: compute})
 
@@ -197,7 +199,7 @@ def _put_card(rig: Rig, card_id: str, phase: str, place: str | None, **fields: A
 
 
 def _waiting_c3(rig: Rig, card_id: str, place: str | None) -> None:
-    """起動待ち（C3）のまま動かないカード（走らせ直しの時刻を先に置く。人工）。"""
+    """起動待ち（C3）のまま動かないカード（再実行の時刻を先に置く。人工）。"""
     later = format_time(rig.clock.now() + timedelta(days=60))
     _put_card(rig, card_id, "C3", place, run={"version": 1, "retry_after": later})
 
@@ -231,7 +233,7 @@ def _mac_card_for_review(rig: Rig, card_id: str) -> None:
 def _place_local_data(
     snapshots_root: Path, snapshots: set[str], swaps: set[str], *, series: tuple[str, ...]
 ) -> None:
-    """手元の置き場に人工の snapshot（`manifest.json` と系列ごとの研究期間の区分のディレクトリ）と
+    """手元の保存先に人工の snapshot（`manifest.json` と系列ごとの研究期間の区分のディレクトリ）と
     スワップの値の版（`manifest.json` と `table.csv`）を名前だけ置く（中身は読まれない）。"""
     for name in snapshots:
         folder = snapshots_root / name
@@ -247,7 +249,7 @@ def _place_local_data(
 
 
 def _snapshots_for(rig: Rig, card_id: str, version: int) -> None:
-    """カードのその版の実験設定が読む snapshot とスワップの値の版を、手元の置き場に名前だけ置く。
+    """カードのその版の実験設定が読む snapshot とスワップの値の版を、手元の保存先に名前だけ置く。
     幅の表は、起動の前の検査が SHA-256 を見るので、架空の表のファイルごと置く。"""
     experiment = str(rig.card(card_id)["experiment"])
     raw = rig.world.files(rig.world.main)[experiment_path(experiment, version)]
@@ -272,7 +274,7 @@ def _snapshots_for(rig: Rig, card_id: str, version: int) -> None:
         )
 
 
-# --- 組み立てた実行器を通す流れ（D40 §8.3 の流れ (1)〜(4)） -------------------------------------
+# --- 組み立てた Voyager Research Engine を通す流れ（D40 §8.3 の流れ (1)〜(4)） -------------------
 
 
 def test_the_assembled_runner_sends_cards_to_aws_then_to_the_mac_under_the_budget_stop(
@@ -301,7 +303,7 @@ def test_the_assembled_runner_sends_cards_to_aws_then_to_the_mac_under_the_budge
         "place": "aws",
         "reason": "aws_free",
     }
-    # (3) 今月の数えを上限より上にした後: AWS のカードは起こす前の確かめで予算の止まりに当たり
+    # (3) 今月の数えを上限より上にした後: AWS のカードは起こす前の検査で予算の止まりに当たり
     # C3 で待つ。同じ 1 歩で 2 枚目は Mac に固定（理由 budget_stop）され、Mac で起動する。
     _spend_a_lot(rig)
     rig.world.put_on_main({SECOND_QUEUE: card_bytes(SECOND)})
@@ -354,7 +356,7 @@ def test_the_assembled_runner_sends_a_card_to_the_mac_when_the_budget_has_no_roo
     assert not world.global_reasons()
 
 
-# --- 判定の表の全行を実行器で（D40 §3.1.3） --------------------------------------------------
+# --- 判定の表の全行を Voyager Research Engine で（D40 §3.1.3） --------------------------------
 
 
 def _row_world(
@@ -383,7 +385,7 @@ def _set_row(row: int, rig: Rig, world: AwsWorld) -> None:
     elif row == 7:  # AWS に空きなし、Mac の枠は空き、Mac の入口に起動待ちのカード
         _three_aws_cards(rig)
         _waiting_c3(rig, "h-20261104-mac-lane", None)
-    elif row == 8:  # この 1 歩で研究の置き場に届かない
+    elif row == 8:  # この 1 歩で研究の保存先に届かない
         world.client.fail("list_objects_v2", times=100)
 
 
@@ -436,8 +438,8 @@ def test_every_row_of_the_intake_table_through_the_runner(
 def test_rows_five_to_eight_name_their_reason_in_the_judgement(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """取り出さない行（5〜8）の理由は、実行器が作った入力で判定の関数が返す理由（記録は書かない
-    ので、判定の呼び出しを覗いて確かめる）。"""
+    """取り出さない行（5〜8）の理由は、Voyager Research Engine が作った入力で判定の関数が返す理由
+    （記録は書かないので、判定の呼び出しを覗いて確かめる）。"""
     seen: list[tuple[int, str]] = []
     decide = decide_place
     for row, expected in ((5, "aws_lane_busy"), (6, "mac_full"), (7, "mac_lane_busy")):
@@ -459,7 +461,7 @@ def test_rows_five_to_eight_name_their_reason_in_the_judgement(
     monkeypatch.setattr(runner_module, "decide_place", lambda *args: calls.append(args))
     notes = step()
     assert calls == [] and world.rig.state()["cards"] == []
-    assert any("研究の置き場に届かない" in note for note in notes)
+    assert any("研究の保存先に届かない" in note for note in notes)
 
 
 @pytest.mark.parametrize(
@@ -470,7 +472,7 @@ def test_rows_five_to_eight_name_their_reason_in_the_judgement(
 def test_row_nine_a_broken_setting_never_falls_back_to_the_mac(
     tmp_path: Path, auto: object
 ) -> None:
-    """行 9: 形が違う設定では取り出さない（道具の失敗。Mac に倒さない。D37 §5.8.1 の 1）。"""
+    """行 9: 形が違う設定では取り出さない（ツールの失敗。Mac に倒さない。D37 §5.8.1 の 1）。"""
     data = yaml.safe_load(_auto_yaml())
     if auto is None:
         del data["auto"]
@@ -479,7 +481,7 @@ def test_row_nine_a_broken_setting_never_falls_back_to_the_mac(
     world = _aws_world(tmp_path)
     world.rig.world.put_on_main({COMPUTE_PATH: yaml.safe_dump(data).encode("utf-8")})
     notes = world.rig.step()
-    assert any("道具の失敗" in note and "auto" in note for note in notes)
+    assert any("ツールの失敗" in note and "auto" in note for note in notes)
     assert world.rig.state()["cards"] == []
     assert not (world.rig.paths.cloud_dir / "places").exists()
     assert not world.rig.wrapper.launched
@@ -589,7 +591,7 @@ def test_the_fixed_places_add_no_held_note(
 def test_an_unreachable_step_with_an_empty_queue_writes_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """取り出せるカードが無い 1 歩は、届かなくても知らせを書かず、控えも残さない（PR3-8）。"""
+    """取り出せるカードが無い 1 歩は、届かなくても知らせを書かず、記録も残さない（PR3-8）。"""
     world, step = _row_world(tmp_path, monkeypatch, _auto_yaml())
     world.rig.world.put_on_main({QUEUE: None})
     world.client.fail("list_objects_v2", times=100)
@@ -616,7 +618,7 @@ def test_a_broken_hold_file_is_read_as_no_previous_reason(
 def test_a_hold_file_that_cannot_be_written_never_stops_the_intake(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """控えを書けない（同じ名前のディレクトリがある）: 知らせを出して続ける。取り出しの段を
+    """記録を書けない（同じ名前のディレクトリがある）: 知らせを出して続ける。取り出しの段を
     落とさず、全体も止めず、Mac にも倒さない。待つ理由が無くなれば、いつもどおり取り出す。"""
     world, step = _row_world(tmp_path, monkeypatch, _auto_yaml())
     rig = world.rig
@@ -625,8 +627,8 @@ def test_a_hold_file_that_cannot_be_written_never_stops_the_intake(
     hold.mkdir(parents=True)
     notes = step()
     assert ["理由 mac_lane_busy" in note for note in _held(notes)] == [True]
-    assert any(note.startswith("控え（intake_hold.json。") for note in notes)
-    assert not any("道具の失敗" in note for note in notes)
+    assert any(note.startswith("記録（intake_hold.json。") for note in notes)
+    assert not any("ツールの失敗" in note for note in notes)
     assert CARD_ID not in rig.state()["cards"] and world.global_reasons() == []
     # 待つ理由が無くなった（Mac の入口のカードを外し、AWS に空きを戻した）: 取り出す。
     store = StateStore(rig.paths.state_dir)
@@ -643,7 +645,7 @@ def test_a_hold_file_that_cannot_be_written_never_stops_the_intake(
 def test_the_fixed_places_never_touch_the_hold_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, place: str
 ) -> None:
-    """`place: mac`・`aws` では控えの読み・書き・消しを一切しない（取り出せた 1 歩・待つカードが
+    """`place: mac`・`aws` では記録の読み・書き・消しを一切しない（取り出せた 1 歩・待つカードが
     無い 1 歩でも）。この PR だけを merge したときに、新しいファイル操作をしない。"""
 
     def refuse(self: Runner, ctx: Any, reason: str | None) -> None:
@@ -739,7 +741,7 @@ def test_the_place_record_keeps_todays_shape_and_reads_added_items(tmp_path: Pat
         store.place_of("h-broken")
 
 
-# --- Mac の起動の前のデータの確かめ（D40 §3.6、仮置き 5） --------------------------------------
+# --- Mac の起動の前のデータの検査（D40 §3.6、仮置き 5） --------------------------------------
 
 
 def _mac_card_launching(
@@ -825,7 +827,7 @@ CONFIG_SWAPS = {"3" * 64}
 def test_reproductions_and_reviews_of_an_auto_mac_card_check_the_local_data(
     tmp_path: Path, phase: str, fields: dict[str, Any], kind: str, with_data: bool
 ) -> None:
-    """元の実験の再現（版 1）と審査（いまの版）の Mac の起動の前にも、同じ確かめを当てる。"""
+    """元の実験の再現（版 1）と審査（いまの版）の Mac の起動の前にも、同じ検査を当てる。"""
     world = _auto_mac_card(tmp_path, phase, **fields)
     if with_data:
         _place_local_data(

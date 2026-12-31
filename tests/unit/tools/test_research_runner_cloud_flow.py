@@ -1,9 +1,9 @@
-"""実行器の外の仕事（D37 §5.1・§5.5〜§5.8、実装 PR 6）を、偽物の AWS の口と置き場の口で端から端まで
-試す。AWS を呼ばない。
+"""Voyager Research Engine の外の仕事（D37 §5.1・§5.5〜§5.8、実装 PR 6）を、偽物の AWS の口と
+保存先の口で端から端まで試す。AWS を呼ばない。
 
 - `place: mac`（この PR の既定）では、カードの場所は Mac に固定され、AWS の口に触れない。
 - `place: aws` のカードは、起動の印 → `launch.json` と仕事の書式 → 計算機を起こす → 印を拾う →
-  いまの終わりの拾い方、の順に進む。S3 の台帳は実行用の作業木に写り、いまの段 4 の流れで
+  いまの終わりの拾い方、の順に進む。S3 の台帳は実行用の worktree に写り、いまの段 4 の流れで
   コミットされる。
 - 時間の上限で消えた版・計算機が消えた版・準備ができないまま 70 分・届かない 6 時間・費用の上限・
   台数の上限・カードを終える・食い違いの印。
@@ -69,8 +69,8 @@ SHIPPED_COMPUTE = Path(__file__).resolve().parents[3].joinpath(COMPUTE_PATH).rea
 def _shipped_without_new_items() -> dict[str, Any]:
     """出荷ファイルの写しから、D40 で足した 2 つの項目（振り分けの決まり `auto`・写しの項目
     `aws.mirror_mac_results`。実装 PR 5 で出荷ファイルに入った）をキーごと消した設定。
-    下の土台は、この試験群が書かれたときの形（写しは偽）のまま。写しが真の場面は
-    Mac の結果の写しの試験で当てる。"""
+    下の土台は、このテスト群が書かれたときの形（写しは偽）のまま。写しが真の場面は
+    Mac の結果の写しのテストで当てる。"""
     import yaml
 
     data = yaml.safe_load(SHIPPED_COMPUTE)
@@ -81,7 +81,7 @@ def _shipped_without_new_items() -> dict[str, Any]:
 
 
 def _mac_yaml() -> bytes:
-    """出荷ファイルの写しを、切り替えの前の形（`place: mac`・研究の置き場なし・
+    """出荷ファイルの写しを、切り替えの前の形（`place: mac`・研究の保存先なし・
     D40 の新しい項目なし）に置き換えた設定。"""
     import yaml
 
@@ -91,7 +91,7 @@ def _mac_yaml() -> bytes:
     return yaml.safe_dump(data).encode("utf-8")
 
 
-#: 試験の中の Mac の設定（出荷ファイルの place・研究の置き場に依らない）。
+#: テストの中の Mac の設定（出荷ファイルの place・研究の保存先に依らない）。
 MAC_COMPUTE = _mac_yaml()
 
 
@@ -115,7 +115,8 @@ class FakeMachines:
     terminated: list[str] = field(default_factory=list)
     refuse: LaunchRefused | None = None
     unreachable: bool = False
-    #: 次の起こす呼び出しで、計算機は起きたが応答が失われる（実行器には届かない）。
+    #: 次の起こす呼び出しで、計算機は起きたが応答が失われる（Voyager Research Engine には
+    #: 届かない）。
     lose_response: bool = False
 
     def launch(self, request: LaunchRequest) -> str:
@@ -140,7 +141,7 @@ class FakeMachines:
         return tuple(self.by_job.get(job_id, []))
 
     def tagged(self) -> tuple[Machine, ...]:
-        """目印の計算機すべて（終わっていないもの。取り残しの確かめ。実装 PR 7）。"""
+        """目印の計算機すべて（終わっていないもの。取り残しの検査。実装 PR 7）。"""
         if self.unreachable:
             raise CloudUnavailable("偽物: 届かない")
         return tuple(
@@ -167,7 +168,7 @@ class FakeMachines:
 
 @dataclass
 class FakeLedger:
-    """試行台帳の置き場（S3）の偽物。"""
+    """試行台帳の保存先（S3）の偽物。"""
 
     data: bytes | None = b""
     unreachable: bool = False
@@ -291,7 +292,7 @@ def _aws_world(tmp_path: Path, **changes: object) -> AwsWorld:
     rig.cloud = CloudPorts(settings=settings.aws, machines=machines)
     ledger = FakeLedger()
     rig.ledger = ledger
-    # 現行の研究ポリシーの幅の表（架空）は、研究の置き場に写してあることにする（D37 §6.5.5）。
+    # 現行の研究ポリシーの幅の表（架空）は、研究の保存先に写してあることにする（D37 §6.5.5）。
     for name in ("manifest.json", "table.csv"):
         source = rig.world.spread_tables / rig.world.spread_table / name
         key = f"data/spread_tables/{rig.world.spread_table}/{name}"
@@ -307,7 +308,7 @@ def _to_c4(world: AwsWorld) -> None:
     raise AssertionError(f"C4 に入らない: {world.phase()} {world.reasons()}")
 
 
-# --- place: mac（切り替えの前の形。試験の中の Mac の設定） ------------------------------------
+# --- place: mac（切り替えの前の形。テストの中の Mac の設定） ----------------------------------
 
 
 def test_the_mac_setting_keeps_every_card_on_the_mac(tmp_path: Path) -> None:
@@ -368,7 +369,7 @@ def test_an_aws_run_launches_one_machine_and_comes_back_through_the_ledger(
     assert world.job()["state"] == "J5"
     assert world.phase() in {"C6", "C7"}
     assert world.rig.card(CARD_ID)["executions"]["1"]["execution"] == 1
-    # S3 の台帳の新しい行が実行用の作業木に写った（D37 §5.4.3）
+    # S3 の台帳の新しい行が実行用の worktree に写った（D37 §5.4.3）
     assert (world.rig.world.exec_dir / TRIAL).read_bytes() == trial_ledger(2)
 
 
@@ -376,7 +377,7 @@ def test_an_ancestor_check_failure_stops_only_the_aws_card(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """AWS の本番の起動の前に「祖先か」を見る git が失敗: 1 回やり直し、2 回目でカードを止めて問う
-    （AWS の起動の道具の失敗と同じ。決定 D46-U24）。答えの後は起動する。"""
+    （AWS の起動のツールの失敗と同じ。決定 D46-U24）。答えの後は起動する。"""
     world = _aws_world(tmp_path)
 
     def broken(self: FakeGit, first: str, second: str) -> bool:
@@ -421,7 +422,7 @@ def test_a_timed_out_run_fails_and_the_rerun_gets_a_longer_limit(tmp_path: Path)
         world.rig.step()
     second = f"{CARD_ID}-run-v1-a2"
     assert world.job(second)["time_limit_seconds"] == first_limit + estimate  # 仮置き 37
-    # 走らせ直しの前に包みのファイルを退避した（D25 §4.7）
+    # 再実行の前に包みのファイルを退避した（D25 §4.7）
     assert f"{VERSION_DIR}/runner_attempts/1/launch.json" in world.client.objects
 
 
@@ -463,7 +464,7 @@ def test_a_machine_never_ready_is_terminated_after_seventy_minutes(tmp_path: Pat
     world = _aws_world(tmp_path)
     _to_c4(world)
     world.rig.step(minutes=71)
-    assert world.machines.terminated  # e13: 実行器が消した
+    assert world.machines.terminated  # e13: Voyager Research Engine が消した
     assert world.job()["state"] == "J5"
 
 
@@ -854,8 +855,8 @@ def test_conversion_snapshots_are_fetched_too(tmp_path: Path) -> None:
 
 
 def test_review_rows_added_outside_the_runner_do_not_block_an_aws_review(tmp_path: Path) -> None:
-    """実行器の外で審査台帳の行が main に入っても、安全な早送りの後に審査を起こす
-    （Codex 5 巡目）。"""
+    """Voyager Research Engine の外で審査台帳の行が main に入っても、安全な早送りの後に審査を
+    起こす（Codex 5 巡目）。"""
     world = _aws_card(tmp_path, "C10", reservations=["review"], checks={"gate_passed": True})
     world.rig.world.put_on_main({REVIEW_LEDGER: review_ledger(1)})
     world.rig.step()
@@ -905,12 +906,12 @@ def test_a_failed_status_with_exit_code_zero_is_a_run_failure(tmp_path: Path) ->
 
 
 def test_a_done_mark_without_status_is_a_tool_failure(tmp_path: Path) -> None:
-    """`status` の無い・知らない値の印は読めない印（道具の失敗）。その版の失敗にも成功にも
+    """`status` の無い・知らない値の印は読めない印（ツールの失敗）。その版の失敗にも成功にも
     しない。"""
     world = _aws_world(tmp_path)
     _to_c4(world)
     world.finish(exit_code=0, status=None)
-    world.rig.step()  # 道具の失敗の 1 回目は同じ段のまま次の 1 歩でやり直す（D25 §4.6.1）
+    world.rig.step()  # ツールの失敗の 1 回目は同じ段のまま次の 1 歩でやり直す（D25 §4.6.1）
     assert world.phase() == "C4" and world.reasons() == []
     world.rig.step()
     assert world.reasons() == ["TOOL_FAILURE"]
@@ -929,7 +930,7 @@ def test_an_unknown_status_is_a_tool_failure(tmp_path: Path) -> None:
 
 
 def test_a_failed_reproduction_is_a_tool_failure_not_a_mismatch(tmp_path: Path) -> None:
-    """計算機の係が失敗として終わった再現は、道具の失敗（1 回やり直し → 止めて問う）。再現の不一致
+    """計算機の係が失敗として終わった再現は、ツールの失敗（1 回やり直し → 止めて問う）。再現の不一致
     （`REPRO_MISMATCH`）とは分ける（人間の決定 2026-12-07。D37 §5.8.1 の 26）。"""
     world = _aws_card(tmp_path, "C7", checks={"repro_wanted": True}, repro=None)
     world.rig.step()
@@ -962,7 +963,7 @@ def test_a_timed_out_reproduction_is_not_a_match(tmp_path: Path) -> None:
 def test_a_failed_report_job_is_retried_and_a_timed_out_one_fails_item_three(
     tmp_path: Path,
 ) -> None:
-    """関門のレポート: 計算機の係が失敗として終わった仕事は道具の失敗（1 回やり直し。関門の
+    """関門のレポート: 計算機の係が失敗として終わった仕事はツールの失敗（1 回やり直し。関門の
     不合格にしない）。時間の上限で消えた仕事は項目 3 の終了コード 124（不合格）。"""
     world = _aws_card(tmp_path, "C9")
     world.rig.step()
@@ -1003,7 +1004,7 @@ def test_an_ancestor_check_failure_before_an_aws_review_stops_only_that_card(
     """AWS の審査の起動の前に「祖先か」を見る git が失敗: 本番の起動と同じに 1 回やり直し、2 回目で
     カードを止めて問う（決定 D46-U32）。答えの後は審査を起こす。"""
     world = _aws_card(tmp_path, "C10", reservations=["review"], checks={"gate_passed": True})
-    world.rig.world.put_on_main({"docs/artificial.md": b"x"})  # 作業木を最新にする確かめを通す
+    world.rig.world.put_on_main({"docs/artificial.md": b"x"})  # worktree を最新にする検査を通す
 
     def broken(self: FakeGit, first: str, second: str) -> bool:
         raise ToolFailure("git merge-base が失敗した: 人工の文")

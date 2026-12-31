@@ -98,12 +98,12 @@
 
 ## 5. 古い呼び名が残っている場所
 
-人間が決めた語（第1節・第2節）に、まだ置き換えていない場所。プログラムやテストが文字列を読んでいる、ハッシュ値が固定されている、設計文書の写しである、ほかの変更と一緒に直す必要がある、のいずれかの理由で残っている。この表は主な場所だけを並べている。全部の場所と件数は、置き換える PR を作る前に洗い出す。
+人間が決めた語（第1節・第2節）に、まだ置き換えていない場所。プログラムやテストが文字列を読んでいる、ハッシュ値が固定されている、設計文書の写しである、引用か記録である、のいずれかの理由で残っている。この表は主な場所だけを並べている。全部の場所と件数は、置き換える PR を作る前に洗い出す。
 
 | 場所 | 残っている呼び名 |
 |---|---|
-| `src/` の一部（#694 で置き換えた残り）: ハッシュ値がテストに固定された 10 ファイル、`app/config/spread_successor.py`（PR #667 が変えている）、プログラムが読む行 2 つ（事前スクリーニングの時間とメモリの行、承認の案内の行）、成果物の JSON に保存する文 8 つ、Voyager Research Engine の問いの選択肢の名前の引用「確かめをやり直す」 | 前さばき、置き場、走らせる、確かめ（名詞）など |
-| `tools/ops/research_runner/` の一部: 知らせの issue の題 5 つ、止まりの issue に書き足す文と、その文に並ぶ選択肢、選択肢の名前「確かめをやり直す」、事前スクリーニングの時間とメモリの行、1 歩のログの行の一部、かぎ括弧で引用した設計文書と人間の言葉 | 実行器、前さばき、走らせる、置き場、道具、控え、確かめ（名詞）、実装役。プログラムが後で読むか、開いている PR（#665・#667）が変えているテストが期待している |
+| `src/` の一部: ハッシュ値がテストに固定された 10 ファイル、プログラムが読む行 2 つ（事前スクリーニングの時間とメモリの行、承認の案内の行）、成果物の JSON に保存する文 8 つ、かぎ括弧で引用した設計文書と人間の言葉 | 前さばき、置き場、走らせる、道具 など |
+| `tools/ops/research_runner/` の一部: 知らせの issue の題 5 つ、止まりの issue に書き足す文と、その文に並ぶ選択肢、答え 3 を断る文に入る失敗の文（「研究の置き場に … が無い」など）、定型 PR の merge の止まりの答え 2 の文、事前スクリーニングの時間とメモリの行、かぎ括弧で引用した設計文書と人間の言葉 | 実行器、前さばき、走らせる、置き場、控え、確かめ（名詞）、実装役 など。プログラムが後で読むか、引用である（答え 2 の文は、人間が「置き換えない」と決めた一覧にある） |
 | `tools/ops/hypothesis_cards/generate.py`・`tools/ops/baselines/prereg.py` の、生成する YAML の注記と `purpose` の値 | 実行器。CI が作り直して、バイト単位の一致を見る |
 | プログラムが読む・出す文字列（`tools/ops/merge_check/records.py`、`tools/ops/runner_ci/routine.py`、`tools/ci/narrowing.py`、`.github/workflows/ledger.yml` の出力 など） | 道具、安全弁、実行器、控え など。それを引用しているコメント・docstring・テストも、そのまま引用している |
 | 発想役と分析役の定義（`.claude/agents/ideator.md`・`analyst.md`）の、前に作ったレポートの見出しと行の名前 | 前さばき、確かめ（名詞）。前に作ったレポートは作り直さないので、読むときの名前として書いてある |
@@ -111,14 +111,10 @@
 | 承認済みの部品の仕様票（`docs/components/*_v1.md`） | 型紙、控え、道具、試験 など |
 | ハッシュ値がテストに固定されたファイル（`tests/unit/app/test_spread_sealed_rules.py` が並べる 12 個）と、記録にハッシュ値が残る `configs/`・取得と調査のツール（`tools/survey/`） | 置き場、道具、走らせる、控え、実行器 など |
 | `tests/` の文字列（期待の文字列、`pytest.param` の `id`、`assert` のメッセージ、架空のデータの文）と、プログラムが今も出す文を引いているコメント・docstring | 置き場、道具、走らせる、実行器、前さばき など。文字列はテストの中身に当たるので、コメントの置き換えでは変えていない |
-| 下の一覧のテストとフィクスチャのコメント・docstring、`tests/golden/README.md`（取り直しの記録） | 置き場、道具、試験 など |
+| `tests/golden/README.md`（取り直しの記録） | 置き場、道具、試験 など |
 | ルートディレクトリの `README.md` の、設計文書の題を引く行と、`configs/runner/workers.yaml` の引用 | 実行器、待ち行列、作業役 |
 | 方針文書の、かぎ括弧で引用した設計文書と人間の言葉、CI の出力「道具だけの PR」の引用 | 道具 など |
 | 既存の設計文書（`docs/design/`）と決定記録（`docs/decisions/`） | すべて。書き換えない（人間の決定 2026-12-29） |
-
-コメント・docstring を残したテストのファイル（2026-12-29 の時点。開いていた別の PR が変えていたもの。後の PR で置き換える）:
-
-- `tests/fixtures/research_runner.py`（#665）、`tests/integration/app/test_experiment_review_entrance.py`（#665）、`tests/unit/app/test_config_research_policy.py`（#665）、`tests/unit/app/test_research_policy_v5_loading.py`（#665）、`tests/unit/app/test_research_policy_v6_file.py`（#665）、`tests/unit/app/test_spread_final.py`（#667）、`tests/unit/tools/test_d45_baseline_delivery.py`（#665）、`tests/unit/tools/test_hypothesis_cards_generate.py`（#665）、`tests/unit/tools/test_hypothesis_cards_runner_ci.py`（#665）、`tests/unit/tools/test_hypothesis_cards_screening.py`（#665）、`tests/unit/tools/test_research_runner_cloud_flow.py`（#665）、`tests/unit/tools/test_research_runner_intake_placement.py`（#665）、`tests/unit/tools/test_research_runner_spread_tables.py`（#665）、`tests/unit/tools/test_research_runner_stages.py`（#665）
 
 ## 6. 定義が計算結果を変える用語
 

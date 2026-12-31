@@ -1,4 +1,4 @@
-"""カードの機械の検査 1〜7・5b（D25 §3.5、決定 173、仮置き 29）と、既出の規則の正規化の試験。
+"""カードの機械の検査 1〜7・5b（D25 §3.5、決定 173、仮置き 29）と、既出の規則の正規化のテスト。
 
 人工のカード（`tests/fixtures/hypothesis_cards.py`）を、本物のリポジトリの設定（研究ポリシーの
 現行の版（2026-11-17 の登録の後は第 5 版）・型板・部品のカタログ・既存の戦略の宣言）に当てる。
@@ -406,8 +406,8 @@ def test_cycles_and_dangling_references_do_not_normalize() -> None:
 
 def test_every_existing_declaration_normalizes_and_currencies_stay_distinct() -> None:
     # 既出の規則の出どころは、戦略の宣言と、`taken/`・`done/` のカードの 2 種類（D25 §3.5 の 6）。
-    # 実行器がカードを取り出すと `taken/` にカードが増えるので、宣言とカードを分けて数える
-    # （2026-11-25 の最初の事前登録の PR で、宣言の数だけと比べていた検査が落ちた）。
+    # Voyager Research Engine がカードを取り出すと `taken/` にカードが増えるので、宣言とカードを
+    # 分けて数える（2026-11-25 の最初の事前登録の PR で、宣言の数だけと比べていた検査が落ちた）。
     known = known_rule_digests(VIEW)
     strategies = "configs/strategies/"
     # 宣言はすべて正規化できる。書式で棄却されて `done/` に入ったカードが外れるのは設計どおり。
@@ -430,8 +430,8 @@ def test_every_existing_declaration_normalizes_and_currencies_stay_distinct() ->
 
 
 def test_unreadable_or_broken_existing_rules_are_skipped_with_a_reason() -> None:
-    """書式で棄却されて `done/` に入ったカードなどは照合から外し、道具の失敗にしない
-    （設計適合レビューの重大 1。`TOOL_FAILURE` は道具と環境の失敗だけ。D25 §3.5）。"""
+    """書式で棄却されて `done/` に入ったカードなどは照合から外し、ツールの失敗にしない
+    （設計適合レビューの重大 1。`TOOL_FAILURE` はツールと環境の失敗だけ。D25 §3.5）。"""
     broken = card_data(title="broken")
     broken["strategy"]["roles"]["trigger"] = "nowhere"
     view = OverlayView(
@@ -490,7 +490,7 @@ def test_unreadable_digits_in_the_rule_are_card_format(rule: str) -> None:
 @pytest.mark.parametrize("escape", ["\\x85", "\\u2028", "\\x07", "\\N"])
 def test_control_characters_are_card_format_not_tool_failures(escape: str) -> None:
     """YAML の二重引用符の中の escape で入る制御文字・区切りの文字は、生成物に書く前に書式で落とす
-    （道具の失敗にしない。設計適合レビューの軽微 3）。"""
+    （ツールの失敗にしない。設計適合レビューの軽微 3）。"""
     raw = card_bytes(card_data()).replace(
         "二本の移動平均".encode(), ("二本の" + escape + "移動平均").encode()
     )

@@ -1,9 +1,9 @@
 """事前登録の生成と作り直し（D25 §3.4・§3.8、決定 172・174）と、生成物の読込と全試行のコンパイルの
-試験（人工のカードで）。
+テスト（人工のカードで）。
 
-- 生成物はテストの中のリポジトリの根（`configs/` と研究ポリシーの前提のファイルの写し）に書き、
-  `experiment run` と同じ読込（`load_experiment_v2`。照合 C1〜C7・登録簿・前提のファイルの照合を
-  含む）に通し、格子の全試行をコンパイルする。
+- 生成物はテストの中のリポジトリのルートディレクトリ（`configs/` と研究ポリシーの前提のファイルの
+  写し）に書き、`experiment run` と同じ読込（`load_experiment_v2`。照合 C1〜C7・登録簿・前提の
+  ファイルの照合を含む）に通し、格子の全試行をコンパイルする。
 - 作り直し（`regenerate`。PR 6 の CI の検査 4 の呼び口）は、同じ入力から同じバイト列を出す。
 - 改善の版（版 2・3）は、変更の提案と前の版の実行記録（人工）から作る。
 
@@ -539,7 +539,7 @@ _BASELINE_BLOCK = b'baseline_definition:\n  definition: "breakout_both_h1"\n  de
 
 
 def _raise_baseline_version(root: Path, version: int) -> None:
-    """人工の新しい版の定義（版の数字だけを変えた写し。値と格子は試験に関わらない）。"""
+    """人工の新しい版の定義（版の数字だけを変えた写し。値と格子はテストに関わらない）。"""
     text = (root / _BASELINE).read_text(encoding="utf-8")
     assert text.count("definition_version: 1\n") == 1
     target = root / f"configs/baselines/breakout_both_h1_v{version}.yaml"
@@ -606,7 +606,7 @@ def test_each_version_records_the_definition_current_at_its_own_preregistration(
 def test_an_unreadable_baseline_definition_writes_no_key_and_generation_goes_on(
     root: Path, broken: str
 ) -> None:
-    """定義が読めない・名前が 2 つ以上・定義のファイルが 1 つも無い: 道具の失敗にせず、
+    """定義が読めない・名前が 2 つ以上・定義のファイルが 1 つも無い: ツールの失敗にせず、
     項目を書かずに生成を続ける（D45 §17.2 の決定 A3b-5 = B）。
 
     ほかのバイト列は定義が無いときと同じ。

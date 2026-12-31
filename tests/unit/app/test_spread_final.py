@@ -324,7 +324,7 @@ def test_a_defect_of_the_record_is_named(
     change(case)
     stop = case.stop()
     assert stop.kind is kind and expected in stop.detail
-    assert stop.next_step == "作り直しと切り替えの後に、「確かめをやり直す」を選ぶ"
+    assert stop.next_step == "作り直しと切り替えの後に、「検査をやり直す」を選ぶ"
     assert opened == []
 
 
@@ -473,7 +473,7 @@ def test_a_read_without_the_grant_opens_nothing(case: _Case, opened: list[str]) 
 def test_the_granted_weeks_give_the_values_of_the_research_tool(
     case: _Case, opened: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """許可の週だけの平均が、研究期間の表の道具と同じ数え方・同じ桁になる（B3）。"""
+    """許可の週だけの平均が、研究期間の表のツールと同じ数え方・同じ桁になる（B3）。"""
     weeks = periods(WEEKS)
     granted = weeks[:5]
     grant = _grant(
