@@ -89,6 +89,14 @@ from odyssey_fx.evaluation.adapters.screening_artifact import (
     StoredScreening,
     read_stored_screening,
 )
+from odyssey_fx.evaluation.adapters.stage_artifact import STAGES_DIRECTORY
+from odyssey_fx.evaluation.adapters.stage_table import (
+    CheckedStageTable,
+    StageTableSources,
+    checked_stage_table,
+    has_stage_table,
+    read_stage_card,
+)
 from odyssey_fx.evaluation.application.evaluate_run import equity_points
 from odyssey_fx.evaluation.application.manifest import EvaluationTable, RunEvaluationId
 from odyssey_fx.evaluation.application.ports import (
@@ -206,6 +214,18 @@ from odyssey_fx.evaluation.domain.search import (
     started_line_of,
 )
 from odyssey_fx.evaluation.domain.splits import Fold, SplitSpec, check_full_coverage
+from odyssey_fx.evaluation.domain.stage_comparison import (
+    NOT_BUILDABLE_WORDS,
+    PATH_COLUMNS,
+    CellMissing,
+    DiagnosticColumn,
+    StageCaution,
+    StageRowState,
+    StageTable,
+    StageTableRow,
+    UnavailableReason,
+)
+from odyssey_fx.evaluation.domain.stage_run import OpenOpportunities, StageRefusalReason
 from odyssey_fx.evaluation.domain.status import CheckOutcome, EvaluationStatus
 from odyssey_fx.evaluation.domain.trade_diagnostics import (
     MIN_SEGMENT_TRADES,
@@ -731,6 +751,9 @@ class _Inputs:
     trade_diagnostics: TradeDiagnosticsReport | str | None = None
     #: 基準との比べの成果物（結末記録のダイジェストと照合済み。表示できなければ理由。D45 §7.1）。
     baseline_comparison: BaselineComparisonReport | str | None = None
+    #: 段の比較の表（材料から作り直して同じだった物。表示できなければ理由、無ければ `None`。
+    #: D45 §21）。
+    stage_table: CheckedStageTable | str | None = None
     #: 事前スクリーニングの結果（標準の組だけ。無ければ `None`、表示できなければ理由。D46 §9.1）。
     screening: StoredScreening | str | None = None
 
@@ -2936,7 +2959,10 @@ def _diagnosis_lines(inputs: _Inputs) -> list[str]:
     whole = inputs.whole
     candidate_ran = whole is None or whole.variants.candidate is not None
     lines.extend(_trade_diagnostics_lines(inputs, candidate_ran=candidate_ran))
-    # 基準との比べは取引の診断の後、局面の前に置く（D45 §7.1、仮置き 7 の決定。実装 A-3）。
+    # 段の比較は取引の診断の後、基準との比べの前に置く（D45 §7.1、見本 `D45_mockup/`。実装 B-3）。
+    lines.extend(["", "### 段の比較（判定に使わない）", ""])
+    lines.extend(_stage_lines(inputs, candidate_ran=candidate_ran))
+    # 基準との比べは段の比較の後、局面の前に置く（D45 §7.1、仮置き 7 の決定。実装 A-3）。
     lines.extend(["", "### 基準との比べ（判定に使わない）", ""])
     lines.extend(_baseline_lines(inputs))
     # 事前スクリーニングは基準との比べの後、局面の前に置く（決定 D46-N4）。
@@ -3770,6 +3796,275 @@ def _baseline_comparison_of(
     return report
 
 
+# --- 順9 診断の小見出し「段の比較」（D45 §4.6・§7.1・§21。実装 B-3）------------------------------
+
+
+def _stage_table_of(
+    directory: Path,
+    root: Path,
+    outcome: ExperimentOutcome | None,
+    variant: Variant,
+    calendar: TradingCalendar | None,
+    read_ledger: Callable[[], TrialLedgerContents | TrialLedgerReadFailure],
+    sources: Callable[[], StageTableSources] | None,
+    roots: tuple[Path, ...],
+) -> CheckedStageTable | str | None:
+    """組の段の比較の表を読み、段の結果・試行台帳・事前登録の記録と照らす（D45 §21）。
+
+    表が無ければ `None`。読めない・照らせない・一致しないときは理由（表は出さない。判定の節は結末
+    記録から作るので変わらない）。
+    """
+    if outcome is None or not (directory / STAGES_DIRECTORY).is_dir():
+        return None
+    try:
+        card = read_stage_card(root, directory)
+        if card is None or not has_stage_table(card, variant):
+            return None
+        contents = read_ledger()
+        if isinstance(contents, TrialLedgerReadFailure):
+            return f"試行台帳を読めないので照合できない（{contents.kind.value}）"
+        if sources is None:
+            return "このレポートは事前登録の記録を読まずに作ったので照合できない"
+        return checked_stage_table(
+            card, variant, lines=contents.lines, calendar=calendar, sources=sources()
+        )
+    except KernelValueError as exc:
+        return f"段の結果か記録と一致しない（{_scrub(str(exc), roots)}）"
+
+
+_STAGE_NOTE: Final = (
+    "カードの戦略から入る条件だけを減らした戦略（段）を、カードと同じ期間・同じ費用で実行して並べた"
+    "表で、判定には使わない（D45 §4.8、決定 D45-8）。差は「その行 − 1 つ前の段」"
+)
+_CELL_MISSING_NAMES: Final[Mapping[str, str]] = {
+    CellMissing.FEW_TRADES.value: _FEW_TRADES,
+    CellMissing.FIRST_ROW.value: "―",
+    CellMissing.PREVIOUS_MISSING.value: "値なし（前の段の値が無い）",
+    CellMissing.DIAGNOSTICS_UNAVAILABLE.value: "値なし（取引の診断を出せない）",
+    CellMissing.UNREADABLE.value: "値なし（計算の詳細を読めない）",
+}
+_UNAVAILABLE_NAMES: Final[Mapping[str, str]] = {
+    StageRefusalReason.CARD_PATH_NOT_FINISHED.value: "最初の版の経路が終わっていない",
+    StageRefusalReason.CARD_POST_RUN_CHECK_FAILED.value: "最初の版の事後検査が不合格",
+    StageRefusalReason.SELECTION_RECORDS_DIFFER.value: (
+        "最初の版の結末の記録と選定の記録が違うか、選定の記録が足りない"
+    ),
+    StageRefusalReason.NOTHING_SELECTED.value: "どの期間でも設定を選べなかった",
+    StageRefusalReason.PROGRAM_DIFFERS.value: "環境が違う",
+    StageRefusalReason.CARD_NOT_REBUILT.value: (
+        "今のプログラムで組み立て直したカードの設定が、最初の版の記録票と違う"
+    ),
+    StageRefusalReason.CARD_RERUN_MISSING.value: "カードの行をまだ実行し直していない",
+    StageRefusalReason.CARD_RERUN_FAILED.value: "実行し直したカードの行が出せない",
+    StageRefusalReason.CARD_RERUN_NOT_RECORDED.value: (
+        "実行し直したカードの行に合う終わりの行が、試行台帳に無い"
+    ),
+    UnavailableReason.CALCULATION_FAILED.value: "計算が失敗した",
+    UnavailableReason.STOPPED_MIDWAY.value: "計算が途中で止まった",
+    UnavailableReason.RESULT_NOT_RECORDED.value: (
+        "結果のファイルに合う終わりの行が、試行台帳に無い"
+    ),
+}
+_DIAGNOSTIC_COLUMN_NAMES: Final[Mapping[DiagnosticColumn, str]] = {
+    DiagnosticColumn.BEFORE_COSTS: "費用の前の平均（R）",
+    DiagnosticColumn.AFTER_COSTS: "費用の後の平均（R）",
+    DiagnosticColumn.WIN_FAVORABLE: "勝ちの最大含み益の中央値（R）",
+    DiagnosticColumn.LOSS_ADVERSE: "負けの最大含み損の中央値（R）",
+    DiagnosticColumn.AFTER_ONE_HOUR: "入場から 1 時間後の平均（R）",
+}
+_CAUTION_NAMES: Final[Mapping[StageCaution, str]] = {
+    StageCaution.STALE_SOURCES: "損切りか決済の元の値が古いことがある",
+    StageCaution.CONFIRMATION_CHANGED: (
+        "注文の前の確認が取れる時点と、損切りが元の値を読む時点が、カードと違うことがある"
+    ),
+}
+
+
+def _stage_absent(inputs: _Inputs) -> str | None:
+    """段の比較を出さない理由（D45 §7.2 の T0 と、版 2・版 3）。出すなら `None`。"""
+    if is_baseline_experiment(inputs.manifest.experiment_name):
+        return "段の比較なし（この実験は比較の基準そのものなので、段を作らない。D45 §5）"
+    if inputs.manifest.experiment_version != 1:
+        return (
+            "段の比較は、カードの最初の版の戦略についてだけ作る。版 1 のレポートの同じ小見出しを"
+            "見る（D45 §4.4）"
+        )
+    if inputs.stopped:
+        return "段の比較なし（実行が途中で止まった）"
+    if inputs.stage_table is None:
+        return "段の比較なし（この版の表が無い。段の一覧の無いカードか、まだ表を作っていない版）"
+    return None
+
+
+def _stage_cell(value: Decimal | str, *, signed: bool = False) -> str:
+    if isinstance(value, str):
+        return _CELL_MISSING_NAMES.get(value) or _missing_text(value)
+    text = _fixed(value)
+    return f"+{text}" if signed and value > 0 and text != "0" else text
+
+
+def _stage_row_name(row: StageTableRow) -> str:
+    return "カード（版 1）" if row.number is None else f"段 {row.number}「{row.name}」"
+
+
+def _stage_row_state(row: StageTableRow) -> str:
+    found = row.found
+    if found.state is StageRowState.NOT_BUILDABLE:
+        words = NOT_BUILDABLE_WORDS.get(found.reason or "", found.reason)
+        return f"作れない（{words}）"
+    words = _UNAVAILABLE_NAMES.get(found.reason or "", found.reason)
+    return f"出せない（{words}{'' if found.detail is None else f': {found.detail}'}）"
+
+
+def _open_cells(found: OpenOpportunities | None) -> list[object]:
+    if found is None:
+        return ["記録に無い", "記録に無い"]
+    mark = "（注意）" if found.without_stop else ""
+    return [f"{found.without_stop}{mark}", found.other]
+
+
+def _stage_path_row(row: StageTableRow) -> list[object]:
+    head: list[object] = [_stage_row_name(row), "、".join(row.added)]
+    figures = row.found.figures
+    if figures is None:
+        return [*head, _stage_row_state(row), *["―"] * (2 * len(PATH_COLUMNS) + 2)]
+    values = [
+        cell
+        for value, difference in zip(figures.path, row.differences, strict=True)
+        for cell in (_stage_cell(value), _stage_cell(difference, signed=True))
+    ]
+    count = "記録に無い" if figures.trade_count is None else figures.trade_count
+    return [*head, count, *values, *_open_cells(figures.path_open)]
+
+
+def _stage_open_notes(table: StageTable) -> list[str]:
+    """注文にならずに残った取引機会の注意（決定 B2-23）。"""
+    notes = []
+    shown = [(row, row.found.figures) for row in table.rows]
+    if any(
+        figures and figures.path_open and figures.path_open.without_stop for _, figures in shown
+    ):
+        notes.append(
+            "「（注意）」の行は、ストップロスの値がまだ無いために、注文にならずに残った取引機会がある。"
+            "後の合図が見送られ、取引が実際より少ない可能性がある"
+        )
+    counts = [
+        f"{_stage_row_name(row)} {figures.validation_open.without_stop} 件・"
+        f"{figures.validation_open.other} 件"
+        if figures.validation_open is not None
+        else f"{_stage_row_name(row)} 記録に無い"
+        for row, figures in shown
+        if figures is not None
+    ]
+    if counts:
+        notes.append(
+            "検証区間の run に残った取引機会（ストップロスの値が無い・それ以外）: "
+            + "、".join(counts)
+        )
+    return notes
+
+
+def _stage_card_notes(checked: CheckedStageTable) -> list[str]:
+    """カードの行と、段の一覧の出どころの注記。"""
+    table = checked.table
+    if table.same_as_first is not None or table.inputs.listing.rerun:
+        notes = [
+            "カードの行も実行し直した（最初の版は、段の仕組みができる前のプログラムで実行したため。"
+            "決定 B2-1）",
+            "段の一覧は、最初の版の結果が出た後に書いた（D45 §9）",
+        ]
+        if table.same_as_first is not None:
+            same = "同じ" if table.same_as_first else "違う"
+            notes.insert(1, f"実行し直したカードの経路の結果は、最初の版と{same}")
+        return notes
+    notes = ["段の一覧は、結果を見る前にカードと一緒に書いた"]
+    if not checked.measured_again:
+        notes.append(
+            "カードの行の年率化下側偏差比率と、残った取引機会の数は、表を作った時の値。最初の版の"
+            "計算の詳細が片づけられたので、計算し直して確かめてはいない"
+        )
+    return notes
+
+
+def _stage_lines(inputs: _Inputs, *, candidate_ran: bool) -> list[str]:
+    """順9 の小見出し「段の比較（判定に使わない）」の本文（D45 §4.6・§21）。
+
+    保存済みの表を写す。写す前に、材料から作り直した表と同じことを確かめてある
+    （`_stage_table_of`）。
+    """
+    absent = _stage_absent(inputs)
+    if absent is not None:
+        return [absent]
+    checked = inputs.stage_table
+    if checked is None or isinstance(checked, str):
+        return [f"段の比較を出せない: {checked}（判定は変わらない）"]
+    table = checked.table
+    lines = [_STAGE_NOTE + "。", ""]
+    if table.refusal is not None:
+        lines.append(f"- 出せない（{_UNAVAILABLE_NAMES.get(table.refusal, table.refusal)}）")
+        return lines
+    lines.extend(
+        [
+            "- 軽い形: 段は、カードの版 1 が fold ごとに選んだ設定のまま、検証区間と経路だけを"
+            "実行した。設定はカードのために選んだ物なので、段に不利な比べになりうる",
+            "- 率と比率は小数で出す（0.01 = 1%）。値が無い項目は 0 で埋めず、理由を書く",
+            f"- 経路の取引が {MIN_SEGMENT_TRADES} 件未満の行は、件数と残った取引機会の数だけを出す",
+            "",
+            "##### 経路の値と、1 つ前の段との差",
+            "",
+        ]
+    )
+    header = ["行", "1 つ前の段から足した条件", "取引件数"]
+    for metric in PATH_COLUMNS:
+        header.extend([_COMPARED_NAMES[metric], "差"])
+    header.extend(["残った取引機会: ストップロスの値が無い", "残った取引機会: それ以外"])
+    lines.extend(_table(header, [_stage_path_row(row) for row in table.rows]))
+    lines.extend(["", "##### 取引の診断の要約（検証区間の run の取引）", ""])
+    lines.extend(
+        _table(
+            ["行", *(_DIAGNOSTIC_COLUMN_NAMES[column] for column in DiagnosticColumn)],
+            [
+                [
+                    _stage_row_name(row),
+                    *(
+                        [_stage_row_state(row), *["―"] * (len(DiagnosticColumn) - 1)]
+                        if row.found.figures is None
+                        else [_stage_cell(value) for value in row.found.figures.diagnostics]
+                    ),
+                ]
+                for row in table.rows
+            ],
+        )
+    )
+    notes = _stage_open_notes(table)
+    notes += [
+        f"段 {stage.number} の注意: {_CAUTION_NAMES[caution]}"
+        for stage in table.inputs.listing.stages
+        for caution in stage.cautions
+    ]
+    if table.rested_folds:
+        notes.append(
+            f"カードが設定を選べなかった {table.rested_folds} 個の期間（fold）は、段もカードと同じ"
+            "に取引を休んだ"
+        )
+    notes.append(
+        "段の経路は、カードが選んだ試行の番号が変わる境目で区切る（段で使わない設定だけが違う境目"
+        "でも、建玉を閉じる）"
+    )
+    if not candidate_ran:
+        notes.append("候補の組: 最初の版が実行していないので、段も実行していない")
+    notes += _stage_card_notes(checked)
+    notes += [
+        f"並べた差の数: {table.difference_count} 個。並べる数が多いほど、偶然の差が 1 つ以上大きく"
+        "見えやすい",
+        "段もカードも同じ研究期間で実行している。ここで効いていないと見えた条件を外した版は、独立した"
+        "確認にならない（D45 §6.2）",
+    ]
+    lines.append("")
+    lines.extend(f"- {note}" for note in notes)
+    return lines
+
+
 # --- 順9 診断の小見出し「基準との比べ」（D45 §5.3・§5.4・§6.3・§7.1。実装 A-3）--------------------
 
 #: 基準との比べの小見出しの定型の注記（D45 §5.4・§5.6・§6.3、決定 D45-7・D45-8）。
@@ -4297,6 +4592,7 @@ def build_search_report(
     registry: Sequence[RegistryEntry],
     calendar: TradingCalendar | None = None,
     trial_ledger: TrialLedgerPlace | None = None,
+    stage_sources: Callable[[], StageTableSources] | None = None,
 ) -> str:
     """探索の実験の版のディレクトリの保存済みの成果物からレポートの本文を作る（D09 §11.5）。
 
@@ -4307,7 +4603,9 @@ def build_search_report(
     保存先（S3 の台帳の保存先。`experiment run` の最後のレポートが、計算が台帳を書いたのと同じ
     保存先から読むために渡す。D37 §5.4.1、人間の決定 2026-12-06）。省くと
     `<repo_root>/research/trial_ledger.jsonl` を読む（いまどおり）。読めないときの扱いは
-    保存先によらず同じ（照合の R5）。記録票・結末記録・探索の記録が読めない・食い違うときは
+    保存先によらず同じ（照合の R5）。`stage_sources` は、段の比較の表を事前登録の記録と照らす材料を
+    読む口（`experiment report` が渡す。D45 §21。省くと、表があっても「照合できない」とする）。
+    記録票・結末記録・探索の記録が読めない・食い違うときは
     `KernelValueError`（R2・R4 は `SearchReportReadError`）。
     """
     directory = Path(experiment_dir)
@@ -4327,14 +4625,15 @@ def build_search_report(
     if standard is None or not isinstance(split, SplitSpec) or not isinstance(plan, SearchPlan):
         raise KernelValueError("build_search_report requires a search experiment (D09 §10.2)")
     records = {variant: read_unit_records(directory, variant) for variant in VARIANTS}
+    read_ledger = (
+        (lambda: read_trial_ledger_file(ledger_path)) if trial_ledger is None else trial_ledger.read
+    )
     ledger = _ledger_view(
         directory,
         manifest,
         outcome,
         any(bool(starts) for starts, _ in records.values()),
-        (lambda: read_trial_ledger_file(ledger_path))
-        if trial_ledger is None
-        else trial_ledger.read,
+        read_ledger,
     )
     standing = policy_standing(manifest.research_policy_ref, standard.purpose, registry)
     screening = read_stored_screening(
@@ -4395,6 +4694,9 @@ def build_search_report(
             regimes=_regimes_of(directory, outcome, variant, standard, roots),
             trade_diagnostics=_trade_diagnostics_of(directory, outcome, variant, roots),
             baseline_comparison=_baseline_comparison_of(directory, outcome, variant, roots),
+            stage_table=_stage_table_of(
+                directory, root, outcome, variant, calendar, read_ledger, stage_sources, roots
+            ),
             screening=screening if variant is Variant.STANDARD else None,
         )
 
@@ -4423,10 +4725,11 @@ def write_search_report(
     registry: Sequence[RegistryEntry],
     calendar: TradingCalendar | None = None,
     trial_ledger: TrialLedgerPlace | None = None,
+    stage_sources: Callable[[], StageTableSources] | None = None,
 ) -> ReportWrite:
     """探索の実験のレポートを書く（D07 §22.1 の書き込み規則。D09 §10.7 の終端の書き込みの (4)）。
 
-    `trial_ledger` は `build_search_report` と同じ（省くと手元の台帳のファイル）。
+    `trial_ledger`・`stage_sources` は `build_search_report` と同じ。
     """
     directory = Path(experiment_dir)
     text = build_search_report(
@@ -4436,6 +4739,7 @@ def write_search_report(
         registry=registry,
         calendar=calendar,
         trial_ledger=trial_ledger,
+        stage_sources=stage_sources,
     )
     return write_report_text(directory, text)
 

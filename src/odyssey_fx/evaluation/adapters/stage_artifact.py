@@ -21,6 +21,7 @@ import hashlib
 import json
 from collections.abc import Mapping
 from datetime import timedelta
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Final
 
@@ -43,6 +44,7 @@ from odyssey_fx.evaluation.adapters.fs_store import (
     experiment_directory,
     read_experiment_outcome,
 )
+from odyssey_fx.evaluation.domain.baseline_comparison import ProfileValue
 from odyssey_fx.evaluation.domain.metrics import (
     AmountValue,
     CountValue,
@@ -78,7 +80,10 @@ __all__ = [
 
 #: 版のディレクトリの下の、段の結果の保存先の名前。
 STAGES_DIRECTORY: Final = "stages"
-STAGE_RESULT_SCHEMA_VERSION: Final = 1
+#: 書く書式の番号。番号 1（経路の年率化下側偏差比率が無い）のファイルも読む（D45 §21）。段は最初の版
+#: と同じコミットで実行するので、番号 2 より前のプログラムのカードの段は、番号 1 で書かれる。
+STAGE_RESULT_SCHEMA_VERSION: Final = 2
+_FIRST_SCHEMA_VERSION: Final = 1
 _MICROSECOND: Final = timedelta(microseconds=1)
 _READ_ERRORS: Final = (KernelValueError, KeyError, TypeError, ValueError, ArithmeticError)
 
@@ -168,9 +173,24 @@ def _metric_of(payload: object) -> MetricRecord:
 # --- 結果 --------------------------------------------------------------------------------
 
 
-def _payload(result: StageRunResult) -> dict[str, Any]:
+def _ratio_payload(item: StageVariantResult) -> dict[str, Any]:
+    """経路の年率化下側偏差比率の欄（番号 1 の形には欄が無い）。"""
+    ratio = item.path_downside_ratio
+    if ratio is None:
+        return {}
+    has_value = isinstance(ratio, Decimal)
     return {
-        "schema_version": STAGE_RESULT_SCHEMA_VERSION,
+        "path_downside_ratio": {
+            "value": _canonical_json(ratio) if has_value else None,
+            "missing": None if has_value else ratio,
+        }
+    }
+
+
+def _payload(result: StageRunResult) -> dict[str, Any]:
+    first = result.variants[0].path_downside_ratio is None
+    return {
+        "schema_version": _FIRST_SCHEMA_VERSION if first else STAGE_RESULT_SCHEMA_VERSION,
         "experiment_id": _canonical_json(result.experiment_id),
         "card_outcome_sha256": result.card_outcome.hex,
         "stage": result.row.number,
@@ -194,6 +214,7 @@ def _payload(result: StageRunResult) -> dict[str, Any]:
                 "segment_open_opportunities": _canonical_json(item.segment_open_opportunities),
                 "path": _canonical_json(item.path),
                 "trade_diagnostics": _canonical_json(item.trade_diagnostics),
+                **_ratio_payload(item),
             }
             for item in result.variants
         },
@@ -227,9 +248,17 @@ def _fold_of(payload: object) -> StageFoldResult:
     )
 
 
-def _variant_of(name: str, payload: object) -> StageVariantResult:
+def _ratio_of(payload: object) -> ProfileValue:
+    item = keys(payload, ("value", "missing"), "path_downside_ratio")
+    if item["value"] is None:
+        return str_of(item["missing"], "path_downside_ratio.missing")
+    return decimal_from_str(str_of(item["value"], "path_downside_ratio.value"))
+
+
+def _variant_of(name: str, payload: object, version: int) -> StageVariantResult:
     names = ("folds", "segments", "segment_open_opportunities", "path", "trade_diagnostics")
-    item = keys(payload, names, "stage variant")
+    with_ratio = version != _FIRST_SCHEMA_VERSION
+    item = keys(payload, (*names, "path_downside_ratio") if with_ratio else names, "stage variant")
     counted = list_of(item["segment_open_opportunities"], "stage variant.segment_open")
     return StageVariantResult(
         variant=Variant(name),
@@ -240,6 +269,7 @@ def _variant_of(name: str, payload: object) -> StageVariantResult:
         segment_open_opportunities=tuple(_open_of(each) for each in counted),
         path=_path_summary_of(item["path"]),
         trade_diagnostics=_trade_diagnostics_of(item["trade_diagnostics"]),
+        path_downside_ratio=_ratio_of(item["path_downside_ratio"]) if with_ratio else None,
     )
 
 
@@ -256,7 +286,8 @@ def _result_of(payload: object) -> StageRunResult:
         "variants",
     )
     item = keys(payload, names, "stage result")
-    if int_of(item["schema_version"], "schema_version") != STAGE_RESULT_SCHEMA_VERSION:
+    version = int_of(item["schema_version"], "schema_version")
+    if version not in (_FIRST_SCHEMA_VERSION, STAGE_RESULT_SCHEMA_VERSION):
         raise KernelValueError(f"unknown stage result schema_version {item['schema_version']!r}")
     number, variants = item["stage"], item["variants"]
     if not isinstance(variants, Mapping):
@@ -271,7 +302,7 @@ def _result_of(payload: object) -> StageRunResult:
             LockDigest(_digest(item["lock_digest"], "lock_digest")),
             EnvDigest(_digest(item["env_digest"], "env_digest")),
         ),
-        variants=tuple(_variant_of(name, each) for name, each in variants.items()),
+        variants=tuple(_variant_of(name, each, version) for name, each in variants.items()),
     )
     if json.dumps(_payload(result), sort_keys=True) != json.dumps(payload, sort_keys=True):
         raise KernelValueError("the stage result is not in the form it was saved in")
@@ -310,6 +341,8 @@ def write_stage_result(root: Path, experiment_name: str, result: StageRunResult)
     今の最初の版の結末の記録に対する結果であることを、書く前に確かめる（`_require_card`）。
     """
     directory = experiment_directory(root, experiment_name, 1)
+    if result.variants[0].path_downside_ratio is None:
+        raise KernelValueError("年率化下側偏差比率の無い段の結果は、新しく書かない（D45 §21）")
     _require_card(directory, result)
     path = stage_result_path(directory, result.row, result.card_outcome)
     ensure_experiment_directory(root, path.parent)

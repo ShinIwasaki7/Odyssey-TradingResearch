@@ -9,6 +9,8 @@
     uv run python -m tools.ops.hypothesis_cards write-stage <カードの識別子> --stage 0 --out <場所>
     uv run python -m tools.ops.hypothesis_cards run-stage <カードの識別子> --stage 0 \\
         --snapshots data/snapshots --out . --ledger-switched
+    uv run python -m tools.ops.hypothesis_cards write-stage-table <カードの識別子> --out . \\
+        --unavailable 1=STOPPED_MIDWAY
     uv run python -m tools.ops.hypothesis_cards order --ref origin/main
 
 - `check`: D25 §3.5 の検査 1〜7・5b（準備の検査を除く）を当て、合否・理由の識別子・食い違いを
@@ -29,10 +31,15 @@
   選べない）と比べる。実行できない段は「出せない（理由）」と書いて 1 で終わる。画面には成績を
   出さない。`--ledger-switched` は、台帳の版の切り替えの手順（D45 §20.6.3）を踏んだ印で、
   無ければ何も実行しない。
+- `write-stage-table`: 段の結果・最初の版の記録・手元の試行台帳から、段の比較の表の成果物を最初の版
+  のディレクトリの `stages/table/` に書く（D45 §21）。計算は始めず、最初の版の記録と台帳を変えない。
+  段の一覧は、`run-stage` と同じに main に入った事前登録の記録と照らす。作れる段の全部に、台帳に
+  合う終わりの行のある結果か、`--unavailable <段の番号か card>=<理由の識別子>` が要る。
 - `order`: 仮説カードキューのカードを取り出す順に、口と識別子を表示する（決定 151、仮置き 5）。
 
-終了コード: 0 = 合格（`order` は表示できた）、1 = 不合格（棄却の型。作れない段・出せない段）、2 =
-入力・ツールの誤り。
+終了コード: 0 = 合格（`order` は表示できた）、1 = 不合格（棄却の型。作れない段・出せない段・まだ
+作れない表）、2 = 入力・ツールの誤り、3 = 最初の版のロックをほかの処理が持っている（`run-stage` と
+`write-stage-table`。何も書いていない）。
 成績の数値は扱わない。
 """
 
@@ -59,6 +66,7 @@ from tools.ops.hypothesis_cards.screening import (
     screen_card,
     stage_strategy_file,
 )
+from tools.ops.hypothesis_cards.stage_table import write_card_stage_table
 from tools.ops.hypothesis_cards.stages import (
     CONFIRMATION_NOTE,
     STAGE_BUILD_REJECTED,
@@ -244,6 +252,31 @@ def _run_stage(args: argparse.Namespace) -> int:
     )
 
 
+def _write_stage_table(args: argparse.Namespace) -> int:
+    repo: Path = args.repo
+    try:
+        records = GitSnapshot(repo, resolve(repo, _MAIN))
+        results, registered = _registered_stages(DirView(repo), args.card, records)
+    except (
+        GitError,
+        ToolFailure,
+        StageFileError,
+        CardFormatError,
+        ConfigError,
+        UnicodeDecodeError,
+    ) as exc:
+        print(f"TOOL_FAILURE: {exc}", file=sys.stderr)
+        return 2
+    return write_card_stage_table(
+        repo,
+        args.card,
+        results,
+        registered,
+        unavailable=args.unavailable,
+        artifacts_root=args.out,
+    )
+
+
 def _order(repo: Path, ref: str) -> int:
     try:
         times = first_seen_times(repo, ref, queued_cards(DirView(repo)))
@@ -302,6 +335,18 @@ def main(argv: Sequence[str] | None = None) -> int:
             "無ければ何も実行しない"
         ),
     )
+    table = sub.add_parser("write-stage-table", help="段の比較の表の成果物を書く（D45 §21）")
+    table.add_argument("card", help="カードの識別子")
+    table.add_argument(
+        "--out", type=Path, required=True, help="最初の版の成果物の基点（`runs/` の親）"
+    )
+    table.add_argument(
+        "--unavailable",
+        action="append",
+        default=[],
+        metavar="行=理由",
+        help="結果の無い段（番号）か、実行し直すカードの行（card）を「出せない」とする理由の識別子",
+    )
     order = sub.add_parser("order", help="取り出しの順番（D25 §3.6）")
     order.add_argument("--ref", default="HEAD", help="main の first-parent の履歴を読む参照")
     args = parser.parse_args(argv)
@@ -315,4 +360,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _write_stage(args.repo, args.card, args.stage, args.out)
     if args.command == "run-stage":
         return _run_stage(args)
+    if args.command == "write-stage-table":
+        return _write_stage_table(args)
     return _order(args.repo, args.ref)

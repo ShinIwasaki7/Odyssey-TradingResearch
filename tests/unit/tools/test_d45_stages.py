@@ -19,9 +19,18 @@ from typing import Any
 
 import pytest
 
+from odyssey_fx.app.composition import ExecutionLocked
+from odyssey_fx.app.config import ConfigError
 from odyssey_fx.app.config.loader import load_yaml_mapping
 from odyssey_fx.app.config.strategy_file import load_strategy_file
 from odyssey_fx.app.stage_run import StageRequest
+from odyssey_fx.app.stage_table import StageTablesWritten
+from odyssey_fx.evaluation.adapters.stage_table import StagesNotSettled
+from odyssey_fx.evaluation.domain.stage_comparison import (
+    REGISTERED_DIFFERS,
+    StageCaution,
+    StageListing,
+)
 from odyssey_fx.evaluation.domain.stage_run import (
     CARD_RERUN,
     StageRefusal,
@@ -39,12 +48,15 @@ from tools.cards import readback
 from tools.ops.hypothesis_cards import card as card_module
 from tools.ops.hypothesis_cards import cli, screening
 from tools.ops.hypothesis_cards import run_stage as run_stage_module
+from tools.ops.hypothesis_cards import stage_table as stage_table_module
 from tools.ops.hypothesis_cards import stages as stages_module
 from tools.ops.hypothesis_cards.card import CardFormatError, parse_card
+from tools.ops.hypothesis_cards.frozen import thaw
 from tools.ops.hypothesis_cards.generate import PreregChecks, generate, prereg_note
 from tools.ops.hypothesis_cards.repo import DictView, DirView, OverlayView, ToolFailure
 from tools.ops.hypothesis_cards.screening import screen_card
 from tools.ops.hypothesis_cards.stage_format import parse_stages
+from tools.ops.hypothesis_cards.stage_table import added_conditions, stage_listing
 from tools.ops.hypothesis_cards.stages import (
     CONFIRMATION_NOTE,
     STAGE_BUILD_REJECTED,
@@ -1286,3 +1298,97 @@ def test_the_readback_reads_the_separate_file_of_the_frozen_card(tmp_path: Path)
     assert TREND["name"] in readback.build(raw, stage_file=stage_file).html
     other = readback.build(raw, stage_file=_stage_file(raw + b"\n")).html
     assert readback.STAGE_FILE_UNREADABLE in other
+
+
+# --- 段の比較の表を作る命令（D45 §21）------------------------------------------------------------
+
+
+def _write_table(root: Path, card: str, *extra: str) -> int:
+    return cli.main(["--repo", str(root), "write-stage-table", card, "--out", "out", *extra])
+
+
+def _registered_tree(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """段の要約値の記録が `origin/main` に入った、固定済みのカードの作業場。"""
+    isolate_git(monkeypatch, tmp_path)
+    root = _frozen_tree(tmp_path, monkeypatch)
+    assert cli.main(["--repo", str(root), "record-stages", FROZEN_ID]) == 0
+    _commit(root)
+    return root
+
+
+def test_the_table_lists_the_stages_with_the_conditions_each_row_adds(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    asked: list[tuple[str, StageListing, tuple[tuple[str, str], ...]]] = []
+
+    def fake(name: str, listing: StageListing, declared: Any, **given: Any) -> Any:
+        asked.append((name, listing, declared))
+        return StageTablesWritten((given["artifacts_root"] / "table.json",), None)
+
+    monkeypatch.setattr(stage_table_module, "write_stage_tables", fake)
+    root = _registered_tree(monkeypatch, tmp_path)
+    assert _write_table(root, FROZEN_ID, "--unavailable", "1=STOPPED_MIDWAY") == 0
+    assert "out/table.json" in capsys.readouterr().out
+    ((name, listing, declared),) = asked
+    assert name == parse_card(_frozen_card()).experiment_id
+    assert (listing.card_id, listing.rerun) == (FROZEN_ID, True)
+    assert declared == (("1", "STOPPED_MIDWAY"),)
+    assert [item.name for item in listing.stages] == [stage["name"] for stage in STAGES]
+    assert all(item.strategy_digest and item.not_buildable is None for item in listing.stages)
+    first, trend, wave = (item.added for item in listing.stages)
+    assert first == ("なし（入る条件を全部外した段）",)
+    assert [text.split("（")[-1] for text in trend] == ["h4_trend）"]
+    assert [text.split("（")[-1] for text in wave] == ["h1_wave）"]
+    assert [text.split("（")[-1] for text in listing.card_added] == ["band_lower）", "band_upper）"]
+    assert all(text.startswith("買い: ") for text in (*trend, *wave, *listing.card_added))
+    assert StageCaution.STALE_SOURCES in listing.stages[0].cautions
+
+
+def test_a_condition_that_leaves_and_a_row_without_a_stage_before_it_are_said() -> None:
+    trend, wave = _results(_pullback([TREND, WAVE]))
+    assert trend.strategy is not None and wave.strategy is not None
+    before, after = thaw(wave.strategy), thaw(trend.strategy)
+    (left,) = added_conditions(before, after)
+    assert left.startswith("外した条件 — 買い: ") and left.endswith("（h1_wave）")
+    assert added_conditions(None, after) == ("1 つ前の段が作れないので、足した条件を並べない",)
+    assert added_conditions(before, None) == ("作れない段なので、足した条件を並べない",)
+    assert added_conditions(after, after)[0].startswith("条件の数は同じ")
+
+
+def test_a_stage_that_differs_from_the_record_is_not_buildable_in_the_table() -> None:
+    results = _results(_pullback([TREND, WAVE]))
+    record = stages_module.stages_record(results)
+    record["items"][0]["digest"] = "0" * 64
+    listing = stage_listing("a-card", _pullback()["strategy"], results, record)
+    assert [item.not_buildable for item in listing.stages] == [REGISTERED_DIFFERS, None]
+    assert listing.stages[1].added == ("1 つ前の段が作れないので、足した条件を並べない",)
+
+
+def test_the_table_command_tells_waiting_locked_and_wrong_input_apart(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    root = _registered_tree(monkeypatch, tmp_path)
+    answers: list[Any] = [
+        (StagesNotSettled("段 1 がまだ決まっていない"), 1),
+        (ExecutionLocked("locked"), 3),
+        (ConfigError("記録が無い"), 2),
+        (StageRefusal(StageRefusalReason.CARD_PATH_NOT_FINISHED, "人工の理由"), 1),
+    ]
+    for answer, code in answers:
+
+        def fake(*_: Any, answer: Any = answer, **__: Any) -> Any:
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        monkeypatch.setattr(stage_table_module, "write_stage_tables", fake)
+        assert _write_table(root, FROZEN_ID) == code
+    assert "まだ作れない — 段 1 がまだ決まっていない" in capsys.readouterr().out
+    assert _write_table(root, FROZEN_ID, "--unavailable", "1") == 2
+    # 段を実行する命令も、ロックが取れない時だけ 3 で終わる（計算の失敗・誤りと見分ける）。
+    monkeypatch.setattr(run_stage_module, "run_stage", _locked)
+    assert _run_stage(root, FROZEN_ID, "--stage", "1") == 3
+
+
+def _locked(*_: Any, **__: Any) -> Any:
+    raise ExecutionLocked("locked")

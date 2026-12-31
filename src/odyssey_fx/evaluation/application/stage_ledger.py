@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Final
 
@@ -47,7 +48,13 @@ from odyssey_fx.evaluation.domain.search import (
 from odyssey_fx.evaluation.domain.stage_run import StagePlan, StageRow
 from odyssey_fx.evaluation.domain.variant import Paired
 
-__all__ = ["StageLedgerFacts", "finish_stage", "stage_is_recorded", "start_stage"]
+__all__ = [
+    "StageLedgerFacts",
+    "finish_stage",
+    "recorded_stage_end",
+    "stage_is_recorded",
+    "start_stage",
+]
 
 _DESIGN: Final = "D45 §20.6"
 
@@ -158,3 +165,33 @@ def stage_is_recorded(
         and entry.stage_result_digest == result_digest
         for line in contents.lines
     )
+
+
+def recorded_stage_end(
+    lines: Sequence[TrialLedgerLine],
+    *,
+    card: ExperimentId,
+    card_outcome: ContentDigest,
+    stage: str,
+    strategy: ContentDigest,
+    result_digest: ContentDigest,
+) -> StageLedgerResult | None:
+    """段の結果のファイルに合う終わりの行の、終わり方（合う行が無ければ `None`）。
+
+    合う行は、ファイルの SHA-256 が `result_digest` と同じで、戦略の要約値が `strategy` と同じで、
+    実験の識別子が「カードの実験・結末の記録・段の名前・その行の戦略」から計算した値と同じ物。
+    """
+    for line in lines:
+        entry = line.entry
+        if (
+            not isinstance(entry, TrialLedgerEntryV5)
+            or entry.event is not TrialLedgerEvent.FINISHED
+            or entry.stage_result_digest != result_digest
+        ):
+            continue
+        ref = entry.basis.standard.strategy_ref
+        if ref.digest == strategy and entry.experiment_id == stage_ledger_experiment_id(
+            card=card, card_outcome=card_outcome, stage=stage, strategy=ref
+        ):
+            return entry.stage_result
+    return None

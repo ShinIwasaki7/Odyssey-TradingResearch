@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, fields
+from decimal import Decimal
 from enum import Enum
 from typing import Final
 
@@ -28,6 +29,7 @@ from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.ids import ExperimentId
 from odyssey_fx.common.refs import CodeDigest, ContentDigest, EnvDigest, LockDigest
 from odyssey_fx.common.time import Interval
+from odyssey_fx.evaluation.domain.baseline_comparison import ProfileValue
 from odyssey_fx.evaluation.domain.experiment import ExperimentOutcome, ExperimentStatus
 from odyssey_fx.evaluation.domain.metrics import MetricRecord
 from odyssey_fx.evaluation.domain.path import (
@@ -354,7 +356,9 @@ class StageFoldResult:
 class StageVariantResult:
     """組 1 つの結果（検証区間・経路の区間の終端の記録・経路の要約・取引の診断）。
 
-    `segment_open_opportunities` は `segments` と同じ並び。
+    `segment_open_opportunities` は `segments` と同じ並び。`path_downside_ratio` は経路の年率化下側
+    偏差比率（値が無ければ理由の符号）。書式の番号 1 の結果のファイルには無く、`None` になる
+    （D45 §21）。
     """
 
     variant: Variant
@@ -363,8 +367,12 @@ class StageVariantResult:
     segment_open_opportunities: tuple[OpenOpportunities | None, ...]
     path: PathSummary
     trade_diagnostics: TradeDiagnosticsReport
+    path_downside_ratio: ProfileValue | None = None
 
     def __post_init__(self) -> None:
+        ratio = self.path_downside_ratio
+        if isinstance(ratio, Decimal) and not ratio.is_finite():
+            raise KernelValueError("StageVariantResult.path_downside_ratio must be finite")
         if not self.folds or [item.fold_index for item in self.folds] != list(
             range(len(self.folds))
         ):
@@ -446,6 +454,8 @@ class StageRunResult:
         listed = tuple(item.variant for item in self.variants)
         if listed not in (VARIANTS, (Variant.STANDARD,)):
             raise KernelValueError("StageRunResult.variants は、標準の組だけか、標準と候補の順")
+        if len({item.path_downside_ratio is None for item in self.variants}) != 1:
+            raise KernelValueError("StageRunResult: 年率化下側偏差比率は、全部の組が持つか持たない")
         records = [fold.run for item in self.variants for fold in item.folds if fold.run]
         ends = [end for item in self.variants for end in item.segments]
         owners = {*(item.experiment_id for item in records), *(item.experiment_id for item in ends)}

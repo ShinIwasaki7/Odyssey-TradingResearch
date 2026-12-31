@@ -440,6 +440,7 @@ def _variant_result(plan: StageVariantPlan) -> StageVariantResult:
         tuple(OpenOpportunities(0, 1) for _ in ends),
         path,
         unavailable_trade_diagnostics(variant=plan.variant, reason="人工の理由"),
+        Decimal("-0.25"),
     )
 
 
@@ -556,7 +557,8 @@ def test_an_edited_or_misplaced_result_is_not_read(tmp_path: Path) -> None:
     path = write_stage_result(tmp_path, NAME, _result(directory))
     payload = json.loads(path.read_text(encoding="utf-8"))
     edits: list[dict[str, Any]] = [
-        payload | {"schema_version": 2},
+        payload | {"schema_version": 1},
+        payload | {"schema_version": 3},
         payload | {"extra": 1},
         payload | {"stage": 2},
         payload | {"variants": {"candidate": payload["variants"]["candidate"]}},
@@ -569,6 +571,40 @@ def test_an_edited_or_misplaced_result_is_not_read(tmp_path: Path) -> None:
     path.write_text(json.dumps(payload).replace('"1e-1"', '"0.1"'), encoding="utf-8")
     with pytest.raises(KernelValueError, match="form it was saved in"):
         read_stage_result(directory, StageRow(1))
+
+
+def _first_schema(result: StageRunResult) -> StageRunResult:
+    """書式の番号 1 の結果（経路の年率化下側偏差比率が無い）。"""
+    sides = tuple(replace(side, path_downside_ratio=None) for side in result.variants)
+    return replace(result, variants=sides)
+
+
+def test_a_result_of_the_first_schema_is_read_but_not_written(tmp_path: Path) -> None:
+    """段は最初の版と同じコミットで実行するので、古いコミットの段は番号 1 で書かれる（D45 §21）。"""
+    directory = _write_card(tmp_path)
+    now = _result(directory)
+    old = _first_schema(now)
+    with pytest.raises(KernelValueError, match="新しく書かない"):
+        write_stage_result(tmp_path, NAME, old)
+    payload = _payload(old)
+    assert payload["schema_version"] == 1 and _payload(now)["schema_version"] == 2
+    assert all("path_downside_ratio" not in side for side in payload["variants"].values())
+    path = stage_result_path(directory, old.row, old.card_outcome)
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    assert read_stage_result(directory, old.row) == old
+    with pytest.raises(KernelValueError, match="全部の組"):
+        replace(now, variants=(old.variants[0], now.variants[1]))
+
+
+def test_a_missing_ratio_keeps_its_reason(tmp_path: Path) -> None:
+    directory = _write_card(tmp_path)
+    reason = MetricUnavailableReason.UNDEFINED_DENOMINATOR.value
+    result = _result(directory)
+    sides = tuple(replace(side, path_downside_ratio=reason) for side in result.variants)
+    write_stage_result(tmp_path, NAME, replace(result, variants=sides))
+    found = read_stage_result(directory, result.row)
+    assert found is not None and found.variants[0].path_downside_ratio == reason
 
 
 def test_a_result_is_not_written_through_a_link(tmp_path: Path) -> None:

@@ -74,6 +74,7 @@ from odyssey_fx.app.parallel_search import (
 )
 from odyssey_fx.app.parallel_search import dumps as parallel_dumps
 from odyssey_fx.app.parallel_search import loads as parallel_loads
+from odyssey_fx.app.stage_registration import stage_table_sources
 from odyssey_fx.backtest.application.run_backtest import ConversionSupply, RunBacktest
 from odyssey_fx.backtest.domain.policies import (
     CostModel,
@@ -3697,6 +3698,7 @@ def report_experiment(
             repo_root=repo_root,
             registry=registry,
             calendar=manifest_calendar(manifest),
+            stage_sources=lambda: stage_table_sources(repo_root, manifest),
         )
     except ArtifactAlreadyExists:
         raise

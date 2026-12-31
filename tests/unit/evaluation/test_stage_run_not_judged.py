@@ -2,8 +2,8 @@
 
 基準との比べ（`test_baseline_comparison_not_judged.py`）と同じ形。段の計画と結果の型は、判定・選定の
 関数の引数・戻り値にも、判定の結果の型の項目にも現れず、判定・探索の実行・研究ポリシーのモジュールは
-段のモジュールを import しない。だから、段の仕組みはカードの選定・判定・`run_id`・結果の要約値を
-変えられない。
+段と段の比較の表のモジュールを import しない。だから、段の仕組みはカードの選定・判定・`run_id`・
+結果の要約値を変えられない。
 """
 
 from __future__ import annotations
@@ -15,10 +15,20 @@ from dataclasses import fields, is_dataclass
 from typing import Any, Final
 
 from odyssey_fx.evaluation.application import run_experiment
-from odyssey_fx.evaluation.domain import experiment, path, research_policy, search, stage_run
+from odyssey_fx.evaluation.domain import (
+    experiment,
+    path,
+    research_policy,
+    search,
+    stage_comparison,
+    stage_run,
+)
 
 STAGE_TYPES: Final = frozenset(
-    name for name in stage_run.__all__ if isinstance(getattr(stage_run, name), type)
+    name
+    for module in (stage_run, stage_comparison)
+    for name in module.__all__
+    if isinstance(getattr(module, name), type)
 )
 _NAME: Final = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
@@ -34,7 +44,7 @@ def _imports(module: Any) -> set[str]:
 
 
 def test_no_judgement_function_takes_or_returns_a_stage() -> None:
-    assert {"StagePlan", "StageRunResult", "StageVariantResult"} <= STAGE_TYPES
+    assert {"StagePlan", "StageRunResult", "StageVariantResult", "StageTable"} <= STAGE_TYPES
     functions = [
         member
         for member in vars(search).values()
@@ -58,8 +68,10 @@ def test_no_judgement_record_holds_a_stage() -> None:
 
 def test_the_search_never_imports_the_stages() -> None:
     for module in (search, experiment, path, research_policy, run_experiment):
-        assert not any("stage_run" in name for name in _imports(module)), module.__name__
+        names = _imports(module)
+        assert not any("stage_run" in name or "stage_comparison" in name for name in names)
 
 
 def test_the_stage_module_uses_no_real_clock_and_no_randomness() -> None:
-    assert not {"time", "datetime", "random", "secrets", "os"} & _imports(stage_run)
+    for module in (stage_run, stage_comparison):
+        assert not {"time", "datetime", "random", "secrets", "os"} & _imports(module)
