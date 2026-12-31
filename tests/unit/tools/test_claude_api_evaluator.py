@@ -258,6 +258,7 @@ def test_success_writes_answer_and_records_exact_cost(
     first, second = server.bodies
     for body in (first, second):
         assert body["model"] == "claude-fable-5-2"
+        assert body["output_config"] == {"effort": "medium"}
         assert body["cache_control"] == {"type": "ephemeral"}
         assert body["system"][0]["cache_control"] == {"type": "ephemeral"}
         assert [tool["name"] for tool in body["tools"]] == ["Read", "Glob", "Grep", "Write"]
@@ -625,6 +626,8 @@ def test_contract_command_matches_the_skill(job: ev.Job) -> None:
     quoted = {command[2], *(command[i + 1] for i, p in enumerate(command) if p in _QUOTED)}
     shown = " ".join(f'"{part}"' if part in quoted else part for part in command[2:])
     assert shown == " ".join(written.split())
+    # API と同じ深さで起動する。
+    assert command[command.index("--effort") + 1] == ev.EFFORT == "medium"
 
 
 _QUOTED = {"--tools", "--allowedTools", "--disallowedTools"}

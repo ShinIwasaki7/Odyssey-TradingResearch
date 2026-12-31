@@ -1,6 +1,6 @@
 ---
 name: model-routing
-description: Use this skill whenever work is delegated to a subagent, a child session, or a Workflow in Odyssey-TradingResearch, and when planning work with several parts. It decides which model (Fable / Opus / Sonnet / Haiku) does which kind of task, what may run in parallel, and the report format workers return.
+description: Use this skill whenever work is delegated to a subagent, a child session, or a Workflow in Odyssey-TradingResearch, and when planning work with several parts. It decides which model (Fable / Opus / Sonnet / Haiku) at which effort level does which kind of task, what may run in parallel, and the report format workers return.
 ---
 
 # model-routing
@@ -80,11 +80,28 @@ description: Use this skill whenever work is delegated to a subagent, a child se
 |---|---|---|
 | `model` | 第1節の表に従う | 同じ |
 | `subagent_type` | `"general-purpose"` | 同じ |
-| `effort` | 司令塔の設定をそのまま継がせない。Haiku・Sonnet の機械的な作業は `low`〜`medium` で足りる | 同じ |
+| `effort` | 第5.1節の表に従って、必ず渡す（司令塔の設定をそのまま継がせない） | 同じ |
 | `isolation` | `"worktree"`（CLAUDE.md の隔離） | 渡さない。隔離すると、いまの worktree の未コミットの状態が見えず、`origin/main` に対する結果を返す |
 | `prompt` | 第3節の 2 | 同じ |
 
 Workflow のツールを使うのは、人間が明示的に頼んだときだけ。
+
+### 5.1 考える深さ（`effort`）
+
+サブエージェントを起動するとき（Agent の呼び出しと、Workflow の `agent()`）は、`model` と一緒に `effort` を必ず渡す（人間の決定 2026-12-31）。渡さないと、司令塔と同じモデルのサブエージェントは、司令塔の深さをそのまま継ぐ。
+
+| 役割 | `effort` |
+|---|---|
+| 実装担当（Opus） | `medium`。難しい実装だけ `high` |
+| 調査担当（Sonnet。設計適合レビューを含む） | `medium`。場所を探すだけのような機械的な作業は `low` でもよい |
+| 定型作業担当（Haiku） | `low`〜`medium` |
+| 評価担当（Fable） | `medium`。起動の命令（Skill `decision-page` の `reference/evaluation.md`）と `tools/ops/claude_api/evaluator.py` に書いてある |
+
+- **`max` は、人間が頼んだときだけ使う**。`xhigh` も、司令塔の判断では使わない。
+- 司令塔の深さは人間が選ぶ。司令塔が `xhigh` でも、サブエージェントには上の表の深さを渡す。
+- 第1.1〜1.3節のエージェントには、この表を当てない（起動の形は今のまま）。
+
+理由: Anthropic の公式文書は、Opus と Sonnet の今の版では `medium` から始めるよう勧めている（[effort の説明](https://platform.claude.com/docs/en/build-with-claude/effort)）。公開の計測では、Opus 5.6 の `xhigh` と `max` は、`medium` より点数が少し高いだけで、費用が約 2〜7 倍になる（どちらも 2026-12-31 に参照）。
 
 ## 6. 途中で止まったとき
 

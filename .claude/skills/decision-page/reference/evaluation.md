@@ -36,7 +36,7 @@ Skill `decision-page` の第9節・第10節の詳細。設計は D51 第20節と
    ```
    CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 CLAUDE_CODE_DISABLE_CLAUDE_MDS=1 \
    claude -p "確認ページの評価担当として、<EVAL>/in/task.md の依頼を行う。" \
-     --agent decision-evaluator --permission-mode dontAsk --output-format json --no-session-persistence \
+     --agent decision-evaluator --effort medium --permission-mode dontAsk --output-format json --no-session-persistence \
      --setting-sources project --strict-mcp-config --add-dir <EVAL> \
      --tools "Read,Glob,Grep,Write" \
      --allowedTools "Read(./**),Read(<EVAL>/in/**),Edit(<EVAL>/out/**)" \

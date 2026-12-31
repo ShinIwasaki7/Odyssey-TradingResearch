@@ -62,7 +62,9 @@ USE: Final = "evaluator"
 #: 評価担当は Fable と決まっているので、応答の拒否のときに別のモデルで答えさせる ``fallbacks`` は
 #: 使わない（D69 第2節）。
 MODEL: Final = "claude-fable-5-2"
-EFFORT: Final = "high"
+#: 考える深さ。API と契約側（``claude -p``）の両方に、同じ深さを渡す
+#: （人間の決定 2026-12-31。D69 第10節の 8 の注記）。
+EFFORT: Final = "medium"
 API_BASE_URL: Final = "https://api.anthropic.com"
 #: 1 回の予約（D69 第3.2節）。
 RESERVE_USD: Final = Decimal(6)
@@ -711,7 +713,7 @@ def contract_command(job: Job) -> list[str]:
     denied.append(f"{job.tilde(job.pages_dir)}/**")
     denied += [f"{evaluation}/codex/**", f"{evaluation}/sent/**"]
     return [
-        *("claude", "-p", job.prompt, "--agent", "decision-evaluator"),
+        *("claude", "-p", job.prompt, "--agent", "decision-evaluator", "--effort", EFFORT),
         *("--permission-mode", "dontAsk", "--output-format", "json", "--no-session-persistence"),
         *("--setting-sources", "project", "--strict-mcp-config", "--add-dir", str(job.eval_dir)),
         *("--tools", "Read,Glob,Grep,Write"),
