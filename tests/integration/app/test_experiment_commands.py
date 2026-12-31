@@ -24,6 +24,8 @@ from pathlib import Path
 import pytest
 
 from odyssey_fx.app.cli.main import main
+from odyssey_fx.backtest.engine import loop
+from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.evaluation.adapters.fs_store import (
     EXPERIMENT_MANIFEST_FILE,
     EXPERIMENT_OUTCOME_FILE,
@@ -431,3 +433,41 @@ def test_reproducing_into_the_original_artifacts_root_is_refused(
     assert code == 2
     assert "--out" in error
     assert not (completed / REPRODUCTION_FILE).exists()
+
+
+def test_a_failed_commit_unit_ends_as_a_failure_and_leaves_only_its_diagnostics(
+    workspace: T02Workspace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D06 §4.4: 約定の確定で検査に落ちた run は、終了コード 1 と元の文のまま終わる。
+
+    結末記録・評価・run の結果はできない。残った失敗診断は完了した run として再利用されず、
+    同じ版の再実行は、記録を足す前に拒否される（D07 §19.6。終了コード 5）。
+    """
+
+    def broken(*_: object, **__: object) -> object:
+        raise KernelValueError("the balance does not match (artificial)")
+
+    monkeypatch.setattr(loop, "commit_entry_fill", broken)
+    artifacts = tmp_path / "artifacts"
+    argv = _run_argv(workspace, artifacts)
+    code, output, error = _invoke(argv)
+
+    assert code == 1, output + error
+    first, note = error.splitlines()
+    assert first == "失敗: the balance does not match (artificial)"
+    (directory,) = [path for path in (artifacts / "runs").iterdir() if path.name != "experiments"]
+    assert note.endswith(f"runs/{directory.name}/failed_unit.001.json")
+    assert [path.name for path in directory.iterdir()] == ["failed_unit.001.json"]
+    assert not (_experiment_dir(artifacts) / EXPERIMENT_OUTCOME_FILE).exists()
+
+    monkeypatch.undo()
+    code, output, error = _invoke(argv)
+    assert code == 5, output + error
+    assert "failed_unit.001.json" in output + error
+    assert [path.name for path in directory.iterdir()] == ["failed_unit.001.json"]
+    calendar = Path(__file__).resolve().parents[3] / "configs/calendars/fx_ny17_v1.yaml"
+    code, _, error = _invoke(
+        ["evaluate", "--run", directory.name, "--calendar", str(calendar), "--out", str(artifacts)]
+    )
+    assert code == 2
+    assert "failed_unit.001.json" in error

@@ -295,3 +295,18 @@ def test_other_outputs_skip_links_and_keep_going(tmp_path: Path) -> None:
     )
     assert sorted(item["path"] for item in result.unsupported) == ["linked_dir", "repro/b.txt"]
     assert store.keys() == ["repro/a.txt"]
+
+
+def test_failed_unit_diagnostics_are_handed_over_and_not_published(tmp_path: Path) -> None:
+    """失敗診断だけの run は、書きかけの run に数えず、run の保存先にも上げない（D06 §4.4）。"""
+    run = tmp_path / "runs" / RUN
+    run.mkdir(parents=True)
+    (run / "failed_unit.001.json").write_text("{}", encoding="utf-8")
+    store = FakeObjectStore()
+    result = _upload(store, tmp_path)
+    assert result.incomplete == []
+    assert result.failed_units == {f"runs/{RUN}/failed_unit.001.json": run / "failed_unit.001.json"}
+    assert store.calls == []
+    # ほかの書きかけのファイルが混じれば、今までどおり書きかけの run に数える。
+    (run / "FILLS.parquet").write_bytes(b"x")
+    assert _upload(store, tmp_path).incomplete == [f"runs/{RUN}/"]

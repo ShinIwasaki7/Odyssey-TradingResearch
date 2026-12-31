@@ -1018,6 +1018,9 @@ class Agent:
             }
             for path in total.incomplete
         )
+        for name, path in sorted(total.failed_units.items()):
+            # 確定単位の検査に落ちた run の失敗診断（D06 §4.4）は、この仕事の保存先にだけ残す。
+            self.store.put_file(self._key(f"failed_units/{name}"), path, file_sha256(path))
         self._put_tree(self.paths.records, self._key("records/"))
         extra = self._extra_copies(job, ledger_before)
         status = STATUS_FAILED if failures else STATUS_OK

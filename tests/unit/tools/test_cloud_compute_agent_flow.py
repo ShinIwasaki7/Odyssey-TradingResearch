@@ -58,6 +58,11 @@ print("console output that must not be uploaded")
 if mode == "locked":
     sys.exit(10)  # 元の版のロックの拒否（`odyssey-fx` の終了コード 10）。何も書かずに終わる
 run = out / "runs" / "7777777777777777777777777777777777777777777777777777777777777777"
+if mode == "failed_unit":
+    # 確定単位の検査に落ちた run: 失敗診断だけを残して例外で終わる（D06 §4.4）
+    run.mkdir(parents=True)
+    (run / "failed_unit.001.json").write_text("{}")
+    sys.exit(1)
 (run / "tables").mkdir(parents=True, exist_ok=True)
 (run / "tables" / "trades.csv").write_text("t")
 vd = out / "runs" / "experiments" / "exp_a" / "v1"
@@ -677,6 +682,22 @@ def test_shutdown_reschedule_failure_is_a_prepare_failure(tmp_path: Path) -> Non
     assert not s.env_dump.exists()  # コマンドは実行されていない
     assert f"jobs/{JOB}/done.json" not in s.store.objects
     assert [key for key in s.store.keys("runs/") if key != VD + "launch.json"] == []
+
+
+def test_a_failed_commit_unit_is_the_command_failure_and_its_diagnostics_stay(
+    tmp_path: Path,
+) -> None:
+    """失敗診断は仕事の保存先にだけ残し、終わり方は今までどおりコマンドの失敗（D06 §4.4）。"""
+    s = Setup(tmp_path)
+    s.put_job(s.spec())
+    assert s.agent(mode="failed_unit").run() == agents.EXIT_DONE
+    done = s.done()
+    assert (done["status"], done["exit_code"]) == ("ok", 1)
+    assert done["failures"] == [] and done["incomplete_runs"] == []
+    assert s.store.keys(f"runs/{RUN}/") == []
+    assert s.store.keys(f"jobs/{JOB}/failed_units/") == [
+        f"jobs/{JOB}/failed_units/runs/{RUN}/failed_unit.001.json"
+    ]
 
 
 def test_incomplete_run_marks_done_as_failed(tmp_path: Path) -> None:

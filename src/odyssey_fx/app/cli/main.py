@@ -2742,6 +2742,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _EXIT_FAILED
     except (ConfigError, KernelValueError, FileNotFoundError, ValueError) as exc:
         sys.stderr.write(f"失敗: {exc}\n")
+        for note in getattr(exc, "__notes__", ()):
+            # 失敗診断の保存先など、例外に書き添えた説明（D06 §4.4）。
+            sys.stderr.write(f"{note}\n")
         if isinstance(exc, ConfigError) and args.group == "experiment":
             return _EXIT_READ_ERROR
         return _EXIT_FAILED

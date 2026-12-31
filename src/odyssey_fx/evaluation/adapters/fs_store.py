@@ -14,6 +14,7 @@ DataFrame はこのモジュールの外へ出さない（D01 §2.2 規則1）�
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -39,6 +40,7 @@ from odyssey_fx.backtest.domain.policies import (
     RunConfig,
     RunEndMode,
 )
+from odyssey_fx.backtest.trace.failed_unit import FailedRunDiagnostics
 from odyssey_fx.backtest.trace.hierarchy_summary import (
     HierarchyCheckCount,
     HierarchyLevelSummary,
@@ -398,6 +400,7 @@ __all__ = [
     "UNIT_NAME",
     "FileSystemExperimentStore",
     "FileSystemResultRepository",
+    "FAILED_UNIT_FILE",
     "FileSystemResultWriter",
     "FileSystemTraceSink",
     "TrialLedgerPlace",
@@ -810,6 +813,9 @@ class FileSystemTraceSink:
         frame.write_parquet(directory / f"{table.value}.parquet")
 
 
+#: 確定単位の検査に落ちた run の失敗診断の名前（D06 §4.4。番号は 001 から）。
+FAILED_UNIT_FILE: Final = re.compile(r"failed_unit\.\d{3,}\.json")
+
 #: 判断履歴の表を書くとき、一度に列へ開く行の数。
 _TRACE_ROWS: Final = 5_000
 
@@ -862,6 +868,115 @@ class FileSystemResultWriter:
             json.dumps(_result_payload(result, capability), ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
         )
+
+    def write_failed_unit(self, diagnostics: FailedRunDiagnostics) -> str:
+        """`runs/<run_id>/failed_unit.<NNN>.json` を新しく書く（D06 §4.4）。
+
+        前からある成果物（置換を指示した run の旧い成果物、前の失敗診断）は消さず、上書きもしない。
+        書けなければ、ここで作った空のディレクトリを残さない（残すと、同じ run の再実行が
+        「成果物が既にある」で止まる）。
+        """
+        text = _json_text(_failed_unit_payload(diagnostics))
+        base = Path(self.root) / "runs"
+        directory = run_directory(self.root, diagnostics.run_id)
+        created = not directory.exists()
+        _ensure_plain_directory(base, directory)
+        number = 1
+        try:
+            while True:
+                name = f"failed_unit.{number:03d}.json"
+                try:
+                    write_new_file(directory / name, text)
+                except FileExistsError:
+                    number += 1
+                    continue
+                return (Path("runs") / directory.name / name).as_posix()
+        except BaseException:
+            if created:
+                with contextlib.suppress(OSError):
+                    directory.rmdir()
+            raise
+
+
+def _failed_unit_payload(diagnostics: FailedRunDiagnostics) -> dict[str, Any]:
+    """失敗診断の JSON（D06 §4.4）。台帳の中身は、判断履歴の表と同じ列の名前と書き方にする。"""
+    failure = diagnostics.failure
+    ledger = failure.ledger
+
+    def rows(items: Mapping[Any, object]) -> list[dict[str, object]]:
+        return [
+            flatten_row(item) for _, item in sorted(items.items(), key=lambda pair: pair[0].seq)
+        ]
+
+    return {
+        "schema_version": 1,
+        "run_id": str(diagnostics.run_id),
+        "config_digest": diagnostics.config_digest.digest.hex,
+        "code_digest": diagnostics.code_digest.digest.hex,
+        "lock_digest": diagnostics.lock_digest.digest.hex,
+        "env_digest": diagnostics.env_digest.digest.hex,
+        "git_commit": diagnostics.git_commit,
+        "git_dirty": diagnostics.git_dirty,
+        "run_interval": _interval_payload(diagnostics.run_interval),
+        "failure": {
+            "commit_unit": failure.unit.value,
+            "at": flatten_row(failure.at),
+            "error_type": type(failure.error).__name__,
+            "error_message": str(failure.error),
+            "error_frames": list(failure.error_frames()),
+            "run_failure": (
+                None
+                if failure.run_failure is None
+                else {
+                    "code": failure.run_failure.code.value,
+                    "detail": (
+                        None
+                        if failure.run_failure.detail is None
+                        else canonical_text(failure.run_failure.detail)
+                    ),
+                }
+            ),
+        },
+        "state_before": {
+            "account_id": str(ledger.account_id),
+            "balance": flatten_row(ledger.balance),
+            "last_equity": flatten_row(failure.last_equity),
+            "last_snapshot_at": (
+                None if failure.last_snapshot_at is None else flatten_row(failure.last_snapshot_at)
+            ),
+            "swap_accrued": {
+                str(position_id): flatten_row(amount)
+                for position_id, amount in sorted(
+                    failure.swap_accrued.items(), key=lambda pair: pair[0].seq
+                )
+            },
+            "orders": rows(ledger.orders),
+            "order_states": rows(ledger.order_states),
+            "positions": rows(ledger.positions),
+            "allocations": rows(ledger.allocations),
+            "reservations": rows(ledger.reservations),
+            "reservation_states": rows(ledger.reservation_states),
+            "processed_event_ids": [
+                str(item) for item in sorted(ledger.processed_event_ids, key=lambda i: i.seq)
+            ],
+        },
+    }
+
+
+def _failed_units(directory: Path) -> list[str]:
+    """run のディレクトリにある失敗診断のファイルの名前（番号の順）。"""
+    if directory.is_symlink() or not directory.is_dir():
+        return []
+    names = [path.name for path in directory.iterdir() if FAILED_UNIT_FILE.fullmatch(path.name)]
+    return sorted(names, key=lambda name: (len(name), name))
+
+
+def _missing_detail(directory: Path) -> str:
+    """run manifest・結果が無い理由の書き添え（失敗診断があるときだけ。D06 §4.4）。"""
+    names = _failed_units(directory)
+    if not names:
+        return ""
+    return f"; the run stopped at a failed commit unit, see {names[-1]} (D06 §4.4)"
 
 
 def _manifest_payload(manifest: RunManifest) -> dict[str, Any]:
@@ -1688,7 +1803,10 @@ class FileSystemResultRepository:
         if not path.is_file():
             return ManifestReadFailure(
                 run_id=run_id,
-                detail=canonical_text(f"{path.name} does not exist; this run has no manifest"),
+                detail=canonical_text(
+                    f"{path.name} does not exist; this run has no manifest"
+                    + _missing_detail(path.parent)
+                ),
             )
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
@@ -1735,7 +1853,10 @@ class FileSystemResultRepository:
         if not result_path.is_file():
             return ResultReadFailure(
                 run_id=run_id,
-                detail=f"{result_path} does not exist; this run has no result to read",
+                detail=(
+                    f"{result_path} does not exist; this run has no result to read"
+                    + _missing_detail(directory)
+                ),
             )
         if not manifest_path.is_file():
             return ResultReadFailure(
