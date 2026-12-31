@@ -98,6 +98,7 @@ from odyssey_fx.marketdata.domain.calendar import TradingCalendar
 __all__ = [
     "CheckedStageTable",
     "RegisteredStage",
+    "RegisteredStages",
     "StageCard",
     "StageTableSources",
     "StagesNotSettled",
@@ -134,16 +135,28 @@ class RegisteredStage:
 
 
 @dataclass(frozen=True, slots=True)
+class RegisteredStages:
+    """事前登録の記録にある、カードの段の全部。
+
+    `rerun` は、カードの行も実行し直すカードか。段の一覧が、カードの中でなく別のファイルにあるカード
+    （固定済みの押し目の 1 枚。決定 B1-1・B2-1）だけが真になる。
+    """
+
+    rerun: bool
+    stages: tuple[RegisteredStage, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class StageTableSources:
     """合成が渡す、レポートの照合の材料。
 
     - `protection`: カードの戦略の、ストップロスの部品の使用箇所の名前。
-    - `registered`: カードの識別子から、事前登録の記録にある段の並びを読む（読めない・この実験の
+    - `registered`: カードの識別子から、事前登録の記録にある段の全部を読む（読めない・この実験の
       記録でないなら `KernelValueError`）。
     """
 
     protection: str
-    registered: Callable[[str], Sequence[RegisteredStage]]
+    registered: Callable[[str], RegisteredStages]
 
 
 @dataclass(frozen=True, slots=True)
@@ -528,8 +541,9 @@ def _registered_view(listing: StageListing) -> list[tuple[object, ...]]:
     ]
 
 
-def _require_registered(listing: StageListing, registered: Sequence[RegisteredStage]) -> None:
-    """表の段の名前・作れない理由・要約値・注意の印が、事前登録の記録と同じか。
+def _require_registered(listing: StageListing, registered: RegisteredStages) -> None:
+    """表の段の名前・作れない理由・要約値・注意の印と、カードの行も実行し直すカードかの印が、事前登録の
+    記録と同じか。
 
     「事前登録と違う」とした段だけは、記録と違うこと自体が理由なので、番号と名前だけを比べる。
     """
@@ -540,10 +554,14 @@ def _require_registered(listing: StageListing, registered: Sequence[RegisteredSt
         (item.number, item.name, None, REGISTERED_DIFFERS, written[item.number].cautions)
         if item.number in written
         else (item.number, item.name, item.strategy_digest, item.not_buildable, item.cautions)
-        for item in registered
+        for item in registered.stages
     ]
     if _registered_view(listing) != recorded:
         raise KernelValueError("段の名前か作れない理由が、事前登録の記録と違う")
+    if listing.rerun != registered.rerun:
+        raise KernelValueError(
+            "カードの行も実行し直すカードかの印が、事前登録の記録（段の一覧の場所）と違う"
+        )
 
 
 def _require_same_measure(kept: CardMeasured, again: CardMeasured) -> None:

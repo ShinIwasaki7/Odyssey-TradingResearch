@@ -77,6 +77,16 @@ class _Scene:
         second = ListedStage(1, NAMES[1], ("作れない",), None, NOT_BUILDABLE)
         return StageListing(CARD_ID, rerun, (first, second), ("条件イ",))
 
+    def register_separately(self) -> None:
+        """段の一覧を、カードの中でなく別のファイルに置いた形（固定済みの押し目のカードの形）。"""
+        place = self.card.repo / "research/hypotheses/stages"
+        place.mkdir(parents=True)
+        raw = (self.card.repo / f"research/hypotheses/taken/{CARD_ID}.yaml").read_bytes()
+        (place / f"{CARD_ID}.yaml").write_bytes(raw)
+        body = json.loads(self.record_path.read_text(encoding="utf-8"))
+        body["stages_sha256"] = hashlib.sha256(raw).hexdigest()
+        (place / f"{CARD_ID}.digests.yaml").write_text(json.dumps(body), encoding="utf-8")
+
     def register(self) -> None:
         """段の一覧と事前登録の記録（JSON は YAML としても読める）。"""
         listed = self.card.repo / f"research/hypotheses/taken/{CARD_ID}.yaml"
@@ -443,6 +453,7 @@ def _one_stage(self: _Scene, *, rerun: bool = False) -> StageListing:
 
 def test_the_row_of_the_rerun_card_uses_the_rerun(scene: _Scene) -> None:
     """固定済みの押し目のカードの形: カードの行も実行し直した結果を使う（決定 B2-1）。"""
+    scene.register_separately()
     with pytest.raises(StagesNotSettled, match="カードの行（実行し直し）"):
         scene.write(rerun=True)
     scene.card.ran(scene.card.rerun())
@@ -502,6 +513,37 @@ def test_nothing_is_written_when_the_registration_does_not_match(
     listed.write_bytes(names)
     if existing:
         assert "| 段 0「条件を減らさない段」 | 前の条件 |" in scene.section()
+
+
+@pytest.mark.parametrize("separate", [False, True], ids=["in-the-card", "separate-file"])
+def test_the_mark_of_the_rerun_is_checked_even_without_a_computed_stage(
+    scene: _Scene, separate: bool
+) -> None:
+    """計算に成功した段が 1 つも無い表でも、カードの行も実行し直すカードかの印の書き換えを見つける
+    （D45 §21.2 の 38）。行の値もそろえて書き換えるので、作り直しの検査だけでは見つからない。"""
+    shutil.rmtree(scene.directory / "stages")
+    scene.drop_lines(2)
+    refused = StageRefusalReason.PROGRAM_DIFFERS.value
+    declared = {False: (("0", refused),), True: (("0", refused), ("card", refused))}
+    (path,) = scene.write(*declared[False]).paths
+    ordinary = scene.table().inputs
+    if separate:
+        scene.register_separately()
+        with pytest.raises(KernelValueError, match="実行し直すカードかの印"):
+            scene.write(*declared[False])
+        (path,) = scene.write(*declared[True], rerun=True).paths
+    assert "| 段 0" in scene.section()
+    forged = replace(
+        ordinary,
+        listing=scene.listing(rerun=not separate),
+        declared=declared[not separate],
+        measured=ordinary.measured if separate else None,
+    )
+    table = stage_table.assemble_stage_table(scene.stage_card(), Variant.STANDARD, forged, ())
+    payload = {"schema_version": 1, "table": _canonical_json(table)}
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    section = scene.section()
+    assert "実行し直すカードかの印が、事前登録の記録" in section and "| 段 0" not in section
 
 
 def test_marks_that_were_changed_later_do_not_stop_the_table(scene: _Scene) -> None:
