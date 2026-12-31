@@ -9,7 +9,7 @@
    値になる（段の結果に足した年率化下側偏差比率と、最初の版の記録から計算した値が同じ）。
 2. レポートの小見出しに表が出る。段の結果・表・事前登録の記録のどれかが違えば、表を出さない。
 3. 結果も理由も無い段があれば表を作らない。台帳に終わりの行の無い結果は使わない。
-4. 計算の詳細が片づけられた後も表は出て、計算し直していないと書く。
+4. 計算の詳細が片づけられた後は、計算し直せない値だけを「記録に無い」にする。
 5. 実行し直したカードの行（固定済みの押し目のカードの形）と、比べに使えない版。
 
 人工データだけを使う（値の中身は、等しいかだけを見る）。
@@ -20,6 +20,7 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
+import sys
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from decimal import Decimal
@@ -33,12 +34,11 @@ from odyssey_fx.app.stage_registration import stage_table_sources
 from odyssey_fx.app.stage_table import StageTablesWritten, write_stage_tables
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.evaluation.adapters import stage_table
-from odyssey_fx.evaluation.adapters.fs_store import read_trial_ledger_file
+from odyssey_fx.evaluation.adapters.fs_store import _canonical_json, read_trial_ledger_file
 from odyssey_fx.evaluation.adapters.stage_table import (
     StageCard,
     StagesNotSettled,
     checked_stage_table,
-    measure_card,
     read_stage_card,
 )
 from odyssey_fx.evaluation.application.ports import TrialLedgerContents
@@ -224,9 +224,11 @@ def test_the_report_shows_the_table_in_the_diagnosis_only(scene: _Scene) -> None
         "候補の組: 最初の版が実行していないので、段も実行していない",
         "段の一覧は、結果を見る前にカードと一緒に書いた",
         "並べた差の数: 0 個",
+        "レポートを作る時に照合していない",
+        "経路の値の表では、経路の取引が 30 件未満の行は",
     ):
         assert expected in section
-    assert "計算し直して確かめてはいない" not in section
+    assert "計算し直して確かめられない値" not in section
     whole = scene.report()
     assert whole.count("段の比較（判定に使わない）") == 1
     assert whole.index("#### 取引の診断") < whole.index(HEADING) < whole.index("#### 基準との比べ")
@@ -351,22 +353,54 @@ def test_a_new_table_gets_the_next_number_and_is_the_one_shown(
     assert "計算が途中で止まった" not in scene.section()
 
 
-def test_the_table_is_still_shown_after_the_details_are_cleaned_up(scene: _Scene) -> None:
-    card = scene.stage_card()
-    protection = stage_table_sources(scene.card.repo, card.manifest).protection
-    calendar = manifest_calendar(card.manifest)
-    scene.write()
-    for path in (scene.card.out / "runs").iterdir():
-        if path.name != "experiments":
-            shutil.rmtree(path)
-    gone = measure_card(card, Variant.STANDARD, calendar=calendar, protection=protection)
-    assert (gone.downside_ratio, gone.path_open, gone.validation_open) == (
-        "NOT_RECORDED",
-        None,
-        None,
+def test_values_that_cannot_be_checked_after_the_clean_up_are_not_shown(
+    scene: _Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """計算の詳細が片づけられた後は、そこからだけ計算できる値を「記録に無い」にする（D45 §21.2 の
+    33）。残る記録と照合できる値と差は出し続ける。"""
+    monkeypatch.setattr(stage_comparison, "MIN_SEGMENT_TRADES", 0)
+    # カードの 1 つ前を、値のある段にする（差も見るため）。
+    monkeypatch.setattr(_Scene, "listing", _one_stage)
+    monkeypatch.setattr(sys.modules[__name__], "NAMES", NAMES[:1])
+    scene.register()
+    (path,) = scene.write().paths
+    full = scene.table()
+    assert all(isinstance(value, Decimal) for value in full.rows[-1].differences)
+    for run in (scene.card.out / "runs").iterdir():
+        if run.name != "experiments":
+            shutil.rmtree(run)
+    # 確かめられない値を書き換えても、レポートには出ない。
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["table"]["inputs"]["measured"]["downside_ratio"] = "77e0"
+    figures = payload["table"]["rows"][-1]["found"]["figures"]
+    figures["path"][2] = "77e0"
+    stage = full.rows[0].found.figures
+    assert stage is not None and isinstance(stage.path[2], Decimal)
+    changed = _canonical_json(Decimal(77) - stage.path[2])
+    payload["table"]["rows"][-1]["differences"][2] = changed
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+    shown = scene.table()
+    stage_row, card_row = shown.rows
+    before = full.rows[-1]
+    assert stage_row == full.rows[0]
+    assert card_row.found.figures is not None and before.found.figures is not None
+    assert card_row.found.figures == replace(
+        before.found.figures,
+        path=(*before.found.figures.path[:2], "NOT_RECORDED"),
+        path_open=None,
+        validation_open=None,
     )
-    assert "| カード（版 1） | 条件イ |" in scene.section()
-    assert "計算し直して確かめてはいない" in scene.section()
+    assert card_row.differences == (*before.differences[:2], "NOT_RECORDED")
+    section = scene.section()
+    assert "計算し直して確かめられない値" in section and "77" not in section
+    (row,) = (line for line in section.splitlines() if line.startswith("| カード（版 1） | 条件イ"))
+    assert row.count("値なし（記録に無い）") == 2 and row.count("| 記録に無い ") == 2
+
+
+def _one_stage(self: _Scene, *, rerun: bool = False) -> StageListing:
+    first = ListedStage(0, NAMES[0], ("条件ア",), self.card.request().strategy_digest, None)
+    return StageListing(CARD_ID, rerun, (first,), ("条件イ",))
 
 
 def test_the_row_of_the_rerun_card_uses_the_rerun(scene: _Scene) -> None:

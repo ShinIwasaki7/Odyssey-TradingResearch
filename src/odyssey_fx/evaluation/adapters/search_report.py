@@ -3978,10 +3978,10 @@ def _stage_card_notes(checked: CheckedStageTable) -> list[str]:
             notes.insert(1, f"実行し直したカードの経路の結果は、最初の版と{same}")
         return notes
     notes = ["段の一覧は、結果を見る前にカードと一緒に書いた"]
-    if not checked.measured_again:
+    if checked.withheld:
         notes.append(
-            "カードの行の年率化下側偏差比率と、残った取引機会の数は、表を作った時の値。最初の版の"
-            "計算の詳細が片づけられたので、計算し直して確かめてはいない"
+            "カードの行の「記録に無い」は、最初の版の計算の詳細が片づけられて、計算し直して確かめ"
+            "られない値（年率化下側偏差比率か、残った取引機会の数）"
         )
     return notes
 
@@ -4008,7 +4008,8 @@ def _stage_lines(inputs: _Inputs, *, candidate_ran: bool) -> list[str]:
             "- 軽い形: 段は、カードの版 1 が fold ごとに選んだ設定のまま、検証区間と経路だけを"
             "実行した。設定はカードのために選んだ物なので、段に不利な比べになりうる",
             "- 率と比率は小数で出す（0.01 = 1%）。値が無い項目は 0 で埋めず、理由を書く",
-            f"- 経路の取引が {MIN_SEGMENT_TRADES} 件未満の行は、件数と残った取引機会の数だけを出す",
+            f"- 経路の値の表では、経路の取引が {MIN_SEGMENT_TRADES} 件未満の行は、件数と残った取引"
+            "機会の数だけを出す（取引の診断の表は、検証区間の取引の件数で別に決める）",
             "",
             "##### 経路の値と、1 つ前の段との差",
             "",
@@ -4054,6 +4055,10 @@ def _stage_lines(inputs: _Inputs, *, candidate_ran: bool) -> list[str]:
     if not candidate_ran:
         notes.append("候補の組: 最初の版が実行していないので、段も実行していない")
     notes += _stage_card_notes(checked)
+    notes.append(
+        "「1 つ前の段から足した条件」の文と「出せない」の理由（計算が失敗した段を除く）は、表を"
+        "作った時に書いた物で、レポートを作る時に照合していない"
+    )
     notes += [
         f"並べた差の数: {table.difference_count} 個。並べる数が多いほど、偶然の差が 1 つ以上大きく"
         "見えやすい",

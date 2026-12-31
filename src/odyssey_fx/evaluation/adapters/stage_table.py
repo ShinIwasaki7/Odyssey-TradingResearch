@@ -20,7 +20,7 @@ import hashlib
 import json
 import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Final
 
@@ -159,14 +159,15 @@ class StageCard:
 
 @dataclass(frozen=True, slots=True)
 class CheckedStageTable:
-    """材料から作り直して同じだった表。
+    """材料から作り直して同じだった表（確かめられた値だけを持つ）。
 
-    `measured_again` は、カードの行の年率化下側偏差比率と残った取引機会の数も、計算の詳細から計算し
-    直せたか（詳細が片づけられた後は偽。実行し直したカードの行では真）。
+    `withheld` は、カードの行に、計算し直して確かめられないので「記録に無い」に替えた値があるか。
+    最初の版の計算の詳細が片づけられた後の、年率化下側偏差比率と、残った取引機会の数だけがそうなる
+    （D45 §21.2 の 33）。
     """
 
     table: StageTable
-    measured_again: bool
+    withheld: bool
 
 
 def read_stage_card(root: Path, directory: Path) -> StageCard | None:
@@ -515,23 +516,19 @@ def _require_registered(listing: StageListing, registered: Sequence[RegisteredSt
         raise KernelValueError("段の名前か作れない理由が、事前登録の記録と違う")
 
 
-def _measured_again(kept: CardMeasured, again: CardMeasured) -> bool:
-    """計算し直した値が、表の値と同じか（詳細が片づけられて計算し直せなければ偽）。
+def _require_same_measure(kept: CardMeasured, again: CardMeasured) -> None:
+    """計算の詳細から計算し直せた値が、表の値と同じか（違えば `KernelValueError`）。
 
-    計算し直せたのに違えば `KernelValueError`。
+    詳細が片づけられて計算し直せない値は、ここでは比べない（呼び出し側が「記録に無い」にする）。
     """
-    full = True
     gone = ValueMissing.NOT_RECORDED.value
     for saved, found in (
         (kept.downside_ratio, None if again.downside_ratio == gone else again.downside_ratio),
         (kept.path_open, again.path_open),
         (kept.validation_open, again.validation_open),
     ):
-        if found is None:
-            full = full and saved in (None, gone)
-        elif saved != found:
+        if found is not None and saved != found:
             raise KernelValueError("カードの行の値が、最初の版の計算の詳細から計算した値と違う")
-    return full
 
 
 def checked_stage_table(
@@ -544,7 +541,8 @@ def checked_stage_table(
 ) -> CheckedStageTable:
     """一番新しい表を読み、材料から作り直した表と照らす。
 
-    無い・読めない・一致しないときは `KernelValueError`（表を使わない）。
+    無い・読めない・一致しないときは `KernelValueError`（表を使わない）。カードの行の値のうち、
+    計算の詳細が片づけられて計算し直せない物は、表を作る時と同じに「記録に無い」にする。
     """
     latest = _latest(card, variant)
     if latest is None:
@@ -558,8 +556,11 @@ def checked_stage_table(
     table = assemble_stage_table(card, variant, inputs, lines)
     if json.dumps(_payload(table), sort_keys=True) != json.dumps(payload, sort_keys=True):
         raise KernelValueError("保存した表が、段の結果と最初の版の記録から作り直した表と違う")
-    again = True
-    if inputs.measured is not None and table.refusal is None:
-        measured = measure_card(card, variant, calendar=calendar, protection=sources.protection)
-        again = _measured_again(inputs.measured, measured)
-    return CheckedStageTable(table, again)
+    if inputs.measured is None or table.refusal is not None:
+        return CheckedStageTable(table, withheld=False)
+    again = measure_card(card, variant, calendar=calendar, protection=sources.protection)
+    _require_same_measure(inputs.measured, again)
+    if again == inputs.measured:
+        return CheckedStageTable(table, withheld=False)
+    shown = assemble_stage_table(card, variant, replace(inputs, measured=again), lines)
+    return CheckedStageTable(shown, withheld=True)
