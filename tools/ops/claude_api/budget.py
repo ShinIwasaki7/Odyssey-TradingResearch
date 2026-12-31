@@ -30,8 +30,8 @@
 - 実額を書けなかったときは、記録を ``usage.unsettled_<予約の id>.jsonl`` に変えて閉じる。人間は、
   実行の出力の ``notes`` にある予約の id と実額で ``settle`` の行を（停止が真なら ``stop`` の行も）
   末尾に足し、名前を ``usage.jsonl`` に戻す。
-- どの付与から先に減るかは分からない（D69 第9節）。予約した時に使えた付与をすべて記録し、
-  そのうち 1 つでもまだ使えるなら、その額を使用済みに数える（使える額を多く見積もらない）。
+- クレジットは、期限の早い付与から減る（D69 第1.4節）。使えなくなった付与から払ったと言える額は、
+  残る付与の枠から引かない。言えない額は引く（使える額を多く見積もらない。D69 第13節）。
 
 使い方::
 
@@ -47,6 +47,7 @@ import json
 import os
 import sys
 import uuid
+from collections import defaultdict
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -62,6 +63,10 @@ UNSETTLED_PREFIX: Final = "usage.unsettled_"
 LOCK_NAME: Final = "lock"
 FORMAT_VERSION: Final = 1
 PER_TOKENS: Final = Decimal(1_000_000)
+# 1 回の実行の一番長い時間（点検の Batch）。確定していない予約が、いつまでに終わったかに使う。
+LONGEST_RUN: Final = timedelta(hours=25)
+# 使ってから、付与の残高が減るまでの遅れとして見ておく時間（D69 第13節の 5）。
+BILLING_DELAY: Final = timedelta(hours=24)
 
 
 class BudgetError(Exception):
@@ -140,13 +145,20 @@ class _Entry:
     use: str
     grants: Mapping[str, datetime]
     usd: Decimal = Decimal(0)
-    settled: bool = False
+    settled_at: datetime | None = None
+    reserved_at: datetime | None = None
+
+    @property
+    def settled(self) -> bool:
+        return self.settled_at is not None
 
 
 @dataclass
 class _Usage:
     entries: dict[str, _Entry] = field(default_factory=dict)
     stops: list[_Entry] = field(default_factory=list)
+    # 付与の期間と枠の、最後に書かれた写し。付与が設定から消えた後も使う。
+    terms: dict[str, Grant] = field(default_factory=dict)
 
 
 def _money(value: object, where: str, *, positive: bool = False) -> Decimal:
@@ -241,7 +253,11 @@ def _parse_usage(text: str) -> _Usage:
             entry = usage.entries.get(str(raw.get("id")))
             if entry is None or entry.settled:
                 raise RecordUnreadableError(f"{where}: 対になる予約が無い")
-            entry.usd, entry.settled = _money(raw.get("usd"), where), True
+            entry.usd = _money(raw.get("usd"), where)
+            # 人間が足した行には時刻が無いことがある。いつ終わったか言えないので、一番遅くする。
+            entry.settled_at = (
+                _time(raw["at"], where) if "at" in raw else datetime.max.replace(tzinfo=UTC)
+            )
             continue
         use = raw.get("use")
         if kind not in ("reserve", "stop") or not isinstance(use, str):
@@ -258,8 +274,93 @@ def _parse_usage(text: str) -> _Usage:
         key = raw.get("id")
         if not isinstance(key, str) or key in usage.entries:
             raise RecordUnreadableError(f"{where}: 予約の id が無いか、重なっている")
-        usage.entries[key] = _Entry(use=use, grants=grants, usd=_money(raw.get("usd"), where))
+        usage.entries[key] = _Entry(
+            use=use,
+            grants=grants,
+            usd=_money(raw.get("usd"), where),
+            reserved_at=_time(raw["at"], where) if "at" in raw else None,
+        )
+        # この欄の無い行は、欄を足す前に書かれた物。
+        for name, term in _mapping(raw.get("terms", {}), where).items():
+            one = _fields(term, {"starts_at", "allot"}, where)
+            if name not in grants:
+                raise RecordUnreadableError(f"{where}: 写しの付与が、使えた付与に無い")
+            allot = {u: _money(v, where) for u, v in _mapping(one["allot"], where).items()}
+            usage.terms[name] = Grant(
+                id=name,
+                usd=sum(allot.values(), Decimal(0)),
+                starts_at=_time(one["starts_at"], where),
+                expires_at=grants[name],
+                allot=allot,
+            )
     return usage
+
+
+def _taken(usage: _Usage, usable: Mapping[str, Grant], until: datetime) -> dict[str, Decimal]:
+    """用途ごとの、``usable`` の付与から減ったかもしれない額。
+
+    ``until`` までに失効する付与へ、枠の写しの分まで使用額を割り当て、残りを返す。実際の
+    クレジットは期限の早い付与から減る。だから、起きえた割り当てを 1 つ作れば、失効する付与から
+    実際に減った額は、それより少なくならない。割り当てる順は次のとおり。
+
+    1. 失効する付与からしか払えなかった行。用途の枠を超えた分は、同じ付与のほかの用途の枠から払う。
+    2. ``usable`` の付与からも払えた行。残高が減る時まで確かに使えた付与に、その用途の枠の分まで。
+    """
+    room = {name: dict(grant.allot) for name, grant in usage.terms.items()}
+
+    def pay(rest: Decimal, names: list[str], use: str | None) -> Decimal:
+        """``names`` の付与の枠から払い、払えない額を返す。``use`` が無ければ全部の用途の枠から。"""
+        for name in names:
+            purse = room.get(name, {})
+            for owner in [use] if use else list(purse):
+                paid = min(rest, purse.get(owner, Decimal(0)))
+                if paid:
+                    purse[owner] -= paid
+                    rest -= paid
+        return rest
+
+    never = datetime.max.replace(tzinfo=UTC) - BILLING_DELAY
+    only_gone: list[tuple[datetime, _Entry, list[str], list[str]]] = []
+    either: list[tuple[_Entry, list[str]]] = []
+    for entry in usage.entries.values():
+        settled = min(entry.settled_at or never, never)
+        begun = entry.reserved_at or datetime.min.replace(tzinfo=UTC)
+        ended = min(settled, begun + LONGEST_RUN) if entry.reserved_at else settled
+        # 払えた付与: 記録にある物と、設定に足すのが遅れたか、途中で始まった物。
+        ends = {
+            g.id: g.expires_at
+            for g in [*usage.terms.values(), *usable.values()]
+            if g.starts_at <= ended + BILLING_DELAY and begun < g.expires_at
+        } | dict(entry.grants)
+        order = sorted(ends, key=lambda name: (ends[name], name))
+        # 予約は、実行の終わりまで続く付与があるときだけ通る。だから期限が最後の付与だけは、
+        # 確定していない行でも、実行の一番長い時間から終わりを言える。
+        last = max(entry.grants.values())
+        sure = [
+            name
+            for name in order
+            if name in entry.grants
+            and name not in usable
+            and ends[name] <= until
+            and (ended if ends[name] == last else settled) + BILLING_DELAY < ends[name]
+        ]
+        if any(name in usable or end > until for name, end in ends.items()):
+            either.append((entry, sure))
+        else:
+            # どれから減ったか言えなければ、期限の遅い方から。後の行が払える枠を多く見ない。
+            unsure = [name for name in reversed(order) if name not in sure]
+            only_gone.append((ended, entry, sure, unsure))
+    # この行は、``usable`` のどの付与が始まるより前に終わっている。割り当てきれない額が残るのは、
+    # 払えた付与の枠が全部 0 になったときで、``either`` の行がそこへ割り当てられることは無い。
+    # 先に終わった行から割り当てる（後で始まった付与から払えた行が、前の付与を先に埋めないように）。
+    for _, entry, sure, unsure in sorted(only_gone, key=lambda one: one[0]):
+        rest = pay(pay(entry.usd, sure, entry.use), sure, None)
+        for name in unsure:  # 前の付与へ進むのは、後の付与の全部の用途の枠を使い切ってから
+            rest = pay(pay(rest, [name], entry.use), [name], None)
+    taken: defaultdict[str, Decimal] = defaultdict(Decimal)
+    for entry, sure in either:
+        taken[entry.use] += pay(entry.usd, sure, entry.use)
+    return taken
 
 
 def _now() -> datetime:
@@ -316,23 +417,23 @@ class Budget:
             raise NoPriceError(f"{SETTINGS_NAME} に {model} の料金が無い")
         return settings.prices[model]
 
+    @staticmethod
     def _available(
-        self, settings: Settings, usage: _Usage, use: str, now: datetime, lasts: timedelta
+        settings: Settings, usage: _Usage, use: str, now: datetime, lasts: timedelta
     ) -> Decimal:
-        usable = {
-            grant.id: grant.allot[use]
-            for grant in settings.grants
-            if grant.live(now) and grant.live(now + lasts) and use in grant.allot
-        }
-        spent = sum(
-            (
-                entry.usd
-                for entry in usage.entries.values()
-                if entry.use == use and usable.keys() & entry.grants.keys()
-            ),
-            Decimal(0),
+        """``lasts`` の後まで使える付与の枠から、そこから減ったかもしれない額を引く。"""
+        until = now + lasts
+        usable = {g.id: g for g in settings.grants if g.live(now) and g.live(until)}
+        left: defaultdict[str, Decimal] = defaultdict(Decimal)
+        for grant in usable.values():
+            for name, usd in grant.allot.items():
+                left[name] += usd
+        for name, usd in _taken(usage, usable, until).items():
+            left[name] -= usd
+        # 付与の残高は全部の用途で 1 つなので、ほかの用途が枠を超えた分も使えない。
+        return left[use] + sum(
+            (min(usd, Decimal(0)) for name, usd in left.items() if name != use), Decimal(0)
         )
-        return sum(usable.values(), Decimal(0)) - spent
 
     @staticmethod
     def _stopped(settings: Settings, usage: _Usage, use: str, now: datetime) -> bool:
@@ -361,6 +462,14 @@ class Budget:
                     "usd": str(usd),
                     "at": now.isoformat(),
                     "grants": self._live_grants(settings, now),
+                    "terms": {
+                        g.id: {
+                            "starts_at": g.starts_at.isoformat(),
+                            "allot": {name: str(value) for name, value in g.allot.items()},
+                        }
+                        for g in settings.grants
+                        if g.live(now)
+                    },
                 }
             )
             return key
