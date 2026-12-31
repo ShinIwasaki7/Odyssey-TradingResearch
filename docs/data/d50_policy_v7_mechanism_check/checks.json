@@ -1,0 +1,358 @@
+{
+ "tool": "tools/survey/mt5_single_run_checks.py",
+ "tool_sha256": "83ba47ce9433e1c95dee2ff5e9b50a2f09d719c99aa79c93132a11bd66be8b24",
+ "runs": {
+  "a_standard": {
+   "run_id": "274ae49a66a4b4a7b5a2d2bd96d5bafee22fef2f9589e974b0fef267d255b014",
+   "snapshot_id": "4e6eb8d40df023685b6b0739bd202d132c97997de68e8d55f0b4114c89bb917b",
+   "pair": "EURUSD",
+   "read_errors": {},
+   "missing_fields_on_load": [],
+   "run_interval": [
+    "2017-01-01T22:00:00Z",
+    "2023-12-29T22:00:00Z"
+   ],
+   "check_1_history_reset_scoring": {
+    "result": "UNVERIFIABLE",
+    "parts": {
+     "a_completed": "PASS",
+     "b_reset_rows": "PASS",
+     "c_scored": "UNVERIFIABLE",
+     "d_ledger_continues": "PASS",
+     "e_positions_orders_continue": "PASS"
+    },
+    "detail": {
+     "table22_rows": 116,
+     "target_rows": 48,
+     "target_series": [
+      "EURUSD/1h/bid"
+     ],
+     "periods": [
+      [
+       "2022-12-25T23:00:00Z",
+       "2022-12-27T19:00:00Z"
+      ]
+     ],
+     "history_resets_match_manifest": true,
+     "history_reset_minutes_total": 25560,
+     "c_unverifiable_reason": "期間ごとの準備のやり直しの分数が評価の集計に無く、run 全体の分数では 2022-12-26 の期間を判定できない（D12 §12.5.1、決定 31）。根拠: tests/acceptance/test_tick_record_model.py::test_a_run_with_an_all_unrecorded_hour_is_evaluated",
+     "continuing_positions": 1,
+     "continuing_orders": 0,
+     "ended_at_period_start": 0,
+     "canceled_or_expired_at_period_start": 0,
+     "positions_with_unknown_close_cause": 0,
+     "close_orders_judged_by_positions": 0,
+     "filled_orders_at_period_start": 0,
+     "orders_with_unknown_end": 0
+    }
+   },
+   "check_2_skips_match_resets": {
+    "result": "PASS",
+    "parts": {
+     "a_skips_inside_periods": "PASS",
+     "b_each_period_has_skip": "PASS"
+    },
+    "detail": {
+     "warmup_skips": 854,
+     "table22_rows": 116,
+     "initial_readiness_at": "2017-01-02T19:00:00Z",
+     "considered_skips": 814,
+     "excluded_initial_skips": 40,
+     "skips_outside_periods": 0,
+     "rows_with_skip": 116,
+     "rows_without_trigger": 0,
+     "rows_missing_skip": 0,
+     "rows_outside_run": 0
+    }
+   },
+   "check_3_integrity": {
+    "result": "PASS",
+    "parts": {
+     "a_consistency_checks": "PASS",
+     "b_manifest_matches": "PASS",
+     "c_reproduced": "PASS"
+    },
+    "detail": {
+     "consistency_checks": 13,
+     "consistency_failed": 0,
+     "invalid_fields": [],
+     "run_id": "274ae49a66a4b4a7b5a2d2bd96d5bafee22fef2f9589e974b0fef267d255b014",
+     "config_digest": "6f1283d052c4b11de3757cf9227d00af833201d578ebf1f2b375fda42d658262",
+     "result_digest": "15ab7df95948b38478547f7fa007984906c4070c83c2656bccb751eb6c8afbd0",
+     "snapshot_id": "4e6eb8d40df023685b6b0739bd202d132c97997de68e8d55f0b4114c89bb917b",
+     "time_rule_variant": "standard"
+    }
+   }
+  },
+  "a_candidate": {
+   "run_id": "39c756e46df04b105b0a2db828848758d95325263588ff7e5ba72d1d693b845c",
+   "snapshot_id": "9c03bc1283e5c7474dc1602104d943fe7985b11c745dae3135813fc7ddee1b19",
+   "pair": "EURUSD",
+   "read_errors": {},
+   "missing_fields_on_load": [],
+   "run_interval": [
+    "2017-01-01T22:00:00Z",
+    "2023-12-29T22:00:00Z"
+   ],
+   "check_1_history_reset_scoring": {
+    "result": "UNVERIFIABLE",
+    "parts": {
+     "a_completed": "PASS",
+     "b_reset_rows": "PASS",
+     "c_scored": "UNVERIFIABLE",
+     "d_ledger_continues": "PASS",
+     "e_positions_orders_continue": "PASS"
+    },
+    "detail": {
+     "table22_rows": 140,
+     "target_rows": 48,
+     "target_series": [
+      "EURUSD/1h/bid"
+     ],
+     "periods": [
+      [
+       "2022-12-25T23:00:00Z",
+       "2022-12-27T19:00:00Z"
+      ]
+     ],
+     "history_resets_match_manifest": true,
+     "history_reset_minutes_total": 66720,
+     "c_unverifiable_reason": "期間ごとの準備のやり直しの分数が評価の集計に無く、run 全体の分数では 2022-12-26 の期間を判定できない（D12 §12.5.1、決定 31）。根拠: tests/acceptance/test_tick_record_model.py::test_a_run_with_an_all_unrecorded_hour_is_evaluated",
+     "continuing_positions": 1,
+     "continuing_orders": 0,
+     "ended_at_period_start": 0,
+     "canceled_or_expired_at_period_start": 0,
+     "positions_with_unknown_close_cause": 0,
+     "close_orders_judged_by_positions": 0,
+     "filled_orders_at_period_start": 0,
+     "orders_with_unknown_end": 0
+    }
+   },
+   "check_2_skips_match_resets": {
+    "result": "PASS",
+    "parts": {
+     "a_skips_inside_periods": "PASS",
+     "b_each_period_has_skip": "PASS"
+    },
+    "detail": {
+     "warmup_skips": 1370,
+     "table22_rows": 140,
+     "initial_readiness_at": "2017-01-02T19:00:00Z",
+     "considered_skips": 1330,
+     "excluded_initial_skips": 40,
+     "skips_outside_periods": 0,
+     "rows_with_skip": 140,
+     "rows_without_trigger": 0,
+     "rows_missing_skip": 0,
+     "rows_outside_run": 0
+    }
+   },
+   "check_3_integrity": {
+    "result": "PASS",
+    "parts": {
+     "a_consistency_checks": "PASS",
+     "b_manifest_matches": "PASS",
+     "c_reproduced": "PASS"
+    },
+    "detail": {
+     "consistency_checks": 13,
+     "consistency_failed": 0,
+     "invalid_fields": [],
+     "run_id": "39c756e46df04b105b0a2db828848758d95325263588ff7e5ba72d1d693b845c",
+     "config_digest": "5c7d128861d7a89f665ace9e86da5d130fb14a9576ce6d11d0e6d839174d2959",
+     "result_digest": "8ad6a485cad78c7efb17579675ba5e367f182079f694d9f2ed3566c13e33a8b3",
+     "snapshot_id": "9c03bc1283e5c7474dc1602104d943fe7985b11c745dae3135813fc7ddee1b19",
+     "time_rule_variant": "candidate"
+    }
+   }
+  },
+  "b_standard": {
+   "run_id": "89cadcf25434d4156139c160f2dedb2965a73396cd95a6ce5416fc7af1389513",
+   "snapshot_id": "4e6eb8d40df023685b6b0739bd202d132c97997de68e8d55f0b4114c89bb917b",
+   "pair": "EURUSD",
+   "read_errors": {},
+   "missing_fields_on_load": [],
+   "run_interval": [
+    "2017-01-01T22:00:00Z",
+    "2023-12-29T22:00:00Z"
+   ],
+   "check_1_history_reset_scoring": {
+    "result": "UNVERIFIABLE",
+    "parts": {
+     "a_completed": "PASS",
+     "b_reset_rows": "PASS",
+     "c_scored": "UNVERIFIABLE",
+     "d_ledger_continues": "PASS",
+     "e_positions_orders_continue": "UNVERIFIABLE"
+    },
+    "detail": {
+     "table22_rows": 646,
+     "target_rows": 2,
+     "target_series": [
+      "EURUSD/1d_ny17/bid"
+     ],
+     "periods": [
+      [
+       "2022-12-26T22:00:00Z",
+       "2023-03-20T21:00:00Z"
+      ]
+     ],
+     "history_resets_match_manifest": true,
+     "history_reset_minutes_total": 165840,
+     "c_unverifiable_reason": "期間ごとの準備のやり直しの分数が評価の集計に無く、run 全体の分数では 2022-12-26 の期間を判定できない（D12 §12.5.1、決定 31）。根拠: tests/acceptance/test_tick_record_model.py::test_a_run_with_an_all_unrecorded_hour_is_evaluated",
+     "continuing_positions": 0,
+     "continuing_orders": 0,
+     "ended_at_period_start": 0,
+     "canceled_or_expired_at_period_start": 0,
+     "positions_with_unknown_close_cause": 0,
+     "close_orders_judged_by_positions": 0,
+     "filled_orders_at_period_start": 0,
+     "orders_with_unknown_end": 0,
+     "unverifiable_reason": "やり直しの期間の始まりをまたぐ建玉・注文が無いか、始まりの時刻の決済が強制決済かどうかを記録から区別できない。根拠: tests/acceptance/test_tick_record_model_marketdata.py::test_c2_the_run_records_history_resets_and_keeps_going"
+    }
+   },
+   "check_2_skips_match_resets": {
+    "result": "PASS",
+    "parts": {
+     "a_skips_inside_periods": "PASS",
+     "b_each_period_has_skip": "PASS"
+    },
+    "detail": {
+     "warmup_skips": 3536,
+     "table22_rows": 646,
+     "initial_readiness_at": "2017-03-24T21:00:00Z",
+     "considered_skips": 3197,
+     "excluded_initial_skips": 339,
+     "skips_outside_periods": 0,
+     "rows_with_skip": 646,
+     "rows_without_trigger": 0,
+     "rows_missing_skip": 0,
+     "rows_outside_run": 0
+    }
+   },
+   "check_3_integrity": {
+    "result": "PASS",
+    "parts": {
+     "a_consistency_checks": "PASS",
+     "b_manifest_matches": "PASS",
+     "c_reproduced": "PASS"
+    },
+    "detail": {
+     "consistency_checks": 13,
+     "consistency_failed": 0,
+     "invalid_fields": [],
+     "run_id": "89cadcf25434d4156139c160f2dedb2965a73396cd95a6ce5416fc7af1389513",
+     "config_digest": "b8766bd51df677eab7446466d6d4f1b3e4ec88e78470dbc62b2b13cc89934d8c",
+     "result_digest": "3d4af36e0d95b853bd2440468b836411cf84662d85a3926e2cc9e981ff732976",
+     "snapshot_id": "4e6eb8d40df023685b6b0739bd202d132c97997de68e8d55f0b4114c89bb917b",
+     "time_rule_variant": "standard"
+    }
+   }
+  },
+  "b_candidate": {
+   "run_id": "8987cde22971ea7e4cbede8d788570465e78c3fcd941e23a25a85e05a0515a4f",
+   "snapshot_id": "9c03bc1283e5c7474dc1602104d943fe7985b11c745dae3135813fc7ddee1b19",
+   "pair": "EURUSD",
+   "read_errors": {},
+   "missing_fields_on_load": [],
+   "run_interval": [
+    "2017-01-01T22:00:00Z",
+    "2023-12-29T22:00:00Z"
+   ],
+   "check_1_history_reset_scoring": {
+    "result": "UNVERIFIABLE",
+    "parts": {
+     "a_completed": "PASS",
+     "b_reset_rows": "PASS",
+     "c_scored": "UNVERIFIABLE",
+     "d_ledger_continues": "PASS",
+     "e_positions_orders_continue": "UNVERIFIABLE"
+    },
+    "detail": {
+     "table22_rows": 766,
+     "target_rows": 2,
+     "target_series": [
+      "EURUSD/1d_ny17/bid"
+     ],
+     "periods": [
+      [
+       "2022-12-26T22:00:00Z",
+       "2023-03-20T21:00:00Z"
+      ]
+     ],
+     "history_resets_match_manifest": true,
+     "history_reset_minutes_total": 204930,
+     "c_unverifiable_reason": "期間ごとの準備のやり直しの分数が評価の集計に無く、run 全体の分数では 2022-12-26 の期間を判定できない（D12 §12.5.1、決定 31）。根拠: tests/acceptance/test_tick_record_model.py::test_a_run_with_an_all_unrecorded_hour_is_evaluated",
+     "continuing_positions": 0,
+     "continuing_orders": 0,
+     "ended_at_period_start": 0,
+     "canceled_or_expired_at_period_start": 0,
+     "positions_with_unknown_close_cause": 0,
+     "close_orders_judged_by_positions": 0,
+     "filled_orders_at_period_start": 0,
+     "orders_with_unknown_end": 0,
+     "unverifiable_reason": "やり直しの期間の始まりをまたぐ建玉・注文が無いか、始まりの時刻の決済が強制決済かどうかを記録から区別できない。根拠: tests/acceptance/test_tick_record_model_marketdata.py::test_c2_the_run_records_history_resets_and_keeps_going"
+    }
+   },
+   "check_2_skips_match_resets": {
+    "result": "PASS",
+    "parts": {
+     "a_skips_inside_periods": "PASS",
+     "b_each_period_has_skip": "PASS"
+    },
+    "detail": {
+     "warmup_skips": 4604,
+     "table22_rows": 766,
+     "initial_readiness_at": "2017-03-24T21:00:00Z",
+     "considered_skips": 4348,
+     "excluded_initial_skips": 256,
+     "skips_outside_periods": 0,
+     "rows_with_skip": 766,
+     "rows_without_trigger": 0,
+     "rows_missing_skip": 0,
+     "rows_outside_run": 0
+    }
+   },
+   "check_3_integrity": {
+    "result": "PASS",
+    "parts": {
+     "a_consistency_checks": "PASS",
+     "b_manifest_matches": "PASS",
+     "c_reproduced": "PASS"
+    },
+    "detail": {
+     "consistency_checks": 13,
+     "consistency_failed": 0,
+     "invalid_fields": [],
+     "run_id": "8987cde22971ea7e4cbede8d788570465e78c3fcd941e23a25a85e05a0515a4f",
+     "config_digest": "e297c19f5713fdebf4f7a0a39260cefd76d088d1e92ea5c405fb5a41110ea2ab",
+     "result_digest": "3c6eb7dc04d4d2d62923202f7ee924ace0cd47aa605721f7444854de48e2ee0c",
+     "snapshot_id": "9c03bc1283e5c7474dc1602104d943fe7985b11c745dae3135813fc7ddee1b19",
+     "time_rule_variant": "candidate"
+    }
+   }
+  }
+ },
+ "check_4_daily_differences": {
+  "result": "PASS",
+  "parts": {
+   "a_same_bars": "PASS",
+   "b_matches_aggregation": "PASS"
+  },
+  "detail": {
+   "pair": "EURUSD",
+   "daily_series": "EURUSD/1d_ny17/bid",
+   "daily_bars_standard": 1815,
+   "daily_bars_candidate": 1815,
+   "differing_days": 47,
+   "expected_days": 47,
+   "matched_days": 47,
+   "unexpected_days": [],
+   "missing_days": [],
+   "not_published_days": []
+  },
+  "calendar_sha256": "a9da0d9ae6b3246b5bb67757a7b6cb4ac50e5a012c96a5c4a075bc1148a79b96",
+  "differences_sha256": "4ae828d1c66b2eb45721730758dc08a820268a207d0eaac049651e2460ada9bd"
+ },
+ "elapsed_seconds": 10.1
+}
