@@ -164,6 +164,7 @@ from odyssey_fx.evaluation.domain.research_policy import RegistryEntry, current_
 from odyssey_fx.evaluation.domain.search import (
     CandidateStatus,
     ComparisonBasis,
+    ComparisonBasisV6,
     ConditionOutcome,
     ConditionResult,
     ConditionScope,
@@ -274,6 +275,8 @@ from odyssey_fx.evaluation.domain.trade_widths import (
 from odyssey_fx.evaluation.domain.variant import VARIANTS, RunVariants, Variant
 from odyssey_fx.marketdata.domain.calendar import TradingCalendar
 from odyssey_fx.marketdata.domain.integrity import CheckKind
+from odyssey_fx.marketdata.domain.spread_table import SpreadTableRef
+from odyssey_fx.marketdata.domain.swap_table import SwapTableRef
 
 __all__ = [
     "SEARCH_REPORT_HEADINGS",
@@ -571,17 +574,43 @@ def _basis_value_text(value: object) -> str:
         return f"{value.account_id}・{value.currency}・{amount} {value.initial_balance.currency}"
     if isinstance(value, (CodeDigest, LockDigest, EnvDigest)):
         return value.digest.hex
+    if isinstance(value, (SwapTableRef, SpreadTableRef)):
+        return f"{value.version_id}（研究の期間の部分 {value.research_part_digest}）"
     if isinstance(value, tuple) and all(isinstance(item, TimeframeRef) for item in value):
         return "、".join(f"{item.id} v{item.version}" for item in value)
     return str(value)
 
 
+#: 比較の前提の全項目の名前と順（レポートと台帳の一覧で同じ）。
+_BASIS_NAMES: Final[tuple[str, ...]] = tuple(
+    field.name for field in dataclasses.fields(ComparisonBasisV6)
+)
+
+#: 前の形の行（形式版 2〜5）に欄が無い項目の表示。値が無い（使っていない）とは別の文にする。
+BASIS_NOT_RECORDED: Final = "記録に無い"
+_BASIS_NOT_USED: Final = "なし（使っていない）"
+#: `ComparisonBasisV6` が足した項目（`None` は「使っていない」）。
+_BASIS_ADDED: Final = frozenset(_BASIS_NAMES) - {
+    field.name for field in dataclasses.fields(ComparisonBasis)
+}
+
+
 def basis_items(basis: ComparisonBasis) -> tuple[tuple[str, str], ...]:
-    """比較の前提の全項目を、固定の名前（`ComparisonBasis` のフィールド名）と順で並べる。"""
-    return tuple(
-        (field.name, _basis_value_text(getattr(basis, field.name)))
-        for field in dataclasses.fields(ComparisonBasis)
-    )
+    """比較の前提の全項目を、固定の名前（`ComparisonBasisV6` のフィールド名）と順で並べる。
+
+    前の形の行に欄が無い項目は `BASIS_NOT_RECORDED`、欄があって値が無い項目は
+    「なし（使っていない）」と書き分ける（D09 §11.4）。
+    """
+
+    def text(name: str) -> str:
+        if name in _BASIS_ADDED:
+            if not isinstance(basis, ComparisonBasisV6):
+                return BASIS_NOT_RECORDED
+            if getattr(basis, name) is None:
+                return _BASIS_NOT_USED
+        return _basis_value_text(getattr(basis, name))
+
+    return tuple((name, text(name)) for name in _BASIS_NAMES)
 
 
 # --- 読み出し ---------------------------------------------------------------------
@@ -4752,6 +4781,11 @@ def write_search_report(
 
 # --- 試行台帳の一覧（`experiment ledger`。D09 §11.4）--------------------------------------
 
+_NOT_RECORDED_NOTE: Final = (
+    f"「{BASIS_NOT_RECORDED}」は、欄が無い前の形の行（形式版 5 以下）。同じか違うかは台帳からは"
+    "分からないので、印を付けない。ほかの行は、その項目を記録した最初の行と比べる。"
+)
+
 
 def ledger_listing(
     contents: TrialLedgerContents,
@@ -4763,9 +4797,10 @@ def ledger_listing(
 
     1行が1つの実行（開始の行と、同じ番号の結末の行）。まとまりは `(id, 版)` の昇順、まとまりの
     中は台帳の順。比較の前提（組ごと。2026-10-21 改訂）がまとまりの最初の行と違うセルの先頭に
-    `*` を付ける。判定は組の判定と組ごとの判定・頻度区分（行の形式版 2 以上の `results`。実装 PR
-    の仮置き 55）。事前スクリーニングの行（D46 第6.3節）は、判定の所に種類と結果を出す。段の行
-    （D45 第20.6節）は、判定の所に種類と終わり方を出す。累計は
+    `*` を付ける。前の形の行に欄が無い項目は「記録に無い」と書いて印を付けず、ほかの行は、その項目を
+    記録した最初の行と比べる。判定は組の判定と組ごとの判定・頻度区分（行の形式版 2 以上の
+    `results`。実装 PR の仮置き 55）。事前スクリーニングの行（D46 第6.3節）は、判定の所に
+    種類と結果を出す。段の行（D45 第20.6節）は、判定の所に種類と終わり方を出す。累計は
     表示するだけで、実験を止めたり判定を変えたりしない（Q17 決定）。
     """
     lines = ["# 試行台帳の一覧", ""]
@@ -4784,11 +4819,7 @@ def ledger_listing(
             if strategy is None
             else f"台帳に行が無い（戦略 {_code(strategy)} の実行が無い）。"
         )
-    basis_names = [
-        f"{variant.value}.{field.name}"
-        for variant in VARIANTS
-        for field in dataclasses.fields(ComparisonBasis)
-    ]
+    basis_names = [f"{variant.value}.{name}" for variant in VARIANTS for name in _BASIS_NAMES]
     header = [
         "実験",
         "版",
@@ -4817,7 +4848,14 @@ def ledger_listing(
             current = current_standard_version(registry, policy_id)
             standing = "現行" if current == version else "旧版"
         lines.extend([f"## 研究ポリシー {policy_id} 版 {version}（{standing}）", ""])
-        reference = dict(basis_cells(first))
+        reference: dict[str, str] = {}
+        unrecorded = False
+        for member in members:
+            for name, value in basis_cells(member.entry):
+                if value == BASIS_NOT_RECORDED:
+                    unrecorded = True
+                else:
+                    reference.setdefault(name, value)
         rows = []
         for member in members:
             entry = member.entry
@@ -4842,7 +4880,7 @@ def ledger_listing(
                     for item in (results.variants.standard, results.variants.candidate)
                 )
             cells = [
-                ("*" if reference[name] != value else "") + value
+                ("*" if value not in (BASIS_NOT_RECORDED, reference.get(name)) else "") + value
                 for name, value in basis_cells(entry)
             ]
             rows.append(
@@ -4861,6 +4899,8 @@ def ledger_listing(
             )
         lines.extend(_table(header, rows))
         lines.extend(["", "`*` はまとまりの最初の行と比較の前提が違う項目。", ""])
+        if unrecorded:
+            lines.extend([_NOT_RECORDED_NOTE, ""])
     if contents.torn_tail:
         lines.append("末尾に書きかけの行がある（数えていない。次の追記で切り詰められる）。")
     lines.append(

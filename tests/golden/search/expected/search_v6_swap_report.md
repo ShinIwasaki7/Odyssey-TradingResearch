@@ -205,6 +205,9 @@
 | variant | Variant.STANDARD |
 | time_rule_table_ref | None |
 | run_end | RunEndMode.MARK_TO_MARKET |
+| conversion_snapshot_ref | なし（使っていない） |
+| swap_table_ref | 881a1d9d9359f652e3b51e3c129f3efe13c5a994afe3849182766c1cc9eb3a46（研究の期間の部分 e240928b4716b9b8ca24e7513458226e5654ee82439851e723f7e78c3638c96e） |
+| spread_table_ref | なし（使っていない） |
 
 ### 候補の組（candidate）
 

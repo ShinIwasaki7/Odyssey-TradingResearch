@@ -1,5 +1,5 @@
 {
-  "research/trial_ledger.jsonl": "d805999d5baae34c93a565a6f4d72ceff22ec6959cbf3bfb3c4fa94067792ab3",
+  "research/trial_ledger.jsonl": "acc8be80642b2cddaa5b9b015772e4290580f700e534650743eb12c295892581",
   "runs/0800f478bd51ed10eb12a758ea1c0e9b20a2d6088c8a16e6879bed811ec9a5fa/ATTEMPT_DECISIONS.parquet": "1370333258917d51c992b6454672372d3afaa7eae61e88cde45a7176c8d2464b",
   "runs/0800f478bd51ed10eb12a758ea1c0e9b20a2d6088c8a16e6879bed811ec9a5fa/CONFIRMATION_ATTEMPTS.parquet": "b4566616651c948d7153d69664ccdb050159e42f896db2a4038bdac6eb55ec4e",
   "runs/0800f478bd51ed10eb12a758ea1c0e9b20a2d6088c8a16e6879bed811ec9a5fa/EVALUATIONS.parquet": "d8d78f2ec26453f3e1be24b028704b128feba2ee594279879e4a739ec119898b",
@@ -213,9 +213,9 @@
   "runs/experiments/mt5_guard_search/v1/execution.lock": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
   "runs/experiments/mt5_guard_search/v1/experiment_manifest.json": "0ecf5010b9ade83221b0fcb1cbb7c7d410159e653a538d696dc20eb2e6373ddb",
   "runs/experiments/mt5_guard_search/v1/experiment_outcome.json": "59b75e74a32e6e8a3b4f54d166d53393ecb240aa49cafad34d146768d7d5c2cb",
-  "runs/experiments/mt5_guard_search/v1/report.md": "58cf7532e71bdd07bda2295c3db6fa836a2ce1f443dbb3c4ba5c16b2a616a23c",
+  "runs/experiments/mt5_guard_search/v1/report.md": "c076e226c02b39fa6bca29cce59851d967016e4bf943d863e21827eea829af46",
   "runs/experiments/mt5_guard_search/v1/search/baseline_comparison_standard.json": "eaa545208d6f37f521930b4978a98a1b735dfb3c81641a1a79689ea08f2b7a18",
-  "runs/experiments/mt5_guard_search/v1/search/ledger_execution.json": "55c71c715efea4e746a4ca05b7e8f44307a82299c9528fbb4b64cf00e362e167",
+  "runs/experiments/mt5_guard_search/v1/search/ledger_execution.json": "a6bfa06d62c7ad2b9a51bf95a3c6cf0f918f054125b946e4b41b78e330fa3b2e",
   "runs/experiments/mt5_guard_search/v1/search/standard/path/s0.json": "d780a4ee257a2b2440cfd41643e3e7436449e3b40933a399ce4836652f9a64b8",
   "runs/experiments/mt5_guard_search/v1/search/standard/path/s0.start.json": "d975dcb12b4aa8b5c6d9ef1f888623ac19118bfc65203c450b2b2dcd0869c1de",
   "runs/experiments/mt5_guard_search/v1/search/standard/path/s1.json": "bcfc332a21fb83b07daa3d6ba3de17d8b1105951e11ed1f129e109349955c546",

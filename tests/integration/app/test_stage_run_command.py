@@ -52,7 +52,7 @@ from odyssey_fx.evaluation.domain.path import PathSummary
 from odyssey_fx.evaluation.domain.search import (
     LedgerRowKind,
     StageLedgerResult,
-    TrialLedgerEntryV5,
+    TrialLedgerEntryV7,
     TrialLedgerEvent,
     TrialPhase,
     TrialUnitKey,
@@ -243,7 +243,7 @@ def test_a_stage_adds_two_ledger_lines_and_one_file(card: _Card) -> None:
     already = card.entries()
     outcome = card.ran(card.request())
     opening, closing = card.entries()[len(already) :]
-    assert isinstance(opening, TrialLedgerEntryV5) and isinstance(closing, TrialLedgerEntryV5)
+    assert isinstance(opening, TrialLedgerEntryV7) and isinstance(closing, TrialLedgerEntryV7)
     assert [opening.event, closing.event] == [TrialLedgerEvent.STARTED, TrialLedgerEvent.FINISHED]
     assert closing.kind is LedgerRowKind.STAGE and closing.verdict is None
     assert closing.experiment_name == f"stage_{card.name}" and closing.trial_count == 1

@@ -3,7 +3,7 @@
     "execution.lock": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "experiment_manifest.json": "7fce213685ea08b5b473e2ff70ba83b1c8beb9e612d9a6430318f92fd1e1a354",
     "experiment_outcome.json": "15d4ccb2463c544150dcd35ccd9c723ded17e1dc05933d2a0615e93037d499ed",
-    "report.md": "82ebae528bbf3b183c4d381a05b280b892dc7e3326aa735a72fab0f1def75657",
+    "report.md": "24b69719d2e57e3d132f06ef14e70031c877693d73d7403dd4241415b7a04290",
     "search/baseline_comparison_candidate.json": "cb88aa85eb8fab5bfd7435df0726a815a3aa1e2bd7aa345d163a3f363af28ffe",
     "search/baseline_comparison_standard.json": "11fd5f7c739b5446da3bea5eab47f768a2f0e3a795754143b87199939b37fe6d",
     "search/candidate/path/s0.json": "dda6e4bb28a551564fbbd4bb2325515d9631531b898edf8b7ede4e0150147492",
@@ -24,7 +24,7 @@
     "search/candidate/units/f1_TRAIN_t1.start.json": "4bda6492a29d81a3209bd06029e7cb783dcac1e9813b4de71e5703abad440bfb",
     "search/candidate/units/f1_VALIDATION_t0.json": "53fe61ea40400e37af1a4c4eb45112af0980ea19725beac03160d80388330618",
     "search/candidate/units/f1_VALIDATION_t0.start.json": "2bc5b3cca2880970311375253dc98fc91b27fe88deafb3de5b726307ef7e5216",
-    "search/ledger_execution.json": "2d8e2c5b8cc788a0560381206fa267a21bfe7436a8bd339100a35d77ae352121",
+    "search/ledger_execution.json": "4ffb42d03bbf31a5e7462615c92ccb492dbd08ad07b0d7d9af10eea9d6e0539f",
     "search/regimes_candidate.json": "6a83e17e2d31111a6a36f220d476d5eddc6e7ee4d2cf7f1d1c437a001520b60b",
     "search/regimes_standard.json": "820e4516c2da766f4abbe879ba850fe53c14fd0807a2a6810ae38abbf820553f",
     "search/standard/path/s0.json": "8728c769cb8945a8d986559f68ea873e276d1a935ae7cfc1691c9b5c5a1b3ad8",
@@ -48,5 +48,5 @@
     "search/trade_diagnostics_candidate.json": "0e564c69e0b00fc8d0de223bba5fbf8df697491c2a829ddf9de7b9d41e5ad624",
     "search/trade_diagnostics_standard.json": "e4e75a5d1ac0402f66f431abaa9569c7e9d46a2104b74a9130a1a270f47b506c"
   },
-  "trial_ledger": "4f2ef3b9481f49bf991e317341adeea7ea181db1caa8c409bb864f2a6be53401"
+  "trial_ledger": "3cb5c329072ea73b14e0945cbc8039304af83198b97c42acf8ceda0778c8b927"
 }

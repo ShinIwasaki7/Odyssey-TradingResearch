@@ -199,6 +199,9 @@
 | variant | Variant.STANDARD |
 | time_rule_table_ref | None |
 | run_end | RunEndMode.MARK_TO_MARKET |
+| conversion_snapshot_ref | なし（使っていない） |
+| swap_table_ref | なし（使っていない） |
+| spread_table_ref | なし（使っていない） |
 
 ### 候補の組（candidate）
 
@@ -227,6 +230,9 @@
 | variant | Variant.CANDIDATE |
 | time_rule_table_ref | None |
 | run_end | RunEndMode.MARK_TO_MARKET |
+| conversion_snapshot_ref | なし（使っていない） |
+| swap_table_ref | なし（使っていない） |
+| spread_table_ref | なし（使っていない） |
 
 ## 8. 試行台帳
 

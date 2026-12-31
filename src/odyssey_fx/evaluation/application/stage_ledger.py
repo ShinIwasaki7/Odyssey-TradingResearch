@@ -33,11 +33,12 @@ from odyssey_fx.evaluation.application.screening_ledger import (
 from odyssey_fx.evaluation.domain.experiment import ExperimentManifest
 from odyssey_fx.evaluation.domain.search import (
     STAGE_EXPERIMENT_PREFIX,
-    TRIAL_LEDGER_SCHEMA_VERSION_5,
+    TRIAL_LEDGER_SCHEMA_VERSION_7,
     ComparisonBasis,
     LedgerRowKind,
     StageLedgerResult,
     TrialLedgerEntryV5,
+    TrialLedgerEntryV7,
     TrialLedgerEvent,
     TrialLedgerLine,
     finished_stage_entry,
@@ -97,8 +98,8 @@ def start_stage(
         stage=facts.row.name,
         strategy=strategy,
     )
-    entry = TrialLedgerEntryV5(
-        schema_version=TRIAL_LEDGER_SCHEMA_VERSION_5,
+    entry = TrialLedgerEntryV7(
+        schema_version=TRIAL_LEDGER_SCHEMA_VERSION_7,
         event=TrialLedgerEvent.STARTED,
         experiment_id=experiment_id,
         execution=next_execution(contents.lines, experiment_id),

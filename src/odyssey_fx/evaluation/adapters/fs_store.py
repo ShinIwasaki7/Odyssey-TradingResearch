@@ -230,6 +230,7 @@ from odyssey_fx.evaluation.domain.search import (
     CombinedVerdict,
     Comparator,
     ComparisonBasis,
+    ComparisonBasisV6,
     ConditionOutcome,
     ConditionResult,
     ConditionScope,
@@ -294,6 +295,7 @@ from odyssey_fx.evaluation.domain.search import (
     VariantLedgerResult,
     VariantOutcome,
     last_digest,
+    ledger_basis_type,
     ledger_defect,
     ledger_line_digest,
 )
@@ -4438,34 +4440,21 @@ def _policy_ref_c(payload: object, label: str) -> PolicyRef:
     )
 
 
-def _basis_of(payload: object) -> ComparisonBasis:
-    item = _keys(
-        payload,
-        (
-            "research_policy_ref",
-            "metric_set_version",
-            "snapshot_ref",
-            "strategy_ref",
-            "execution_series",
-            "seed",
-            "account",
-            "risk_policy_ref",
-            "execution_policy_ref",
-            "cost_model_ref",
-            "conversion_policy_ref",
-            "delay_scenario_ref",
-            "symbol_spec_ref",
-            "calendar_ref",
-            "timeframe_def_refs",
-            "code_digest",
-            "lock_digest",
-            "env_digest",
-            "variant",
-            "time_rule_table_ref",
-            "run_end",
-        ),
-        "basis",
+def _optional_table_ref_of[RefT: (SwapTableRef, SpreadTableRef)](
+    payload: object, ref_type: type[RefT], label: str
+) -> RefT | None:
+    if payload is None:
+        return None
+    item = _keys(payload, ("version_id", "research_part_digest"), label)
+    return ref_type(
+        version_id=_str_of(item["version_id"], label),
+        research_part_digest=_str_of(item["research_part_digest"], label),
     )
+
+
+def _basis_of(payload: object, shape: type[ComparisonBasis]) -> ComparisonBasis:
+    """比較の前提を、その行の形式版の型（`ledger_basis_type`）のまま読む（欄を補わない）。"""
+    item = _keys(payload, tuple(shape.__dataclass_fields__), "basis")
     table = item["time_rule_table_ref"]
     table_ref: TimeRuleTableRef | None = None
     if table is not None:
@@ -4485,7 +4474,7 @@ def _basis_of(payload: object) -> ComparisonBasis:
     balance = _keys(account["initial_balance"], ("amount", "currency"), "initial_balance")
     symbol_spec = _keys(item["symbol_spec_ref"], ("symbol", "version", "digest"), "symbol_spec")
     snapshot = _keys(item["snapshot_ref"], ("snapshot_id",), "snapshot_ref")
-    return ComparisonBasis(
+    common: dict[str, Any] = dict(
         research_policy_ref=_policy_ref_c(item["research_policy_ref"], "research_policy_ref"),
         metric_set_version=_int_of(item["metric_set_version"], "basis.metric_set_version"),
         snapshot_ref=SnapshotRef(snapshot_id=SnapshotId(_hex_id(snapshot["snapshot_id"], "id"))),
@@ -4525,6 +4514,22 @@ def _basis_of(payload: object) -> ComparisonBasis:
         variant=Variant(item["variant"]),
         time_rule_table_ref=table_ref,
         run_end=RunEndMode(item["run_end"]),
+    )
+    if not issubclass(shape, ComparisonBasisV6):
+        return shape(**common)
+    conversion = item["conversion_snapshot_ref"]
+    if conversion is not None:
+        found = _keys(conversion, ("snapshot_id",), "conversion_snapshot_ref")
+        conversion = SnapshotRef(snapshot_id=SnapshotId(_hex_id(found["snapshot_id"], "id")))
+    return shape(
+        **common,
+        conversion_snapshot_ref=conversion,
+        swap_table_ref=_optional_table_ref_of(
+            item["swap_table_ref"], SwapTableRef, "swap_table_ref"
+        ),
+        spread_table_ref=_optional_table_ref_of(
+            item["spread_table_ref"], SpreadTableRef, "spread_table_ref"
+        ),
     )
 
 
@@ -4617,7 +4622,9 @@ def ledger_entry_of(payload: object) -> TrialLedgerEntry:
         "experiment_name": _str_of(item["experiment_name"], "entry.experiment_name"),
         "experiment_version": _int_of(item["experiment_version"], "entry.experiment_version"),
         "strategy_id": _str_of(item["strategy_id"], "entry.strategy_id"),
-        "basis": _paired_of(item["basis"], _basis_of, "entry.basis"),
+        "basis": _paired_of(
+            item["basis"], lambda raw: _basis_of(raw, ledger_basis_type(version)), "entry.basis"
+        ),
         "trial_count": _int_of(item["trial_count"], "entry.trial_count"),
         "search_plan_digest": _cdigest_of(item["search_plan_digest"], "entry.search_plan_digest"),
         "validation_intervals": tuple(

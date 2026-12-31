@@ -120,9 +120,11 @@ from odyssey_fx.evaluation.domain.search import (
     SearchPlan,
     SearchPlanKind,
     SearchVerdict,
+    StageLedgerResult,
     StandardPurpose,
     TrialLedgerBinding,
     TrialLedgerEntry,
+    TrialLedgerEntryV5,
     TrialLedgerLine,
     TrialPhase,
     TrialPlan,
@@ -135,6 +137,7 @@ from odyssey_fx.evaluation.domain.search import (
     compile_rejections_of,
     enumerate_assignments,
     finished_screening_entry,
+    finished_stage_entry,
     select_trial,
     trial_units,
 )
@@ -591,10 +594,38 @@ def _ledger_lines_v3() -> tuple[TrialLedgerLine, ...]:
 
 
 def _ledger_lines_v4() -> tuple[TrialLedgerLine, ...]:
-    """いま書く形（形式版 4）の 6 行（探索・事前スクリーニング・候補の組を実行していない探索）。"""
+    """もう書いてある形（形式版 4）の 6 行（探索・事前スクリーニング・候補の組を実行していない
+    探索）。"""
+    return tuple(trial_ledger.chain([trial_ledger.version_4(item) for item in _written_now()]))
+
+
+def _written_now() -> tuple[TrialLedgerEntry, ...]:
+    """探索・事前スクリーニング・候補の組を実行していない探索の 6 行（いま書く形）。"""
     alone = trial_ledger.started("alone", purpose=StandardPurpose.STANDARD)
     closing = trial_ledger.without_candidate(trial_ledger.finished(alone))
-    return tuple(trial_ledger.chain([*_search_and_screening(), alone, closing]))
+    return (*_search_and_screening(), alone, closing)
+
+
+def _stage() -> tuple[TrialLedgerEntryV5, TrialLedgerEntryV5]:
+    """段の始めと終わりの 2 行（いま書く形）。"""
+    opening = trial_ledger.stage_started("roundtrip")
+    closing = finished_stage_entry(
+        opening, result=StageLedgerResult.AVAILABLE, result_digest=digest("stage result")
+    )
+    return (opening, closing)
+
+
+def _ledger_lines_v5() -> tuple[TrialLedgerLine, ...]:
+    """もう書いてある形（形式版 5）の段の 2 行。"""
+    return tuple(trial_ledger.chain([trial_ledger.version_5(item) for item in _stage()]))
+
+
+def _ledger_lines_v6() -> tuple[TrialLedgerLine, ...]:
+    """いま書く形の 10 行: 形式版 6 の 6 行と版 7 の段の 2 行（3 項目は使っていない）、換算・
+    スワップ・幅の表を使った版 6 と版 7 の 1 行ずつ。"""
+    used = trial_ledger.with_refs(trial_ledger.started("used", purpose=StandardPurpose.STANDARD))
+    stage = trial_ledger.with_refs(trial_ledger.stage_started("used"))
+    return tuple(trial_ledger.chain([*_written_now(), *_stage(), used, stage]))
 
 
 # --- 書き口と読み口 -------------------------------------------------------------------------
@@ -876,9 +907,23 @@ CASES: Final = (
         _read_ledger,
     ),
     Case(
-        "試行台帳の形式版 4 の行（いま書く形。候補の組を実行していない探索の 2 行も持つ）",
+        "試行台帳の形式版 4 の行（もう書いてある形。候補の組を実行していない探索の 2 行も持つ）",
         "trial_ledger_v4.jsonl",
         _ledger_lines_v4,
+        _write_ledger,
+        _read_ledger,
+    ),
+    Case(
+        "試行台帳の形式版 5 の行（もう書いてある形。段の始めと終わりの 2 行）",
+        "trial_ledger_v5.jsonl",
+        _ledger_lines_v5,
+        _write_ledger,
+        _read_ledger,
+    ),
+    Case(
+        "試行台帳の形式版 6・7 の行（いま書く形。比較の前提の 3 項目を使った行も持つ）",
+        "trial_ledger_v6_v7.jsonl",
+        _ledger_lines_v6,
         _write_ledger,
         _read_ledger,
     ),
