@@ -221,7 +221,8 @@ def hierarchy_checks(
     child_bars: ChildBars,
     excused: ExcusedSpans | None = None,
 ) -> Iterator[HierarchyCheckResult]:
-    """階層の適合検査1〜4（D06 §7.4）。検査5（存在）は完全性検査の結果から作る。
+    """階層の適合検査1〜4（D06 §7.4）。検査5（存在）の記録は作らない
+    （欠落は完全性検査の報告と、実行不可の理由の文に残る）。
 
     1件ずつ検査して返す。run 1本で数十万件になるので、全件は抱えない（D67 第3.2節の 1）。
     検査は「下位足が宣言されている場合」にだけ実行される。階層が1段なら1件も返さない。
@@ -292,12 +293,14 @@ def _checks_for_parent(
             parent.series.basis if mismatched_basis is None else mismatched_basis.series.basis
         ),
     )
+    # 期待値と実値は、ずれた子足の**対応する端**どうしを並べる（D06 §7.4 の表）。合格の記録は
+    # 親の終わりと先頭の子足の始まりのままにする（件数とハッシュ値の入力なので変えない）。
     boundary_child = None
-    observed_boundary = parent.interval.start
+    expected_boundary = parent.interval.end
+    observed_boundary = children[0].interval.start if children else None
     if children and excused is not None:
         # MT5 経路: 子の足が親の区間に収まれば合格（始まり・終わりの分は無記録でありうる）。
-        observed_boundary = children[0].interval.start
-        outside = next(
+        boundary_child = next(
             (
                 child
                 for child in children
@@ -306,14 +309,21 @@ def _checks_for_parent(
             ),
             None,
         )
-        boundary_child = outside
-    elif children:
-        observed_boundary = children[0].interval.start
-        if children[0].interval.start != parent.interval.start:
+        start_is_off = (
+            boundary_child is not None and boundary_child.interval.start < parent.interval.start
+        )
+    else:
+        start_is_off = bool(children) and children[0].interval.start != parent.interval.start
+        if start_is_off:
             boundary_child = children[0]
-        elif children[-1].interval.end != parent.interval.end:
+        elif children and children[-1].interval.end != parent.interval.end:
             boundary_child = children[-1]
-            observed_boundary = children[-1].interval.end
+    if boundary_child is not None:
+        if start_is_off:
+            expected_boundary = parent.interval.start
+            observed_boundary = boundary_child.interval.start
+        else:
+            observed_boundary = boundary_child.interval.end
     boundary = HierarchyCheckResult(
         check="bar_boundary",
         passed=bool(children) and boundary_child is None,
@@ -321,7 +331,7 @@ def _checks_for_parent(
         child_series=child_series,
         parent_bar=parent.key,
         child_bar=None if boundary_child is None else boundary_child.key,
-        expected_boundary=parent.interval.end,
+        expected_boundary=expected_boundary,
         observed_boundary=observed_boundary,
     )
     late_child = next(

@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from datetime import timedelta
 
+import pytest
+
 from odyssey_fx.backtest.domain.orders import CloseCause, OrderSide
 from odyssey_fx.backtest.domain.policies import ResolutionHierarchy
 from odyssey_fx.backtest.domain.positions import ProtectionState
@@ -259,6 +261,72 @@ def test_a_gap_in_the_children_fails_the_coverage_check() -> None:
     assert coverage.coverage_gaps == (
         Interval(start=MOMENT + timedelta(minutes=5), end=MOMENT + timedelta(minutes=15)),
     )
+
+
+@pytest.mark.parametrize(
+    ("first_minute", "length", "count", "excused", "expected", "observed", "child_minute"),
+    [
+        # 先頭の子足の開始が親の開始より 5 分遅い: 開始どうしを並べる。
+        (5, 5, 2, False, 0, 5, 5),
+        # 最後の子足の終わりが親の終わりより 5 分早い: 終わりどうしを並べる。
+        (0, 5, 2, False, 15, 10, 5),
+        # 両端ともずれていれば、先に始まる開始の端を残す。
+        (5, 5, 1, False, 0, 5, 5),
+        # MT5 経路: 親より前に始まる子足。
+        (-5, 5, 4, True, 0, -5, -5),
+        # MT5 経路: 親より後に終わる子足（先頭の子足ではなく、はみ出した子足の終わり）。
+        (0, 5, 4, True, 15, 20, 15),
+        # 子足が 1 本も無ければ、比べる実値は無い。
+        (0, 5, 0, False, 15, None, None),
+    ],
+)
+def test_a_failed_boundary_check_names_the_same_side_of_the_parent_and_the_child(
+    first_minute: int,
+    length: int,
+    count: int,
+    excused: bool,
+    expected: int,
+    observed: int | None,
+    child_minute: int | None,
+) -> None:
+    """D06 §7.4 の検査3: 親の境界時刻と、ずれた子足の**対応する端**の時刻を残す。"""
+    children = bars(
+        CHILD_SERIES,
+        MOMENT + timedelta(minutes=first_minute),
+        timedelta(minutes=length),
+        [("151.000", "151.000", "151.000", "151.000")] * count,
+    )
+    results = hierarchy_checks(
+        ResolutionHierarchy(levels=(EXECUTION_SERIES, CHILD_SERIES)),
+        (_parent("151.300", "149.400"),),
+        lambda series, interval: children,
+        excused=(lambda series, interval: ()) if excused else None,
+    )
+    (boundary,) = [result for result in results if result.check == "bar_boundary"]
+
+    def at(minute: int | None) -> UtcTime | None:
+        return None if minute is None else MOMENT + timedelta(minutes=minute)
+
+    assert not boundary.passed
+    assert boundary.expected_boundary == at(expected)
+    assert boundary.observed_boundary == at(observed)
+    assert (None if boundary.child_bar is None else boundary.child_bar.bar_start) == at(
+        child_minute
+    )
+
+
+def test_a_passed_boundary_check_keeps_its_recorded_values() -> None:
+    """合格の記録は変えない（件数とハッシュ値の入力で、古い記録と照合するため）。"""
+    results = hierarchy_checks(
+        ResolutionHierarchy(levels=(EXECUTION_SERIES, CHILD_SERIES)),
+        (_parent("151.300", "149.400"),),
+        _children().bars_in,
+    )
+    (boundary,) = [result for result in results if result.check == "bar_boundary"]
+
+    assert boundary.passed
+    assert boundary.expected_boundary == MOMENT + timedelta(minutes=15)
+    assert boundary.observed_boundary == MOMENT
 
 
 def test_a_hierarchy_of_one_level_runs_no_child_checks() -> None:
