@@ -813,6 +813,37 @@ def test_the_coverage_section_ends_with_the_unobservable_list_for_mt5_runs(
     assert not [item for item in lines_for(histdata_like) if "観測できない項目" in item]
 
 
+def test_a_missing_history_reset_table_of_an_mt5_run_is_reported(tmp_path: Path) -> None:
+    """D07 §22.2: MT5 経路の run に表22 のファイルが無ければ、読めない理由にする。節 6 は、件数と
+    被覆の表と固定の一覧を今までどおり出し、一覧の場所に「読めない」と書く。"""
+    from typing import Any, cast
+
+    from odyssey_fx.evaluation.adapters.report import (
+        _coverage_lines,
+        _Inputs,
+        _read_history_resets,
+    )
+
+    output = _run(tmp_path, unrecorded=())
+    problem = _read_history_resets(tmp_path / "elsewhere", output.manifest.run_id, output.manifest)
+    assert isinstance(problem, str)
+    assert problem.endswith("HISTORY_RESETS.parquet が無い")
+
+    lines = _coverage_lines(
+        _Inputs(
+            manifest=cast(Any, None),
+            outcome=None,
+            run_manifest=output.manifest,
+            evaluation=None,
+            experiment_dir_text="",
+            history_resets=problem,
+        )
+    )
+    assert f"準備のやり直しの表を読めない: {problem}" in lines
+    assert [item for item in lines if "準備のやり直し 0 件" in item]
+    assert "### 観測できない項目（1 分足では保証しない）" in lines
+
+
 def test_levels_reached_in_different_minutes_are_resolved_by_the_minute_bars(
     tmp_path: Path,
 ) -> None:

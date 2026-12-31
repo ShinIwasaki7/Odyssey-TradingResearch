@@ -21,6 +21,7 @@ import shutil
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
+import polars as pl
 import pytest
 
 from odyssey_fx.app.cli.main import main
@@ -230,6 +231,58 @@ def test_an_unreadable_run_manifest_is_not_adoptable(
     conclusion = (directory / REPORT_FILE).read_text(encoding="utf-8").split("## 2.")[0]
     assert "**採用不可**" in conclusion
     assert "run manifest を読めない" in conclusion
+
+
+@pytest.mark.parametrize("edit", ["broken", "missing column", "link", "directory"])
+def test_an_unreadable_history_reset_table_is_reported_not_raised(
+    completed: Path, tmp_path: Path, edit: str
+) -> None:
+    """準備のやり直しの表（表22）が読めなくても例外にせず、「読めない」と書く（D07 §22.2）。
+
+    読めない成果物があるので、run manifest と評価の成果物と同じく、結論は採用不可にする。
+    """
+    directory = _copy(completed, tmp_path)
+    outcome = json.loads((directory / EXPERIMENT_OUTCOME_FILE).read_text(encoding="utf-8"))
+    table = tmp_path / "runs" / str(outcome["run_id"]) / "HISTORY_RESETS.parquet"
+    if edit == "broken":
+        table.write_bytes(b"not a parquet file")
+    elif edit == "missing column":
+        pl.read_parquet(table).drop("ready_at").write_parquet(table)
+    elif edit == "link":
+        moved = tmp_path / "moved.parquet"
+        table.rename(moved)
+        table.symlink_to(moved)
+    else:
+        table.unlink()
+        table.mkdir()
+
+    code, output, error = _report(directory)
+
+    assert code == 0, output + error
+    text = (directory / REPORT_FILE).read_text(encoding="utf-8")
+    conclusion, rest = text.split("## 2.")
+    assert "**採用不可**: 準備のやり直しの表を読めない" in conclusion
+    assert "準備のやり直しの表を読めない" in rest.split("## 3.")[0]
+    assert "準備のやり直しの表を読めない" in rest.split("## 6.")[1].split("## 7.")[0]
+    assert "HISTORY_RESETS.parquet" in text
+    assert str(tmp_path) not in text
+    # ほかの節は、読めた成果物からいつもどおり作る。
+    assert "NET_PROFIT" in text
+
+
+def test_a_run_from_before_the_history_reset_table_is_reported_as_before(
+    completed: Path, tmp_path: Path
+) -> None:
+    """MT5 経路でない run に表22 のファイルが無いのは、表を足す前の run の形で、今までどおり。"""
+    directory = _copy(completed, tmp_path)
+    before = (directory / REPORT_FILE).read_bytes()
+    outcome = json.loads((directory / EXPERIMENT_OUTCOME_FILE).read_text(encoding="utf-8"))
+    (tmp_path / "runs" / str(outcome["run_id"]) / "HISTORY_RESETS.parquet").unlink()
+
+    code, output, error = _report(directory)
+
+    assert code == 0, output + error
+    assert (directory / REPORT_FILE).read_bytes() == before
 
 
 def test_rerunning_the_same_version_keeps_the_report_with_the_outcome(
