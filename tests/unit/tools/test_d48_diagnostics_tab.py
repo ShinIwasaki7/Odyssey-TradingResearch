@@ -747,7 +747,21 @@ def test_the_diagnostics_tab_opens_from_the_url_and_the_open_link_moves(tmp_path
     # レポートの無い版（事前登録だけ）では「診断」を押せず、「戦略」に替える（前提の決定 4）。
     pending = _run_page(tmp_path, page, "#v2/diagnostics")
     assert pending["active"] == "戦略"
-    assert pending["disabled"] == ["結果", "診断"]
+    assert pending["disabled"] == ["結果", "診断", "版の比較"]
+
+
+@needs_node
+def test_the_comparison_opens_only_on_a_version_with_results(tmp_path: Path) -> None:
+    """結果の無い版では「版の比較」を押せず、URL で開いても「戦略」に替わる（D43 §5.4.1 の 5）。
+    結果のある版では、比べる相手の版（結果が無くてもよい）があれば押せる。"""
+    from tests.unit.test_research_viewer import make_fixture
+
+    make_fixture(tmp_path)  # 版 1 は実行済み、版 2 は事前登録だけ
+    run_viewer(tmp_path)
+    page = strategy_page_text(tmp_path, "synthetic_cross")
+    without = _run_page(tmp_path, page, "#v2/compare")
+    assert without["active"] == "戦略" and "版の比較" in without["disabled"]
+    assert "版の比較" not in _run_page(tmp_path, page, "#v1")["disabled"]
 
 
 @needs_node

@@ -2691,6 +2691,8 @@ _STRATEGY_SCRIPT = """(() => {
   // 報告のある版だけ「結果」を開ける（D41 §5 の 1）。「診断」も同じ版だけ（D48 の前提の決定 4）。
   const hasResults = (ver) => ver.sections.length > 0;
   const hasDiagnostics = (ver) => hasResults(ver) && Boolean(ver.diagnostics);
+  // 「版の比較」は、見ている版に報告があり、比べる相手の版があるときだけ（D43 §5.4.1 の 5）。
+  const canCompare = (ver) => hasResults(ver) && data.versions.length > 1;
 
   // URL の `#v<版>/<タブ>` から版とタブを決める。開けないタブは「戦略」に替える。
   function pick(hash) {
@@ -2700,7 +2702,7 @@ _STRATEGY_SCRIPT = """(() => {
       versions[versions.length - 1];
     let tab = matched && TABS.some(([key]) => key === matched[2]) ? matched[2] : "strategy";
     if ((tab === "results" && !hasResults(ver)) || (tab === "diagnostics" && !hasDiagnostics(ver))
-      || (tab === "compare" && versions.length < 2)) {
+      || (tab === "compare" && !canCompare(ver))) {
       tab = "strategy";
     }
     return {ver, tab};
@@ -2726,7 +2728,6 @@ _STRATEGY_SCRIPT = """(() => {
   }
 
   function render(ver, tab) {
-    const canCompare = data.versions.length > 1;
     const buttons = data.versions.map((v) => v.version === ver.version
       ? `<span class="vbtn on" aria-current="true"><span class="dot ${esc(v.tone)}"></span>` +
         `版 ${v.version}</span>`
@@ -2736,7 +2737,7 @@ _STRATEGY_SCRIPT = """(() => {
       `<div class="meta">${ver.head}</div>` +
       `<div class="vers"><span class="muted">版</span>${buttons}</div>` +
       tabsHtml(tab, (key) => key === "strategy" || (key === "results" && hasResults(ver)) ||
-        (key === "diagnostics" && hasDiagnostics(ver)) || (key === "compare" && canCompare)) +
+        (key === "diagnostics" && hasDiagnostics(ver)) || (key === "compare" && canCompare(ver))) +
       `<div id="pane"></div>`;
     for (const b of main.querySelectorAll(".tabs button")) {
       b.addEventListener("click", () => { location.hash = `#v${ver.version}/${b.dataset.tab}`; });
