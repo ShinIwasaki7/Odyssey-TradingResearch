@@ -16,7 +16,7 @@ from collections.abc import Callable
 import pytest
 
 from odyssey_fx.common.errors import KernelValueError
-from odyssey_fx.common.ids import OrderId
+from odyssey_fx.common.ids import AccountId, OrderId
 from odyssey_fx.common.money import CurrencyCode, decimal_from_str
 from odyssey_fx.common.refs import ContentDigest
 from odyssey_fx.common.symbol import Symbol
@@ -31,6 +31,7 @@ VALIDATED_BY_PATTERN: list[tuple[str, str, Callable[[str], object]]] = [
     ("Symbol.code", "USDJPY", Symbol),
     ("PhaseRank.name", "ADMISSION", lambda name: PhaseRank(0, name)),
     ("TimeframeRef.id", "15m", lambda identifier: TimeframeRef(identifier, 1)),
+    ("AccountId.code", "ACC1", AccountId),
     ("SequentialId.parse", "ORD:00000042", OrderId.parse),
     ("decimal_from_str", "1.5", decimal_from_str),
 ]

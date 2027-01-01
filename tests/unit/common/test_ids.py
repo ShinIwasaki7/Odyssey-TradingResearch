@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import assert_type
 
 import pytest
+import yaml
 
+from odyssey_fx.common.canonical import encode
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.ids import (
+    AccountId,
     AllocationId,
     AttemptId,
     DigestId,
@@ -30,6 +34,8 @@ from odyssey_fx.common.ids import (
 )
 from odyssey_fx.common.refs import ContentDigest
 
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
 HEX = "a" * 64
 DIGEST = ContentDigest.sha256(HEX)
 
@@ -47,6 +53,49 @@ SEQUENTIAL_TYPES: list[tuple[type[SequentialId], str]] = [
     (EventId, "EVT"),
     (EvidenceId, "EVD"),
 ]
+
+
+# --- 口座の識別（D02 §7.1）---------------------------------------------------
+
+
+@pytest.mark.parametrize("code", ["ACC1", "a", "demo-01", "Demo_USD", "1", "-", "_", "x" * 32])
+def test_an_account_id_accepts_what_d02_allows(code: str) -> None:
+    """英数字・下線・ハイフンの 1〜32 文字。文字列の表現は、与えた名前のまま変えない。"""
+    value = AccountId(code)
+    assert str(value) == value.canonical_str() == code
+    assert encode(value) == f'"{code}"'.encode()
+
+
+@pytest.mark.parametrize(
+    "code", ["", "x" * 33, "ACC 1", "ACC.1", "ACC/1", "ACC:1", "ACC1\n", "口座", "é", "１", None, 1]
+)
+def test_an_account_id_refuses_everything_else(code: object) -> None:
+    with pytest.raises(KernelValueError, match="AccountId must match"):
+        AccountId(code)  # type: ignore[arg-type]
+
+
+def _account_codes(node: object) -> list[object]:
+    """設定の中の `account_id` の値を、深さによらず全部集める。"""
+    if isinstance(node, dict):
+        own = [node["account_id"]] if "account_id" in node else []
+        return own + [code for value in node.values() for code in _account_codes(value)]
+    if isinstance(node, list):
+        return [code for value in node for code in _account_codes(value)]
+    return []
+
+
+def test_every_account_in_the_repository_configs_is_accepted() -> None:
+    """今ある設定（実験の設定と、実験の設定のひな形）の口座の名前が、すべて通る。"""
+    codes = {
+        path.relative_to(REPO_ROOT).as_posix(): found
+        for path in sorted((REPO_ROOT / "configs").rglob("*.yaml"))
+        if (found := _account_codes(yaml.safe_load(path.read_text(encoding="utf-8"))))
+    }
+    for directory in ("configs/experiments/", "configs/runner/experiment_templates/"):
+        assert any(path.startswith(directory) for path in codes), directory
+    for path, found in codes.items():
+        for code in found:
+            assert str(AccountId(code)) == code, path  # type: ignore[arg-type]
 
 
 # --- ダイジェスト系 ---------------------------------------------------------
