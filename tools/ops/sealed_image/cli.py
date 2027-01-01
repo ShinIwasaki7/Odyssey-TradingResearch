@@ -3,10 +3,11 @@
 使い方: `uv run python -m tools.ops.sealed_image <部分命令>`（リポジトリのルートディレクトリで、
 **人間が**実行する）。
 
-- `list`: イメージに入れる物・残す物・止める物の一覧を出す。
+- `list`: イメージに入れる物・残す物・止める物の一覧を出す。入れる物が Claude に読ませない設定に
+  あるかを、手元と main（`git fetch` で取り直す）の両方で見る。
 - `commands`: イメージを作る・開く・閉じる命令を出す（ツールは実行しない）。
 - `copy`: 開いたイメージへ写し、SHA-256 で照合する。元は消さない。止める物か、Claude に読ませない
-  設定に無い物が 1 つでもあれば、何も写さずに止まる。
+  設定（手元と main の両方）に無い物が 1 つでもあれば、何も写さずに止まる。
 - `verify`: イメージの中の全部のファイルを読み直し、イメージの中の一覧と比べる。
 - `s3-commands`: S3 の `sealed/` の一覧を保存する命令を出す（ツールは AWS を呼ばない）。
 - `compare-s3`: 保存した一覧と移行の一覧を、手元と比べ、S3 にしか無い物を出す。
@@ -42,7 +43,13 @@ from tools.ops.sealed_image.copying import (
     unit_files,
     verify_image,
 )
-from tools.ops.sealed_image.deny import load_deny_rules
+from tools.ops.sealed_image.deny import (
+    SETTINGS_PATH,
+    DenyRules,
+    load_deny_rules,
+    parse_deny_rules,
+    settings_at_main,
+)
 from tools.ops.sealed_image.image import (
     ImageReader,
     attached_image,
@@ -111,10 +118,16 @@ def _list(args: argparse.Namespace) -> int:
     for (folder, reason), count in sorted(groups.items()):
         print(f"  {folder}/ の下の {count} 件: {reason}")
     print(f"もう張ってあるリンク: {len(plan.links)} 件")
-    readable = _readable_by_claude(plan, args)
+    local = _readable_by_claude(plan, args, load_deny_rules(args.repo_root))
+    at_main: list[str] | None = None
+    try:
+        at_main = _readable_by_claude(plan, args, _rules_at_main(args.repo_root))
+    except SealedImageError as error:
+        print(f"main の設定では確かめられない: {error}")
+    readable = _where_readable(local, at_main or [])
     print(f"入れる物のうち、Claude に読ませない設定に無い物: {len(readable)} 件")
-    for name in readable:
-        print(f"  {name}（.claude/settings.json に断る行を足す）")
+    for line in readable:
+        print(f"  {line}")
     _print_stops(plan)
     if args.json is not None:
         payload = {
@@ -123,17 +136,31 @@ def _list(args: argparse.Namespace) -> int:
                 for unit in plan.units
             ],
             "links": [{"name": link.name, "target": link.target} for link in plan.links],
-            "readable_by_claude": readable,
+            "readable_by_claude": local,
+            "readable_by_claude_at_main": at_main,
             "stops": [{"name": name, "reason": reason} for name, reason in plan.stops],
         }
         with args.json.open("x", encoding="utf-8") as handle:
             json.dump(payload, handle, ensure_ascii=False, indent=1)
-    return 1 if plan.stops or readable else 0
+    return 1 if plan.stops or readable or at_main is None else 0
 
 
-def _readable_by_claude(plan: Plan, args: argparse.Namespace) -> list[str]:
+def _rules_at_main(repo: Path) -> DenyRules:
+    """main に入っている断りの行（取得か読み取りに失敗したら止める）。"""
+    return parse_deny_rules(settings_at_main(repo), f"main の {SETTINGS_PATH}")
+
+
+def _where_readable(local: Sequence[str], at_main: Sequence[str]) -> list[str]:
+    """断られていない物の名前と、手元と main のどちらの設定に無いか。"""
+    return [
+        f"{name}（手元の設定: {'無い' if name in local else 'ある'}、"
+        f"main の設定: {'無い' if name in at_main else 'ある'}）"
+        for name in sorted({*local, *at_main})
+    ]
+
+
+def _readable_by_claude(plan: Plan, args: argparse.Namespace, rules: DenyRules) -> list[str]:
     """入れる物のうち、読むのを断られていないファイルがある物の名前（D71 第7.4節の 78）。"""
-    rules = load_deny_rules(args.repo_root)
     found = []
     for unit in plan.units:
         root = local_path(unit.name, repo=args.repo_root, home=args.home)
@@ -163,10 +190,15 @@ def _copy(args: argparse.Namespace, reader: ImageReader) -> int:
     if plan.stops:
         _print_stops(plan)
         raise SealedImageError("止める物があるので、何も写していない")
-    if readable := _readable_by_claude(plan, args):
+    # 手元の行だけでは、ほかのチェックアウトから始めた Claude に効かないので、main の設定でも見る。
+    readable = _where_readable(
+        _readable_by_claude(plan, args, load_deny_rules(args.repo_root)),
+        _readable_by_claude(plan, args, _rules_at_main(args.repo_root)),
+    )
+    if readable:
         raise SealedImageError(
             "Claude に読ませない設定に無い物があるので、何も写していない。.claude/settings.json の"
-            "断りに行を足す PR を先に入れる:\n  " + "\n  ".join(readable)
+            "断りに行を足す PR を先に main に入れ、手元にも取り込む:\n  " + "\n  ".join(readable)
         )
     record = copy_units(plan.units, mount=mount, repo=args.repo_root, home=args.home, say=print)
     print(f"イメージの中: {len(record.files)} ファイル、{_size(sum(i.size for i in record.files))}")
