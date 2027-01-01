@@ -208,9 +208,9 @@ def test_an_uncommitted_ledger_unlike_both_is_told(
 ) -> None:
     # HEAD と main は 2 行、S3 は 4 行。実行用の worktree は、途中が違うか、3 行だけ写した形。
     s3 = world.s3(FOUR)
-    for data, lines, result in (
-        (OTHER, 4, "止める"),
-        (trial_ledger(3), 3, "実行用の worktree にコミットしていない変更がある"),
+    for data, lines, result, code in (
+        (OTHER, 4, "止める", 1),
+        (trial_ledger(3), 3, "実行用の worktree にコミットしていない変更がある", 0),
     ):
         (world.executing / tool.LEDGER).write_bytes(data)
         assert world.run("compare", "--s3-file", s3) == 1
@@ -219,8 +219,18 @@ def test_an_uncommitted_ledger_unlike_both_is_told(
         assert f"結果: {result}" in shown
         _no_rows(shown)
         out = world.outside / f"missing_{lines}.patch"
-        assert world.run("patch", "--s3-file", s3, "--out", out) == 0
-        capsys.readouterr()
+        # 「止める」の結果のときは、S3 が main より長くても差分を書かない。
+        assert world.run("patch", "--s3-file", s3, "--out", out) == code
+        assert out.exists() is (code == 0)
+        assert ("git apply" in capsys.readouterr().out) is (code == 0)
+
+
+def test_no_patch_is_written_when_the_worktree_is_longer_than_s3(world: World) -> None:
+    (world.executing / tool.LEDGER).write_bytes(trial_ledger(6))
+    git(world.executing, "commit", "-q", "-am", "longer")
+    out = world.outside / "missing.patch"
+    assert world.run("patch", "--s3-file", world.s3(FOUR), "--out", out) == 1
+    assert not out.exists()
 
 
 def test_nothing_is_compared_unless_the_engine_is_paused(
@@ -239,15 +249,15 @@ def test_nothing_is_compared_unless_the_engine_is_paused(
     refused("1 歩が実行中")
     lock.unlink()
     _engine(world.repo)
-    refused("全体の停止中でない")
-    # 全体を止めない範囲の理由（AWS の起動だけの止まり）は、停止中と数えない。
-    _engine(world.repo, "CLOUD_BUDGET")
-    refused("全体の停止中でない")
+    refused("人間の停止で止まっていない")
+    # ほかの理由だけの停止は、自動で解けて再開しうるので通さない。
+    _engine(world.repo, "DISK_LOW")
+    refused("人間の停止で止まっていない")
     state.write_text("{", encoding="utf-8")
     refused("状態を読めない")
     state.unlink()
     refused("状態を読めない")
-    _engine(world.repo, "HUMAN_PAUSE")
+    _engine(world.repo, "DISK_LOW", "HUMAN_PAUSE")
     assert world.run("compare", "--s3-file", s3) == 0
 
 

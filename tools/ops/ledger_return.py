@@ -19,15 +19,15 @@
 - ``commands``: 人間が実行する AWS の命令（下ろす、書き込みを止める、下ろし直す、元に戻す）を出す。
 - ``compare``: 下ろしたファイルに読込の検査（D09 §10.12.2 の L1〜L10）を当て、3 つを比べる。
 - ``patch``: S3 が `origin/main` より長いときだけ、足りない行を足す差分のファイルを書く。実行用の
-  worktree の状態では止めない（差分は S3 と `origin/main` だけで決まる）。
+  worktree が古い・コミットしていない変更があるだけなら書く。結果が「止める」なら書かない。
 - ``recheck``: 書き込みを止めた後に下ろし直したファイルが、前のファイルと同じで、3 つが今も同じかを
   確かめる。
 
-``commands`` のほかは、比べる前に、Voyager Research Engine が全体の停止中で、1 歩が実行中でない
-ことを確かめる。違うか、確かめられなければ、比べずに止める（終了コード 2）。
+``commands`` のほかは、比べる前に、Voyager Research Engine が人間の停止で止まっていて、1 歩が
+実行中でないことを確かめる。違うか、確かめられなければ、比べずに止める（終了コード 2）。
 
 終了コード: 0 = 3 つが同じ（``commands``・``patch`` は、出せた・書けた）、1 = 同じでない（宣言を
-変えてはならない）、2 = 引数か前提の誤り（ファイルが無い、停止中でない、git の失敗、
+変えてはならない）、2 = 引数か前提の誤り（ファイルが無い、人間の停止でない、git の失敗、
 想定外の例外など）。
 
 **AWS を呼ばない。** リポジトリの中のファイルを書き換えない（git の `origin/main` の参照だけは、
@@ -56,8 +56,10 @@ from odyssey_fx.evaluation.adapters.fs_store import parse_trial_ledger_bytes
 from odyssey_fx.evaluation.application.ports import TrialLedgerReadFailure
 from tools.ops.research_runner.cli import EXEC_WORKTREE
 from tools.ops.research_runner.runner import Paths
-from tools.ops.research_runner.state import GlobalPhase, StateStore
+from tools.ops.research_runner.state import StateStore
 
+#: 人間が Voyager Research Engine を止めたことを表す、停止の理由の識別子。
+HUMAN_PAUSE: Final = "HUMAN_PAUSE"
 LEDGER: Final = "research/trial_ledger.jsonl"
 #: 台帳の保存先の物の名前（D37 第5.4.1節）。
 KEY: Final = "trial_ledger.jsonl"
@@ -258,8 +260,10 @@ class Ledgers:
 
 
 def require_paused(root: Path) -> None:
-    """Voyager Research Engine が全体の停止中で、1 歩が実行中でないことを確かめる。
+    """Voyager Research Engine が人間の停止で止まっていて、1 歩が実行中でないことを確かめる。
 
+    ほかの理由だけの停止（ディスクの空きの不足など）は、自動で解けて切り替えの途中に再開しうるので
+    通さない。ほかの理由が一緒にあってもよい。
     状態が無い・読めないときも、確かめられないので止める。停止の理由や状態の中身は出さない。
     """
     paths = Paths(repo=root, exec_worktree=root / EXEC_WORKTREE, snapshots=root)
@@ -268,9 +272,11 @@ def require_paused(root: Path) -> None:
     except (OSError, ValueError, TypeError, AttributeError, KeyError):
         state = None
     if state is None:
-        raise InputError("Voyager Research Engine の状態を読めない（停止中か確かめられない）")
-    if state.phase is not GlobalPhase.G1:
-        raise InputError("Voyager Research Engine が全体の停止中でない（人間が止めてから比べる）")
+        raise InputError("Voyager Research Engine の状態を読めない（人間の停止か確かめられない）")
+    if state.find_reason(HUMAN_PAUSE) is None:
+        raise InputError(
+            "Voyager Research Engine が人間の停止で止まっていない（人間が止めてから比べる）"
+        )
     if os.path.lexists(paths.lock_path):
         raise InputError(
             "Voyager Research Engine の 1 歩が実行中（step.lock がある）。終わってから比べ直す"
@@ -399,9 +405,10 @@ def aws_commands(bucket: str, profile: str | None, folder: Path) -> str:
     )
     return f"""試行台帳の正本を手元に戻す前に、人間が実行する命令（D71 第3.2節）。
 
-前提（人間が確かめる）: Voyager Research Engine が全体の停止中で、1 歩が実行中でない。探索の
-実行が Mac にも AWS にも 0 本。AWS の計算機が 0 台。実行記録の PR が 0 件。1 つでも違えば始めない。
-このうちツールが比べる前に確かめるのは、全体の停止中と、1 歩が実行中でないことだけ。
+前提（人間が確かめる）: Voyager Research Engine が人間の停止で止まっていて、1 歩が
+実行中でない。探索の実行が Mac にも AWS にも 0 本。AWS の計算機が 0 台。実行記録の PR が
+0 件。1 つでも違えば始めない。
+このうちツールが比べる前に確かめるのは、人間の停止と、1 歩が実行中でないことだけ。
 どの段でも、失敗したら先へ進まない。
 
 ■ 1. 台帳の最新を下ろす（この Mac のターミナル）
@@ -473,10 +480,13 @@ def _compare(args: argparse.Namespace) -> int:
 def _patch(args: argparse.Namespace) -> int:
     out = _outside(args.out, worktrees(args.repo))
     ledgers = read_ledgers(args.repo, args.s3_file)
-    _report(ledgers, ledgers.compared())
-    # 差分は S3 と origin/main だけで決まるので、実行用の worktree の状態では止めない。
-    defect = read_defect(ledgers.s3)
-    if defect is not None or relation(ledgers.s3, ledgers.main) is not Relation.S3_LONGER:
+    compared = ledgers.compared()
+    _report(ledgers, compared)
+    if compared.verdict is Verdict.STOP:
+        print(f"差分のファイルは書いていません。{_NEXT[Verdict.STOP]}")
+        return EXIT_NOT_SAME
+    # 実行用の worktree が古い・コミットしていない変更があるだけなら、差分は書く。
+    if relation(ledgers.s3, ledgers.main) is not Relation.S3_LONGER:
         print(
             "差分のファイルは書いていません（書くのは、S3 が origin/main より長いときだけです）。"
         )
