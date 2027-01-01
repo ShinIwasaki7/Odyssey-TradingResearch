@@ -35,6 +35,7 @@ import yaml
 
 from tools.ops.hypothesis_cards.generate import prereg_note_path
 from tools.ops.hypothesis_cards.repo import RepoView, ToolFailure
+from tools.ops.research_runner.ledger_rows import STAGE_KIND, STAGE_PREFIX
 from tools.ops.research_runner.state import write_json
 
 __all__ = [
@@ -58,6 +59,7 @@ __all__ = [
     "clean_work_folders",
     "declared_reason",
     "executed_variants",
+    "has_finished_stage",
     "launch_enabled",
     "ledger_version",
     "listed_stages",
@@ -371,20 +373,37 @@ def read_output(state_dir: Path) -> StageOutput:
 # --- 台帳の段の行 --------------------------------------------------------------------------
 
 
-def stage_rows(data: bytes | None, strategy_id: str) -> list[tuple[str, str | None]]:
-    """この段の戦略の行の（開始か終わりか、結果のファイルの SHA-256）。台帳の順。"""
-    found: list[tuple[str, str | None]] = []
+def _stage_entries(data: bytes | None) -> Iterator[dict[str, Any]]:
+    """段の行（行の種類 `STAGE`。カードの行の実行し直しの行も含む）。台帳の順。"""
     for line in (data or b"").splitlines():
         try:
             item = json.loads(line)
         except ValueError:
             continue
         entry = item.get("entry") if isinstance(item, dict) else None
-        if (
-            not isinstance(entry, dict)
-            or entry.get("kind") != "STAGE"
-            or entry.get("strategy_id") != strategy_id
-        ):
+        if isinstance(entry, dict) and entry.get("kind") == STAGE_KIND:
+            yield entry
+
+
+def has_finished_stage(data: bytes | None) -> bool:
+    """台帳に、段（`<実験の名前>_stage<番号>` の戦略）の終わりの行が 1 つでもあるか。
+
+    カードの行の実行し直しも同じ種類の行を書くが、戦略がカードの物なので数えない（押し目では、段より
+    先にこの行が main に入る）。始めの行だけの段（途中で止まった手の実行）も数えない。
+    """
+    for entry in _stage_entries(data):
+        name = str(entry.get("experiment_name")).removeprefix(STAGE_PREFIX)
+        strategies = {f"{name}_stage{number}" for number in range(3)}
+        if entry.get("event") == "FINISHED" and entry.get("strategy_id") in strategies:
+            return True
+    return False
+
+
+def stage_rows(data: bytes | None, strategy_id: str) -> list[tuple[str, str | None]]:
+    """この段の戦略の行の（開始か終わりか、結果のファイルの SHA-256）。台帳の順。"""
+    found: list[tuple[str, str | None]] = []
+    for entry in _stage_entries(data):
+        if entry.get("strategy_id") != strategy_id:
             continue
         digest = entry.get("stage_result_digest")
         value = digest.get("hex") if isinstance(digest, dict) else digest

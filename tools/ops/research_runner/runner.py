@@ -400,6 +400,7 @@ from tools.ops.research_runner.stage_runs import (
     clean_work_folders,
     declared_reason,
     executed_variants,
+    has_finished_stage,
     launch_enabled,
     ledger_version,
     listed_stages,
@@ -599,6 +600,12 @@ _STAGE: Final = "stage"
 _STAGE_TABLE: Final = "stage_table"
 _STAGE_REPORT: Final = "stage_report"
 _STAGE_PROCS: Final = (_STAGE, _STAGE_TABLE, _STAGE_REPORT)
+#: 「止めて <カード>」を受け付けない理由の文に出す、段の比較の処理の言葉。
+_STAGE_WORDS: Final = {
+    _STAGE: "段",
+    _STAGE_TABLE: "表の作成",
+    _STAGE_REPORT: "レポートの作り直し",
+}
 #: 段 1 つの見込みのディスクの量（試行いくつ分か）。D45 §8.2 の見込み（約 5〜11 GB）の大きい側。
 _STAGE_DISK_TRIALS: Final = 3
 #: 表とレポートの作り直しの時間の上限（秒）。
@@ -2499,7 +2506,8 @@ class Runner:
         カードだけを止めて問う（T42 → C13。理由 `HUMAN_CARD_STOP`。D38 の決定 2）。
         事前スクリーニング待ち（CS1）も、事前スクリーニングの起動の途中の印が無ければ同じに
         止めて問う（TS8。決定 D46-P16）。分析中（C7）も、再現と分析役が実行中でなければ同じに
-        止めて問う（T43。D38 第13節）。全体の停止の間も受け付ける（D38 の仮置き 7）。
+        止めて問う（T43。D38 第13節）。段の比較中（CT）も、段・表・レポートの作り直しが実行中で
+        なければ同じ（T44。D45 §22 の 51）。全体の停止の間も受け付ける（D38 の仮置き 7）。
         受け付けないときは状態を変えず、週の要約の issue に理由を 1 行返す（D38 の仮置き 3。
         読んだ印は呼び出し側が進めたので、同じコメントには 1 回だけ）。
         ほかの形のコメントは読まない。"""
@@ -2540,6 +2548,22 @@ class Runner:
                 reply = f"{card_id} は再現の途中。終わってからもう一度書く"
             elif card.procs.get("worker") is not None:
                 reply = f"{card_id} は分析役が実行中。終わってからもう一度書く"
+            else:
+                self._stop_card(ctx, card, "HUMAN_CARD_STOP", "週の要約の issue の「止めて」")
+                return
+        elif _phase(card) is CardPhase.CT:
+            # 段の比較中（D45 §22 の 51）: 分析中と同じ。実行中の段・表・レポートの作り直しは途中で
+            # 止めない。無ければ止めて問う（T44。止まる前の段は CT）。
+            running = next(
+                (_STAGE_WORDS[name] for name in _STAGE_PROCS if name in card.procs), None
+            )
+            if card.procs.get("reproduce") is not None:
+                reply = f"{card_id} は再現の途中。終わってからもう一度書く"
+            elif running is not None:
+                reply = (
+                    f"{card_id} は段の比較の{running}が実行中。終わってからもう一度書く"
+                    "（次の段を始めさせないなら、先に全体の停止）"
+                )
             else:
                 self._stop_card(ctx, card, "HUMAN_CARD_STOP", "週の要約の issue の「止めて」")
                 return
@@ -3948,8 +3972,13 @@ class Runner:
             if record is None:
                 card.phase = CardPhase.C7.name
                 return
-            if self._poll_stage(ctx, card, record) or self._poll_stage_table(ctx, card, record):
-                return  # 実行中
+            if self._poll_stage(ctx, card, record):
+                if not self._stopped(ctx):
+                    # 実行中の段は続け、残りの段だけを決める（D45 §22.6 の T3 の行）。
+                    self._settle_off(ctx, card, record)
+                return
+            if self._poll_stage_table(ctx, card, record):
+                return
             if not self._stopped(ctx):
                 self._settle_stages(ctx, card, record)
         except (ToolFailure, OSError) as exc:
@@ -4206,18 +4235,9 @@ class Runner:
             return
         if record.all_settled:
             return
-        version_dir = self.paths.version_dir(card.experiment, 1)
-        for key, entry in record.stages.items():
-            if entry.settled is None and result_file(version_dir, int(key)) is not None:
-                entry.settled = RESULT  # 手で実行した段など: 上書きも、やり直しもしない（仮決定 4）
-                self.stage_store.save(record)
+        if self._settle_off(ctx, card, record) is None:
+            self._stage_wait(ctx, card, "段の起動の設定を読めない")
         if record.all_settled:
-            return
-        if self._stage_halted(ctx):
-            self._drop_stages(ctx, card, record, "LAUNCH_HALTED")
-            return
-        if self._stages_enabled(ctx, card) is False:
-            self._drop_stages(ctx, card, record, "TURNED_OFF")
             return
         origin = read_origin(self._cloud_version_dir(card, 1).read(OUTCOME_FILE))
         if (problem := self._stage_commit_problem(ctx, origin, record.commit)) is not None:
@@ -4227,6 +4247,36 @@ class Runner:
         if record.commit != origin.commit:
             record.commit = origin.commit
             self.stage_store.save(record)
+
+    @staticmethod
+    def _stages_left(card: CardState, record: CardStages) -> dict[str, StageEntry]:
+        """まだ決まっていない段のうち、実行中でない物。"""
+        running = str((card.procs.get(_STAGE) or {}).get(_STAGE))
+        return {
+            key: entry
+            for key, entry in record.stages.items()
+            if entry.settled is None and key != running
+        }
+
+    def _settle_off(self, ctx: _Context, card: CardState, record: CardStages) -> bool | None:
+        """段の起動を止めている間か、設定で切ってある間なら、実行中でない残りの段を「出せない」に
+        決める。起動してよいか残りが無ければ `True`、よくなければ `False`、設定を読めなければ
+        `None`。結果のファイルがもうある段（手で実行した段など）は、先に「結果がある」に決める
+        （上書きも、やり直しもしない。仮決定 4）。"""
+        version_dir = self.paths.version_dir(card.experiment, 1)
+        for key, entry in self._stages_left(card, record).items():
+            if result_file(version_dir, int(key)) is not None:
+                entry.settled = RESULT
+                self.stage_store.save(record)
+        if not self._stages_left(card, record):
+            return True
+        if self._stage_halted(ctx):
+            self._drop_stages(ctx, card, record, "LAUNCH_HALTED")
+            return False
+        enabled = self._stages_enabled(ctx, card)
+        if enabled is False:
+            self._drop_stages(ctx, card, record, "TURNED_OFF")
+        return enabled
 
     def _stages_enabled(self, ctx: _Context, card: CardState) -> bool | None:
         """段の自動の起動の設定（読めなければ `None` = 起動せずに待ち、知らせる）。"""
@@ -4238,19 +4288,21 @@ class Runner:
             self._notice_stage(
                 ctx, card, key=f"settings:{_sha(raw)}", what=f"段の起動の設定を読めない（{exc}）"
             )
-            self._stage_wait(ctx, card, str(exc))
+            ctx.notes.append(f"{card.card_id}: 段の起動の設定を読めない: {exc}")
             return None
 
     def _drop_stages(
         self, ctx: _Context, card: CardState, record: CardStages, identifier: str
     ) -> None:
-        """まだ起動していない段を全部「出せない」に決める（失敗に数えない）。"""
-        dropped = [key for key, entry in record.stages.items() if entry.settled is None]
-        for key in dropped:
-            record.stages[key].settled = UNAVAILABLE
-            record.stages[key].reason = identifier
-            record.stages[key].ended_at = format_time(ctx.now)
+        """まだ起動していない段を全部「出せない」に決める（失敗に数えない。実行中の段は触らない）。"""
+        left = self._stages_left(card, record)
+        for entry in left.values():
+            entry.settled, entry.reason = UNAVAILABLE, identifier
+            entry.ended_at = format_time(ctx.now)
         self.stage_store.save(record)
+        if not left:
+            return
+        dropped = list(left)
         self.events.add(
             ctx.now, "stages_not_launched", card=card.card_id, stages=dropped, reason=identifier
         )
@@ -4302,7 +4354,8 @@ class Runner:
 
         1. 台帳の保存先が S3 で（段のコマンドが書いた行を 1 歩ごとに写せる）、送っていない台帳の
            行が無い（S3 の正本・実行用の worktree・main が同じ）。
-        2. main の台帳に、段の行がもうある（最初の本物の段は手で実行する。D45 §20.6.3）。
+        2. main の台帳に、段の終わりの行がもうある（最初の本物の段は手で実行する。D45 §20.6.3。
+           カードの行の実行し直しの行と、始めの行だけの段は数えない）。
         3. 実行用の worktree と main が、台帳の版を切り替えたコミットの全部（`_reads_ledger`）を
            含む。段の worktree は `_stage_commit_problem` が確かめた。
         4. 実行中の計算（Mac と AWS の全部）のコミットが、どれも同じ物を含む。
@@ -4313,8 +4366,8 @@ class Runner:
             unsent = self._unsent_ledger(ctx, card)
             if unsent is not None:
                 return unsent
-            if not stage_experiments(self._view(ctx).read(TRIAL_LEDGER) or b""):
-                return "main の試行台帳に段の行がまだ無い（最初の段は手で実行する）"
+            if not has_finished_stage(self._view(ctx).read(TRIAL_LEDGER)):
+                return "main の試行台帳に、段の終わりの行がまだ無い（最初の段は手で実行する）"
             commits = [
                 ("実行用の worktree", self.ports.git.exec_head()),
                 ("main", ctx.origin),

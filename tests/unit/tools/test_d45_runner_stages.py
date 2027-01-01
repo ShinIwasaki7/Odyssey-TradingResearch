@@ -69,8 +69,13 @@ OTHER = "h-20261121-other"
 ODYSSEY = ("uv", "run", "--frozen", "odyssey-fx")
 ON = b"schema_version: 1\nenabled: true\n"
 OFF = b"schema_version: 1\nenabled: false\n"
-#: 人間が手で実行した最初の段の行（ほかのカードの物）。
-FIRST_ROW = {"event": "STARTED", "kind": "STAGE", "experiment_name": "stage_x", "strategy_id": "x"}
+#: 人間が手で実行した最初の段の、終わりの行（ほかのカードの物）。
+FIRST_ROW = {
+    "event": "FINISHED",
+    "kind": "STAGE",
+    "experiment_name": "stage_x",
+    "strategy_id": "x_stage0",
+}
 
 
 LEDGER_SOURCE = "src/odyssey_fx/evaluation/domain/search.py"
@@ -512,6 +517,46 @@ def test_the_setting_turns_off_the_remaining_stages_but_not_the_running_one(rig:
     assert "1=TURNED_OFF" in _spawned(rig, "write-stage-table")[0]["command"]
 
 
+@pytest.mark.parametrize("why", ["setting", "halted"])
+def test_the_remaining_stages_are_settled_while_one_is_running(rig: Rig, why: str) -> None:
+    """実行中に設定を切る（または、段の起動を止めて問う）と、実行中の段は続け、残りの段はその歩で
+    「出せない」に決まる。段が終わる前に元へ戻しても、残りの段は起動しない。"""
+    _put_card(rig, CARD_ID, reasons=(None, None, None))
+    rig.step()
+    store = StageStore(rig.paths.state_dir / "stages")
+    if why == "setting":
+        rig.world.put_on_main({STAGE_SETTINGS_PATH: OFF})
+    else:
+        store.save_streak(stage_runs.LaunchStreak("x", ["a", "b"]))
+    rig.step()
+    reason = "TURNED_OFF" if why == "setting" else "LAUNCH_HALTED"
+    assert _settled(rig) == [(None, None), ("unavailable", reason), ("unavailable", reason)]
+    assert rig.card(CARD_ID)["procs"]["stage"]["pid"] in rig.procs.alive_pids
+    if why == "setting":
+        rig.world.put_on_main({STAGE_SETTINGS_PATH: ON})
+    else:
+        rig.world.answer(rig.world.issue_for("STAGE_FAILED_TWICE").number, "2")
+    rig.step()
+    _finish_stage(rig, 0)
+    rig.step()
+    assert _settled(rig)[0] == ("result", None)
+    assert len(_spawned(rig, "run-stage")) == 1
+    (table,) = _spawned(rig, "write-stage-table")
+    assert f"1={reason}" in table["command"] and f"2={reason}" in table["command"]
+    events = rig.paths.events_path.read_text(encoding="utf-8")
+    assert events.count("stages_not_launched") == 1
+
+
+def test_a_global_stop_leaves_the_remaining_stages_waiting(rig: Rig) -> None:
+    """全体の停止の間は、実行中の段を続け、残りの段は決めずに待たせる。"""
+    _put_card(rig, CARD_ID, reasons=(None, None))
+    rig.step()
+    open_global_reasons(rig, "HUMAN_PAUSE")
+    rig.world.put_on_main({STAGE_SETTINGS_PATH: OFF})
+    rig.step()
+    assert _settled(rig) == [(None, None), (None, None)]
+
+
 @pytest.mark.parametrize(
     "raw", [None, b"enabled: true\n", b"schema_version: 1\nenabled: 1\n", b"{"]
 )
@@ -554,6 +599,31 @@ def test_no_stage_starts_before_a_stage_row_is_on_main(tmp_path: Path) -> None:
     for _ in range(3):
         rig.step(minutes=70)
     assert _notices(rig).count("から、段の比較を進められない") == 1
+    _rows(rig, FIRST_ROW)
+    rig.step()
+    assert len(_spawned(rig, "run-stage")) == 1
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        pytest.param({**FIRST_ROW, "strategy_id": "x"}, id="カードの行の実行し直し"),
+        pytest.param({**FIRST_ROW, "event": "STARTED"}, id="始めの行だけの段"),
+        pytest.param({**FIRST_ROW, "strategy_id": "y_stage0"}, id="名前の合わない戦略"),
+        pytest.param({**FIRST_ROW, "kind": "SEARCH"}, id="段でない行"),
+    ],
+)
+def test_only_the_end_of_a_real_stage_opens_the_automatic_launch(
+    tmp_path: Path, row: dict[str, Any]
+) -> None:
+    """カードの行の実行し直しの行と、始めの行だけでは待つ（押し目では、最初の本物の段より先に、
+    実行し直しの 2 行が main に入る）。"""
+    rig = make_rig(tmp_path)
+    rig.ledger = FakeLedger()
+    rig.world.put_on_main({STAGE_SETTINGS_PATH: ON, LEDGER_SOURCE: _source(5, 7)})
+    _put_card(rig, CARD_ID, reasons=(None,))
+    _rows(rig, row)
+    _waits(rig)
     _rows(rig, FIRST_ROW)
     rig.step()
     assert len(_spawned(rig, "run-stage")) == 1
@@ -676,6 +746,7 @@ def test_the_stage_rows_of_both_versions_are_recognized() -> None:
         assert {entry["schema_version"] for entry in stages} <= {5, 7} and stages
         others = b"".join(_line(entry) for entry in lines if entry.get("kind") != "STAGE")
         assert stage_experiments(data) and not stage_experiments(others)
+        assert stage_runs.has_finished_stage(data) and not stage_runs.has_finished_stage(others)
         rows = stage_runs.stage_rows(data, stages[0]["strategy_id"])
         assert [event for event, _ in rows] == ["STARTED", "FINISHED"]
         digest = rows[1][1]
@@ -781,6 +852,105 @@ def test_the_stages_come_after_the_runs_and_before_the_review_and_the_reproducti
         ("review", "review"),
         ("review", "reproduce"),  # 段の比較中のカードの再現は、まだ並ばない
     ]
+
+
+def test_a_stage_short_of_disk_waits_then_cleans_then_asks(rig: Rig) -> None:
+    """仮決定 47: 段の見込みは 12 GB。足りなければ、実行中の処理があれば待ち、無ければ自動の片づけを
+    試してから `DISK_LOW` で問う。空きが戻れば起動する。"""
+    gb = 1000**3
+    _put_card(rig, CARD_ID, reasons=(None,))
+    rig.system.disk = (25 + 12) * gb - 1
+    pid = 9001
+    rig.procs.alive_pids.add(pid)
+    review = {
+        "attempt": 1,
+        "started_at": format_time(rig.clock.now()),
+        "slots": 1,
+        "pid": pid,
+        "state_dir": str(rig.paths.proc_dir(OTHER, "review", 1)),
+        "commit": rig.world.main,
+        "disk_estimate": 0,
+        "disk_free_at_launch": rig.system.disk,
+    }
+    _put_card(rig, OTHER, reasons=(None,), phase="C10", reservations=[], procs={"review": review})
+    _waits(rig)
+    assert not rig.state()["reasons"]  # 実行中の処理がある: 止めずに待つ
+    store = StateStore(rig.paths.state_dir)
+    other = store.load_card(OTHER)
+    other.phase, other.procs = "C14", {}
+    store.save_card(other)
+    cleaned: list[int] = []
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(Runner, "_auto_delete", lambda self, ctx, need: cleaned.append(need))
+        _waits(rig)
+    assert cleaned == [37 * gb]
+    assert [item["reason"] for item in rig.state()["reasons"]] == ["DISK_LOW"]
+    rig.system.disk = 37 * gb
+    rig.step()
+    assert len(_spawned(rig, "run-stage")) == 1 and not rig.state()["reasons"]
+
+
+# --- 「止めて <カード>」（仮決定 51） ----------------------------------------------------------
+
+
+def _stop_command(rig: Rig, card: str = CARD_ID) -> list[str]:
+    """週の要約の issue に「止めて <カード>」と書いて 1 歩進め、返ってきた文を返す。"""
+    store = StateStore(rig.paths.state_dir)
+    state = store.load_global()
+    assert state is not None
+    if state.weekly_issue is None:
+        state.weekly_issue = rig.github.create_issue(title="週の要約（人工）", body="", label="x")
+        store.save_global(state)
+    issue = rig.world.issues[state.weekly_issue]
+    rig.world.answer(issue.number, f"止めて {card}")
+    before = len(issue.comments)
+    rig.step()
+    return [comment.body for comment in issue.comments[before:] if comment.by_runner]
+
+
+@pytest.mark.parametrize("answer", ["1", "3"])
+def test_a_card_waiting_for_its_stages_can_be_stopped(rig: Rig, answer: str) -> None:
+    """台帳の版の検査などで待っている段の比較中のカードは、分析中と同じに止めて問う（T44）。「続ける」
+    で段の比較中へ戻り、「終える」で終わる。"""
+    _put_card(rig, CARD_ID, reasons=(None,))
+    _ledger(rig).unreachable = True
+    _waits(rig)
+    assert _stop_command(rig) == []
+    card = rig.card(CARD_ID)
+    assert (card["phase"], card["return_phase"]) == ("C13", "CT")
+    issue = rig.world.issue_for("HUMAN_CARD_STOP")
+    assert "CT 段の比較中" in issue.body
+    _ledger(rig).unreachable = False
+    rig.step()
+    assert not _spawned(rig, "run-stage")  # 止めている間は起動しない
+    rig.world.answer(issue.number, answer)
+    rig.step()
+    assert issue.closed
+    if answer == "3":
+        assert _phase(rig) == "CT" and len(_spawned(rig, "run-stage")) == 1
+    else:
+        assert _phase(rig) == "C14" and rig.card(CARD_ID)["outcome"] == "HUMAN_CARD_STOP"
+        assert not _spawned(rig, "run-stage")
+
+
+@pytest.mark.parametrize(
+    ("kind", "words"),
+    [("run-stage", "段"), ("write-stage-table", "表の作成"), ("report", "レポートの作り直し")],
+)
+def test_a_stage_process_is_not_stopped_by_the_card_command(
+    rig: Rig, kind: str, words: str
+) -> None:
+    """実行中の物は途中で止めない（分析中・事前スクリーニング中・計算の実行中と同じ）。"""
+    buildable = None if kind == "run-stage" else "STAGE_SAME_AS_OTHER"
+    _put_card(rig, CARD_ID, reasons=(buildable,))
+    rig.step()
+    if kind == "report":
+        rig.procs.finish("write-stage-table", 0)
+        rig.step()
+    (reply,) = _stop_command(rig)
+    assert reply.startswith(f"{CARD_ID} は段の比較の{words}が実行中。終わってからもう一度書く")
+    assert _phase(rig) == "CT" and not rig.procs.signals
+    assert _spawned(rig, kind)[0]["pid"] in rig.procs.alive_pids
 
 
 # --- 止まった時と、起動し直し（E6・E7） --------------------------------------------------------
