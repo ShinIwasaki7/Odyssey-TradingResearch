@@ -1776,18 +1776,18 @@ class Runner:
             if asked is None or parse_time(str(asked)) >= ctx.now:
                 return  # 頼んでから 1 歩は待つ（眠りの後の最初の歩で、頼む前に止まらない）
         minutes = int((ctx.now - since).total_seconds() // 60)
-        self._read_stale_history(ctx, number, status)
+        self._read_stall_history(ctx, number, status)
         self._merge_stalled(ctx, number, status, clock=clock, minutes=minutes, kind=kind, card=card)
         watch["stalled"] = True
 
-    def _read_stale_history(self, ctx: _Context, number: int, status: PullStatus) -> None:
-        """必須の検査に古い落ちが残る PR を止まりに入れる直前に、PR の出来事の歴史を読む（D33
-        第15.4節の 1。D52 の決定 45）。merge できると読めない PR には merge を頼まないので、頼む
-        直前の読み（`_request_merge`）が無く、閉じられたことがあると分からない。閉じられたことが
-        あれば番号を覚え（答え 2 は「時計だけ戻す」の文になる）、読めなければ「読めない」とだけ
-        issue に書く（答え 2 の文は変えない）。"""
-        stale = any(verdict is RequiredCheck.STALE_FAILURE for _, verdict in status.required)
-        if not stale or number in ctx.state.closed_seen_prs:
+    def _read_stall_history(self, ctx: _Context, number: int, status: PullStatus) -> None:
+        """merge できると読めない PR（必須の検査が待ち・実行中・一覧に無い・古い落ちが残る）を
+        止まりに入れる直前に、PR の出来事の歴史を読む（D33 第3.9節の v1.0 の注記の 1、第15.4節の
+        1。D52 の決定 45）。merge できると読めない PR には merge を頼まないので、頼む直前の読み
+        （`_request_merge`）が無く、閉じられたことがあると分からない。閉じられたことがあれば番号を
+        覚え（答え 2 は「時計だけ戻す」の文になる）、読めなければ「読めない」とだけ issue に書く
+        （答え 2 の文は変えない）。読むのは止まりに入れる（同じ止まりに追記する）1 歩だけ。"""
+        if status.mergeable or number in ctx.state.closed_seen_prs:
             return
         try:
             closed = self.ports.github.was_closed(number)

@@ -454,6 +454,53 @@ def test_a_pr_reopened_between_steps_is_not_asked_but_stops_after_30_minutes(
     assert issue.closed and "MERGE_STALLED" not in _reasons(rig) | _global_reasons(rig)
 
 
+@pytest.mark.parametrize(
+    ("required", "steps"),
+    [(PENDING, 19), (MISSING, STALL_STEPS)],
+    ids=["pending", "missing"],
+)
+@pytest.mark.parametrize("history", ["reopened", "unreadable"])
+def test_the_reason_for_not_asking_is_written_when_the_checks_are_not_ready(
+    rig: Rig,
+    monkeypatch: pytest.MonkeyPatch,
+    required: tuple[tuple[str, RequiredCheck], ...],
+    steps: int,
+    history: str,
+) -> None:
+    """必須の検査が待ち・実行中・一覧に無いまま止まる PR でも、閉じられたことがある・歴史を
+    読めないなら、頼まない理由を問いの背景に書く（D33 §3.9 の v1.0 の注記の 1）。歴史を読むのは
+    止まりに入れる 1 歩の 1 回だけ。答え 2 の文は、閉じられたことがあると分かったときだけ変える。"""
+    from tests.fixtures.research_runner import FakeGitHub
+    from tools.ops.hypothesis_cards.repo import ToolFailure
+
+    pull = _place(rig, "prereg")
+    pull.required = required
+    rig.github.close_pr(pull.number)
+    rig.world.reopen(pull.number)  # 1 歩の間に閉じて開き直された
+    reads: list[int] = []
+    known = FakeGitHub.was_closed
+
+    def was_closed(self: FakeGitHub, number: int) -> bool:
+        reads.append(number)
+        if history == "unreadable":
+            raise ToolFailure("gh api issues/events: 502")
+        return known(self, number)
+
+    monkeypatch.setattr(FakeGitHub, "was_closed", was_closed)
+    _steps(rig, steps - 1)
+    assert _stall_issues(rig) == [] and reads == []
+    _steps(rig, 3)  # 止まりに入れる 1 歩と、その後の 2 歩
+    (issue,) = _stall_issues(rig)
+    assert reads == [pull.number] and _calls(rig, pull.number) == []
+    assert "merge できると読めたか: 読めない" in issue.body
+    if history == "reopened":
+        assert "実行器は merge を頼まない: 閉じられたことがある PR" in issue.body
+        assert "2. 時計だけ戻す（この PR は実行器が merge しない。手で merge する）" in issue.body
+    else:
+        assert "実行器は merge を頼まない: PR の出来事の歴史を読めない" in issue.body
+        assert "2. 確かめ直して merge を頼み直す" in issue.body
+
+
 def test_a_pr_seen_closed_and_reopened_gets_the_stall_on_top_of_ci_failed(rig: Rig) -> None:
     """Voyager Research Engine が閉じたのを 1 歩の中で見た（カードは `CI_FAILED`）後に、
     人間が開き直した PR も、待ちの
