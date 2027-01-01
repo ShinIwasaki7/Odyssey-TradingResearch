@@ -82,6 +82,7 @@ from tools.ops.research_runner.ports import (
 from tools.ops.research_runner.repro import MANIFEST_FILE, OUTCOME_FILE, REPRO_JOB_FLOOR
 from tools.ops.research_runner.runner import CloudPorts, Paths, Ports, Runner
 from tools.ops.research_runner.screening import SCREENING_CONFIG_PATH
+from tools.ops.research_runner.stage_runs import LEDGER_SWITCHES
 from tools.ops.research_runner.state import CardState, GlobalState, StateStore, format_time
 from tools.ops.research_runner.store import VersionStores
 from tools.ops.runner_ci.cli import run_checks
@@ -331,6 +332,8 @@ class World:
         self.rule_results_broken = False
         #: AWS の再現の仕事が版のフォルダを書き戻していたころ（PR #405 の前）とみなすコミット。
         self.before_repro_floor: set[str] = set()
+        #: 試行台帳の今の版の行を読めないプログラム（切り替えの前）とみなすコミット。
+        self.before_stage_floor: set[str] = set()
         #: コミット → 偽の git が答える要約値（無ければ `SOURCE`）。
         self.sources: dict[str, SourceDigests] = {}
         #: 再現の worktree の名前 → コミット。作れない・消せないときの理由の文（`None` はできる）。
@@ -532,6 +535,8 @@ class FakeGit:
     def is_ancestor(self, ancestor: str, descendant: str) -> bool:
         if ancestor == REPRO_JOB_FLOOR:
             return descendant not in self.world.before_repro_floor
+        if ancestor in {switch.commit for switch in LEDGER_SWITCHES}:
+            return descendant not in self.world.before_stage_floor
         if descendant not in self.world.commits:
             return False
         return ancestor in self.world.ancestors(descendant)
@@ -755,6 +760,8 @@ class FakeProcs:
     world: World
     alive_pids: set[int] = field(default_factory=set)
     leaders: set[int] = field(default_factory=set)
+    #: 先頭のプロセスが消えた後も、子が残っている組。
+    orphans: set[int] = field(default_factory=set)
     signals: list[tuple[int, int]] = field(default_factory=list)
     spawned: dict[str, dict[str, Any]] = field(default_factory=dict)
     pids: itertools.count[int] = field(default_factory=lambda: itertools.count(5000))
@@ -764,6 +771,9 @@ class FakeProcs:
 
     def is_group_leader(self, pid: int) -> bool:
         return pid in self.leaders
+
+    def group_alive(self, group: int) -> bool:
+        return group in self.alive_pids or group in self.orphans
 
     def signal_group(self, group: int, signal: int) -> None:
         import signal as signals
@@ -789,6 +799,8 @@ class FakeProcs:
         (state_dir / "pid.txt").write_text(f"{pid}\n", encoding="utf-8")
         parts = list(command)
         subcommand = parts[5] if len(parts) > 5 and parts[3] == "odyssey-fx" else parts[0]
+        if "tools.ops.hypothesis_cards" in parts:  # 段と表（D45 §22）
+            subcommand = parts[parts.index("tools.ops.hypothesis_cards") + 1]
         self.spawned[f"{subcommand}:{pid}"] = {
             "pid": pid,
             "command": parts,

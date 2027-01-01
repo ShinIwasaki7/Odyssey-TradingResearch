@@ -62,6 +62,7 @@ from tools.ops.research_runner.ports import (
 )
 from tools.ops.research_runner.repro import WORKTREE_PREFIX
 from tools.ops.research_runner.resources import free_memory_from_vm_stat
+from tools.ops.research_runner.stage_runs import STAGE_WORKTREE_PREFIX
 from tools.ops.research_runner.state import parse_time
 from tools.ops.runner_ci.model import GitSnapshot
 
@@ -335,13 +336,13 @@ class LocalGit:
             _ok(completed, "git worktree remove")
 
     def _check_repro_path(self, path: Path) -> None:
-        """再現の worktree の保存先と名前だけを受け付ける（ほかの worktree に触れない）。"""
+        """再現と段の worktree の保存先と名前だけを受け付ける（ほかの worktree に触れない）。"""
         if (
             path.parent != self.exec_worktree.parent
-            or not path.name.startswith(WORKTREE_PREFIX)
+            or not path.name.startswith((WORKTREE_PREFIX, STAGE_WORKTREE_PREFIX))
             or path.is_symlink()
         ):
-            raise ToolFailure(f"再現の worktree の場所でない: {path}")
+            raise ToolFailure(f"再現か段の worktree の場所でない: {path}")
 
     def _registered(self, path: Path) -> bool:
         """`path` がこのリポジトリの worktree として登録されているか（ただのフォルダなら `False`。
@@ -939,6 +940,15 @@ class LocalProcesses:
             return os.getpgid(pid) == pid
         except ProcessLookupError:
             return False
+
+    def group_alive(self, group: int) -> bool:
+        try:
+            os.killpg(group, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        return True
 
     def signal_group(self, group: int, signal: int) -> None:
         try:

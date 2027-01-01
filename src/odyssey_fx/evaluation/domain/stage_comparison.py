@@ -144,12 +144,21 @@ class UnavailableReason(Enum):
     STOPPED_MIDWAY = "STOPPED_MIDWAY"
     #: 結果のファイルはあるが、合う終わりの行が試行台帳に無い。
     RESULT_NOT_RECORDED = "RESULT_NOT_RECORDED"
+    #: 段の自動の起動を、人間が設定で止めている間に、起動する番が来た（D45 §22）。
+    TURNED_OFF = "TURNED_OFF"
+    #: 段の失敗が続いたので、段の起動を止めて人間に問うている間に、起動する番が来た（D45 §22）。
+    LAUNCH_HALTED = "LAUNCH_HALTED"
+    #: 最初の版のコミットのプログラムで実行できない（main の履歴に無い・未コミットの変更があった・
+    #: 段のコマンドを含まない。D45 §22）。
+    PROGRAM_UNAVAILABLE = "PROGRAM_UNAVAILABLE"
+    #: ツールの失敗で、台帳の始めの行も結果のファイルも無い（D45 §22）。
+    TOOL_FAILED = "TOOL_FAILED"
 
 
 #: 表を作る者が「出せない」と書ける理由（`CALCULATION_FAILED` は、結果のファイルだけから決める）。
 DECLARABLE_REASONS: Final = frozenset(
     {item.value for item in StageRefusalReason}
-    | {UnavailableReason.STOPPED_MIDWAY.value, UnavailableReason.RESULT_NOT_RECORDED.value}
+    | ({item.value for item in UnavailableReason} - {UnavailableReason.CALCULATION_FAILED.value})
 )
 
 

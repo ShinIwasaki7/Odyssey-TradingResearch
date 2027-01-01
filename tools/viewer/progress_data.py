@@ -113,6 +113,8 @@ _BAND_OF: Final[Mapping[CardPhase, int]] = {
     CardPhase.C4: 1,
     CardPhase.C5: 1,
     CardPhase.C6: 2,
+    # 段の比較（D45 §7.2・§22）は、版 1 の記録の後・分析の前なので「記録・分析」に数える。
+    CardPhase.CT: 2,
     CardPhase.C7: 2,
     CardPhase.C8: 2,
     CardPhase.C9: 2,
@@ -400,6 +402,8 @@ class RunnerSummary:
     intake: tuple[Intake, ...]
     #: 枠と上限の設定を読めなかったときの 1 文（読めれば `None`）。
     settings_problem: str | None
+    #: 段の比較の段の起動を止めている理由（範囲「段の起動」。D45 §22）。
+    stage_launch_reasons: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -768,6 +772,7 @@ def collect(paths: Paths, now: datetime, book: SeenBook | None) -> tuple[Snapsho
         aws_machines_max=machines_max,
         intake=intake,
         settings_problem=problem,
+        stage_launch_reasons=tuple(sorted({item.reason for item in state.stage_launch_reasons()})),
     )
     known = {item.card_id for item in waiting}
     queue_rows = tuple(waiting + [item for item in queue if item.card_id not in known])

@@ -104,7 +104,12 @@ _CAPPED_AI_CARD: Final = "a-20261213-session-break"
 #: カード（D43 §9 の決定 16・17）。
 _STOPPED_CARD: Final = ("a-20261211-swing-retest", "ai", "GBPUSD")
 #: その場合の全体の止まりの理由と、カードの止まりの理由（どれも架空の状態。言葉を見るため）。
-_DEMO_GLOBAL_REASONS: Final = ("SAME_FAILURE_TWICE", "USAGE_LIMIT", "CLOUD_BUDGET")
+_DEMO_GLOBAL_REASONS: Final = (
+    "SAME_FAILURE_TWICE",
+    "USAGE_LIMIT",
+    "CLOUD_BUDGET",
+    "STAGE_FAILED_TWICE",
+)
 _DEMO_CARD_REASONS: Final = ("HUMAN_CARD_STOP",)
 
 #: 架空の計算機の設定（D43 §7.2 の箱を出すため、架空の研究の保存先を書く）。単価は 1 時間

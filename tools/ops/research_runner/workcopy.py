@@ -105,6 +105,8 @@ RESULT_MANIFEST_DIR: Final = "mirrored_results"
 _VERSION_OBJECT: Final = re.compile(r"runs/experiments/[^/]+/v[1-9][0-9]*/.+")
 #: 最終検証の前の試みの退避（Mac に残す。写さない。D37 第0.1節 31 の A、D40 §4.1）。
 _FINAL_ATTEMPTS: Final = re.compile(r"runs/experiments/[^/]+/v[1-9][0-9]*/final/[^/]+/attempts/.+")
+#: 実行中の段の作業用のフォルダ（終わったら消える。写さない。D45 §22）。
+_STAGE_WORK: Final = re.compile(r"runs/experiments/[^/]+/v[1-9][0-9]*/stages/\.work-[^/]*/.+")
 
 
 class BindingConflict(Exception):
@@ -389,12 +391,14 @@ def mirror_bindings(local: LocalStore, remote: ObjectStore, manifest: Path) -> t
 
 def is_result_object(key: str) -> bool:
     """層 2 が写す物か（版のディレクトリの下の物のうち、束縛の記録（層 1）・`console.log`・最終
-    検証の前の試みの退避 `final/<実行>/attempts/` を除く。D40 §4.1・§4.2.1）。"""
+    検証の前の試みの退避 `final/<実行>/attempts/`・実行中の段の作業用のフォルダ `stages/.work-*/`
+    を除く。D40 §4.1・§4.2.1、D45 §22）。"""
     return (
         _VERSION_OBJECT.fullmatch(key) is not None
         and not is_binding_record(key)
         and Path(key).name not in NEVER_REFLECTED
         and _FINAL_ATTEMPTS.fullmatch(key) is None
+        and _STAGE_WORK.fullmatch(key) is None
     )
 
 

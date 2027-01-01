@@ -21,7 +21,8 @@
    本体の CI が実行中の間は、その落ちをまだ読まない（D33 第15節。`adapters.checks_from_rollup`）。
    main の全部のテストが落ちている（止まり `MAIN_CI_FAILED`）・結果が古い・無い・読めない間は、
    merge を頼まない（D33 第14節。1 歩の初めに `_watch_main_ci` が読む）。
-6. 空き（スロット）を、起動待ち（C3）→ 審査の予約 → 最終検証の予約 → 再現の予約 の順に渡す
+6. 空き（スロット）を、起動待ち（C3）→ 段の比較（CT。D45 §22）→ 審査の予約 → 最終検証の予約 →
+   再現の予約 の順に渡す
    （起動の前の検査。D25 §4.4・§4.5）。再現だけは、元の計算と同じコミットの別の worktree
    （AWS では仕事のコミット）で実行する（D56）。使い終わった worktree は 1 歩ごとに片づける。
 7. 取り出し（D25 §3.6）、発想役（§3.7）、週の要約（§7）。取り出しと発想役の起動は、口ごとの
@@ -164,7 +165,11 @@ from tools.ops.research_runner.cloud_tidy import (
     repro_prefix,
     run_prefix,
 )
-from tools.ops.research_runner.commands import unlisted_command
+from tools.ops.research_runner.commands import (
+    run_stage_command,
+    stage_table_command,
+    unlisted_command,
+)
 from tools.ops.research_runner.compute import (
     PLACE_AUTO,
     PLACE_AWS,
@@ -282,6 +287,7 @@ from tools.ops.research_runner.ports import (
     Checks,
     Clock,
     CommandNotAllowed,
+    CommitMissing,
     Evaluation,
     FigureOutput,
     GateCheck,
@@ -353,6 +359,7 @@ from tools.ops.research_runner.resources import (
     estimate_seconds,
     plan_slots,
     screening_estimate_seconds,
+    stage_estimate_seconds,
 )
 from tools.ops.research_runner.runs import MODE_ARGUMENT, move_attempt, read_file, read_run
 from tools.ops.research_runner.screening import (
@@ -372,6 +379,33 @@ from tools.ops.research_runner.screening import (
     read_measure,
     read_outcome,
     settings_at,
+)
+from tools.ops.research_runner.stage_runs import (
+    LEDGER_SWITCHES,
+    LOCKED,
+    NOT_BUILDABLE,
+    RESULT,
+    STAGE_SETTINGS_PATH,
+    STAGE_WORKTREE_PREFIX,
+    TABLE_DROPPED,
+    TABLE_REPORT,
+    TABLE_WAITING,
+    TABLE_WRITTEN,
+    UNAVAILABLE,
+    CardStages,
+    LaunchStreak,
+    ListedStage,
+    StageEntry,
+    StageStore,
+    clean_work_folders,
+    declared_reason,
+    executed_variants,
+    launch_enabled,
+    ledger_version,
+    listed_stages,
+    read_output,
+    result_file,
+    stage_rows,
 )
 from tools.ops.research_runner.state import (
     FAIL_CI,
@@ -427,6 +461,8 @@ from tools.ops.research_runner.texts import (
     SCREENING_NOTICE_TITLE,
     SCREENING_STUCK_NOTICE_INTRO,
     SCREENING_STUCK_NOTICE_TITLE,
+    STAGE_NOTICE_INTRO,
+    STAGE_NOTICE_TITLE,
     STOP_LABEL,
     STRAY_TITLE,
     WEEKLY_LABEL,
@@ -467,6 +503,7 @@ from tools.ops.research_runner.texts import (
     repro_take_refused,
     screening_notice_line,
     since_line,
+    stage_notice_line,
     stall_lines,
     stall_question,
     stray_body,
@@ -557,6 +594,15 @@ _TERMINAL: Final = frozenset({CardPhase.C14.name})
 #: （`Runner._keeps_phase`。D46 §8.3: C13 に入ったカードの事前スクリーニングのプロセスは
 #: 実行中でない）。
 _RUNNING_PHASES: Final = frozenset({CardPhase.C4, CardPhase.C5, CardPhase.C13})
+#: 段の比較の処理の名前（カードの `procs` の鍵。D45 §22）: 段 1 つ・表・レポートの作り直し。
+_STAGE: Final = "stage"
+_STAGE_TABLE: Final = "stage_table"
+_STAGE_REPORT: Final = "stage_report"
+_STAGE_PROCS: Final = (_STAGE, _STAGE_TABLE, _STAGE_REPORT)
+#: 段 1 つの見込みのディスクの量（試行いくつ分か）。D45 §8.2 の見込み（約 5〜11 GB）の大きい側。
+_STAGE_DISK_TRIALS: Final = 3
+#: 表とレポートの作り直しの時間の上限（秒）。
+_STAGE_TABLE_LIMIT_SECONDS: Final = 2 * 3600
 #: 取り出しの数え・振り分けの入口に数える段（起動の前。事前スクリーニングの 2 つを含む。D46 §8.2）。
 _ENTRANCE_PHASES: Final = frozenset(
     {CardPhase.C1, CardPhase.C2, CardPhase.CS1, CardPhase.CS2, CardPhase.C3}
@@ -685,6 +731,10 @@ class Paths:
         """再現だけの worktree（元の計算と同じコミット。実行用の worktree と並ぶ場所。
         D56 §4.2）。"""
         return self.exec_worktree.parent / f"{WORKTREE_PREFIX}{card_id}"
+
+    def stage_worktree(self, card_id: str) -> Path:
+        """段だけの worktree（最初の版と同じコミット。D45 §22 の 12）。"""
+        return self.exec_worktree.parent / f"{STAGE_WORKTREE_PREFIX}{card_id}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -832,6 +882,8 @@ class Runner:
         self.figures = FigureStore(paths.figures_dir)
         #: 比較の基準の記録（D45 §5.2 の表 2-B、実装 A-2）。
         self.baselines = BaselineStore(paths.state_dir / "baselines")
+        #: 段の比較の、段ごとの状態と失敗の数え（D45 §22）。
+        self.stage_store = StageStore(paths.state_dir / "stages")
         #: 研究ポリシーの現行の版の下限（仮置き 10。テストだけが変える）。
         self.policy_floor = POLICY_FLOOR
 
@@ -898,6 +950,7 @@ class Runner:
             self._merge_checks,
             self._sweep_repro_worktrees,
             self._tidy,
+            self._stage_upkeep,
             self._schedule,
             self._cloud_strays,
             self._baseline_upkeep,
@@ -1961,7 +2014,7 @@ class Runner:
     def _keeps_phase(self, ctx: _Context, card: CardState) -> bool:
         """理由が足されても段を変えないか: run の実行中・一時停止・停止中と、事前スクリーニングの
         プロセスがまだ実行中の事前スクリーニング中（終わった後の扱いでツールの失敗になったなら
-        C13 へ入れる）。"""
+        C13 へ入れる）。段の比較中（CT）も、段か表のプロセスが実行中の間は変えない。"""
         phase = _phase(card)
         if phase is CardPhase.CS2:
             proc = card.procs.get("screening")
@@ -1969,6 +2022,12 @@ class Runner:
                 isinstance(proc, dict)
                 and self._proc_exit(ctx, proc) is None
                 and self._proc_alive(ctx, proc)
+            )
+        if phase is CardPhase.CT:
+            return any(
+                self._proc_exit(ctx, proc) is None and self._proc_alive(ctx, proc)
+                for name, proc in card.procs.items()
+                if name in _STAGE_PROCS
             )
         return phase in _RUNNING_PHASES
 
@@ -2161,6 +2220,8 @@ class Runner:
             ctx.state.clear_failures()
         elif action is Action.RESET_REJECTS:
             ctx.state.reject_streak = 0
+        elif action is Action.RESET_STAGE_FAILURES:
+            self.stage_store.save_streak(LaunchStreak())
         elif action is Action.RECHECK_DISK:
             # 起動の前の検査と同じ式で確かめる（D32 の仮置き 19）。
             if not self._disk_enough_for_head(ctx):
@@ -2526,6 +2587,7 @@ class Runner:
             CardPhase.C3: self._c3_waiting,
             CardPhase.C4: self._c4_running,
             CardPhase.C5: self._c5_paused,
+            CardPhase.CT: self._ct_stages,
             CardPhase.C7: self._c7_analysis,
             CardPhase.C8: self._c8_report,
             CardPhase.C9: self._c9_verify,
@@ -3835,6 +3897,643 @@ class Runner:
             self._run_failed(ctx, card, "一時停止の間に外から終了された")
 
     # C6 記録 PR 待ち（T13〜T15）は `_exec_flow` が進める。
+
+    # CT 段の比較中（D45 §7.2 の表 2-A・§22）
+    #
+    # 版 1 の実行記録が main に入った後・分析の前に、段を番号の順に 1 つずつ実行し、全部決まったら
+    # 表を作って最初の版のレポートを作り直す。段の失敗ではカードも全体も止めない。段ごとの状態は
+    # `stage_runs.StageStore`（カードの状態のファイルとは別）、動いているプロセスはカードの `procs`
+    # （枠・終わらせ方・再起動の照合は、ほかの処理と同じ）。
+
+    def _phase_after_record(self, ctx: _Context, card: CardState) -> CardPhase:
+        """版の実行記録が main に入った後の段（段の一覧のあるカードの版 1 だけが CT へ進む）。"""
+        if card.version >= 3:
+            return CardPhase.C8
+        if card.version != 1:
+            return CardPhase.C7
+        try:
+            return CardPhase.CT if self._listed_stages(ctx, card) else CardPhase.C7
+        except ToolFailure:
+            return CardPhase.CT  # 一覧を読めない: 段の比較の段で読み直す（黙って飛ばさない）
+
+    def _listed_stages(self, ctx: _Context, card: CardState) -> tuple[ListedStage, ...]:
+        return listed_stages(self._view(ctx), card.card_id)
+
+    def _stage_record(self, ctx: _Context, card: CardState) -> CardStages | None:
+        """段ごとの状態（無ければ、事前登録の記録の一覧から作る。段が無ければ `None`）。"""
+        record = self.stage_store.load(card.card_id)
+        if record is not None:
+            return record
+        listed = self._listed_stages(ctx, card)
+        if not listed:
+            return None
+        record = CardStages(
+            card=card.card_id,
+            stages={
+                str(item.number): StageEntry(
+                    item.strategy_id, settled=None if item.buildable else NOT_BUILDABLE
+                )
+                for item in listed
+            },
+        )
+        self.stage_store.save(record)
+        return record
+
+    def _ct_stages(self, ctx: _Context, card: CardState) -> None:
+        """段と表の終わりを拾い、起動しない段を決め、全部決まったら分析へ進む。起動は `_schedule` が
+        空きを渡したとき（`_launch_stage`）。読めない・書けないときは、カードを止めずに次の 1 歩で
+        やり直し、続けば知らせる。"""
+        try:
+            record = self._stage_record(ctx, card)
+            if record is None:
+                card.phase = CardPhase.C7.name
+                return
+            if self._poll_stage(ctx, card, record) or self._poll_stage_table(ctx, card, record):
+                return  # 実行中
+            if not self._stopped(ctx):
+                self._settle_stages(ctx, card, record)
+        except (ToolFailure, OSError) as exc:
+            ctx.notes.append(
+                f"{card.card_id}: 段の比較を進められない（次の 1 歩でやり直す）: {exc}"
+            )
+            self._stage_stuck(ctx, card)
+            return
+        if record.done:
+            card.checks.pop("stage_waiting_since", None)
+            card.phase = CardPhase.C7.name
+
+    def _notice_stage(self, ctx: _Context, card: CardState, *, key: str, what: str) -> None:
+        """答えの要らない知らせの issue に 1 行書く（書けなければ次の 1 歩でやり直す）。"""
+        try:
+            self._notice_once(
+                name="stages",
+                title=STAGE_NOTICE_TITLE,
+                intro=STAGE_NOTICE_INTRO,
+                key=f"{card.card_id}:{key}",
+                line=stage_notice_line(card=card.card_id, what=what, at=format_time(ctx.now)),
+            )
+        except ToolFailure as exc:
+            ctx.notes.append(
+                f"{card.card_id}: 段の比較の知らせを書けない（次の 1 歩でやり直す）: {exc}"
+            )
+
+    def _stage_stuck(self, ctx: _Context, card: CardState) -> None:
+        """段を進められない歩が `WAIT_NOTICE_AFTER` 以上続いたら、1 回だけ知らせる。続き始めた時刻は
+        カードの `checks` に置く（段ごとの状態のファイルを読めないときも数えられるように）。"""
+        since = str(card.checks.setdefault("stage_waiting_since", format_time(ctx.now)))
+        if ctx.now - parse_time(since) >= WAIT_NOTICE_AFTER:
+            self._notice_stage(
+                ctx, card, key=f"waiting:{since}", what=f"{since} から、段の比較を進められない"
+            )
+
+    def _stage_wait(self, ctx: _Context, card: CardState, why: str) -> None:
+        ctx.notes.append(f"{card.card_id}: 段の比較の起動を待つ（{why}）")
+        self._stage_stuck(ctx, card)
+
+    # 段の終わり（表 2-A の E4・E5・E6）
+
+    def _stage_over_limit(
+        self, ctx: _Context, card: CardState, proc: dict[str, Any], limit: int
+    ) -> None:
+        """時間の上限を超えたら、プロセスの組を止める（事前スクリーニングと同じ合図）。止まったことを
+        確かめるまでは、実行中のまま。"""
+        if proc.get("stopping_since"):
+            if ctx.now - parse_time(str(proc["stopping_since"])) >= WAIT_NOTICE_AFTER:
+                self._notice_stage(
+                    ctx,
+                    card,
+                    key=f"stopping:{proc['started_at']}",
+                    what="時間の上限を超えて止めた処理が、2 時間たっても終わらない",
+                )
+            return
+        if (ctx.now - parse_time(str(proc["started_at"]))).total_seconds() <= limit:
+            return
+        pid = self._proc_pid(proc)
+        if pid is not None and self.ports.procs.group_alive(pid):
+            self.ports.procs.signal_group(pid, signal.SIGTERM)
+            self.ports.procs.signal_group(pid, signal.SIGCONT)
+        proc["stopping_since"] = format_time(ctx.now)
+        ctx.notes.append(f"{card.card_id}: 段の比較の処理が時間の上限を超えたので止めた")
+
+    def _stage_proc_running(self, ctx: _Context, card: CardState, proc: dict[str, Any]) -> bool:
+        """処理か、その組の子が残っているか（残っていれば時間の上限も見る）。"""
+        pid = self._proc_pid(proc)
+        code = self._proc_exit(ctx, proc)
+        if pid is None:
+            running = code is None and self._proc_alive(ctx, proc)
+        else:
+            self._proc_alive(ctx, proc)  # 自分の子なら、終わったプロセスを回収する
+            running = self.ports.procs.group_alive(pid)
+        if running and code is None:
+            self._stage_over_limit(ctx, card, proc, int(proc["limit_seconds"]))
+        return running
+
+    def _poll_stage(self, ctx: _Context, card: CardState, record: CardStages) -> bool:
+        """実行中の段の終わりを拾う（まだ実行中なら `True`）。"""
+        proc = card.procs.get(_STAGE)
+        if proc is None:
+            for entry in record.stages.values():
+                if entry.launched and entry.settled is None:
+                    # 起動の印の後、プロセスの記録の前に止まった: 何も起動していないので待ちに戻す。
+                    entry.launched = False
+            return False
+        entry = record.stages[str(proc[_STAGE])]
+        if entry.settled is not None:
+            card.procs.pop(_STAGE)  # 決着を書いた後、印を消す前に止まった
+            return False
+        if self._stage_proc_running(ctx, card, proc):
+            return True
+        code = self._proc_exit(ctx, proc)
+        if code == LOCKED:
+            # 最初の版のロックをほかの処理が持っている: 何も書いていない。失敗に数えず待つ
+            # （作業用のフォルダは、ロックを持つ処理の物かもしれないので触らない）。
+            entry.launched = False
+            record.retry_after = format_time(ctx.now + LOCKED_WAIT)
+            self.stage_store.save(record)
+            card.procs.pop(_STAGE)
+            return False
+        self._finish_stage(ctx, card, record, entry, proc, code)
+        card.procs.pop(_STAGE)
+        return False
+
+    def _finish_stage(
+        self,
+        ctx: _Context,
+        card: CardState,
+        record: CardStages,
+        entry: StageEntry,
+        proc: Mapping[str, Any],
+        code: int | None,
+    ) -> None:
+        """終わった段を決める。やり直さない（仮決定 4）。計算の前に断られた段は失敗に数えない。"""
+        number = int(proc[_STAGE])
+        output = read_output(Path(str(proc["state_dir"])))
+        found = result_file(self.paths.version_dir(card.experiment, 1), number)
+        entry.exit_code, entry.ended_at = code, format_time(ctx.now)
+        entry.seconds = output.seconds
+        entry.result_bytes = None if found is None else found.stat().st_size
+        failure: str | None = None
+        if code == 0 and found is not None:
+            entry.settled = RESULT
+        elif code == 1 and output.not_buildable:
+            entry.settled = NOT_BUILDABLE
+        elif found is not None:
+            entry.settled = RESULT
+            failure = "計算が失敗した" if code == 1 else "結果のファイルの後に止まった"
+        else:
+            entry.settled = UNAVAILABLE
+            if code == 1 and output.reason is not None:
+                entry.reason = output.reason
+            else:
+                entry.reason = "TOOL_FAILED"
+                if proc.get("stopping_since"):
+                    failure = "時間の上限を超えた"
+                elif code is None:
+                    failure = "途中で消えた"
+                else:
+                    failure = f"結果のファイルが無い（終了コード {code}）"
+        self._count_stage_end(card, failure, succeeded=entry.settled == RESULT and failure is None)
+        record.unclean = True
+        self.stage_store.save(record)
+        self._clean_stage_work(ctx, card, record)
+        self.events.add(
+            ctx.now,
+            "stage_ended",
+            card=card.card_id,
+            stage=number,
+            settled=entry.settled,
+            reason=entry.reason,
+            failure=failure,
+            exit_code=code,
+            seconds=entry.seconds,
+            result_bytes=entry.result_bytes,
+        )
+        ctx.notes.append(
+            f"{card.card_id}: 段 {number} が終わった（{failure or entry.reason or entry.settled}）"
+        )
+
+    def _count_stage_end(self, card: CardState, failure: str | None, *, succeeded: bool) -> None:
+        """段の失敗の数え（仮決定 11）: 同じ理由の失敗のカードを並べ、成功したら空に戻す。決着を
+        保存する前に書く（書いた後に止まっても、同じカードは 1 回しか数えない）。"""
+        streak = self.stage_store.streak()
+        if failure is not None:
+            streak.fail(card.card_id, failure)
+        elif succeeded:
+            streak = LaunchStreak()
+        else:
+            return
+        self.stage_store.save_streak(streak)
+
+    def _clean_stage_work(self, ctx: _Context, card: CardState, record: CardStages) -> None:
+        """止まった段の作業用のフォルダを消す（プロセスの組が消えた後だけに呼ぶ。仮決定 26）。
+        消せなければ残して知らせ、次の 1 歩でまた試す（`_stage_upkeep`）。"""
+        version_dir = self.paths.version_dir(card.experiment, 1)
+        try:
+            clean_work_folders(self.paths.repo, version_dir)
+        except OSError as exc:
+            ctx.notes.append(
+                f"{card.card_id}: 段の作業用のフォルダを消せない（残した。次の 1 歩）: {exc}"
+            )
+            self._notice_stage(
+                ctx, card, key="unclean", what="止まった段の作業用のフォルダを消せない（残した）"
+            )
+            return
+        record.unclean = False
+        self.stage_store.save(record)
+
+    def _stage_card_ended(self, ctx: _Context, card: CardState) -> None:
+        """段の途中で「このカードを終える」になった（表 2-A の E7。プロセスは終わっている）: 段の
+        作業用のフォルダを片づける印を付ける。表は書かない。"""
+        if _STAGE not in card.procs:
+            return
+        try:
+            record = self.stage_store.load(card.card_id)
+            if record is not None:
+                record.unclean = True
+                self.stage_store.save(record)
+        except (ToolFailure, OSError) as exc:
+            # カードの終わりは止めない（作業用のフォルダは残る）。
+            ctx.notes.append(f"{card.card_id}: 段の片づけの印を残せない: {exc}")
+
+    def _stage_upkeep(self, ctx: _Context) -> None:
+        """段の失敗が 2 枚のカードで続いたら段の起動を止めて問い、消せなかった作業用のフォルダを
+        また試す（1 歩に 1 回。起動の前）。"""
+        for card in self._ordered(ctx):
+            if _STAGE in card.procs:
+                continue
+            try:
+                record = self.stage_store.load(card.card_id)
+                if record is not None and record.unclean:
+                    self._clean_stage_work(ctx, card, record)
+            except (ToolFailure, OSError) as exc:
+                ctx.notes.append(f"{card.card_id}: 段の片づけを続けられない: {exc}")
+        streak = self.stage_store.streak()
+        if streak.over and ctx.state.find_reason("STAGE_FAILED_TWICE") is None:
+            lines = [f"失敗の理由: {streak.reason}", f"カード: {'、'.join(streak.cards)}"]
+            self._stop_global(ctx, "STAGE_FAILED_TWICE", "・".join(lines), appendix=lines)
+
+    def _stage_tree_wanted(self, card: CardState) -> bool:
+        """段の worktree を残すか（段が実行中か、まだ決まっていない段がある間だけ残す）。"""
+        if _STAGE in card.procs:
+            return True
+        stage = _release_phase(card) if _phase(card) is CardPhase.C13 else _phase(card)
+        if stage is not CardPhase.CT:
+            return False
+        try:
+            record = self.stage_store.load(card.card_id)
+        except ToolFailure:
+            return True  # 状態を読めない: 消さない
+        return record is not None and not record.all_settled
+
+    def _stage_halted(self, ctx: _Context) -> bool:
+        return bool(ctx.state.stage_launch_reasons()) or self.stage_store.streak().over
+
+    # 起動しない段を決める
+
+    def _settle_stages(self, ctx: _Context, card: CardState, record: CardStages) -> None:
+        """まだ起動していない段のうち、起動しないと分かる物を決める（台帳にも費用にも触れない）。"""
+        if record.done:
+            return
+        place = self._place(ctx, card)
+        if place is None:
+            self._stage_wait(ctx, card, "場所の記録を読めない")
+            return
+        if place == PLACE_AWS:
+            # 環境のハッシュ値に OS と CPU が入るので、Mac で実行しても最初の版と比べられない。版の
+            # 記録は研究の保存先にあり、Mac では表も作れない（AWS で起動する PR が入るまで）。
+            record.table = TABLE_DROPPED
+            self._drop_stages(ctx, card, record, "PROGRAM_DIFFERS")
+            return
+        if record.all_settled:
+            return
+        version_dir = self.paths.version_dir(card.experiment, 1)
+        for key, entry in record.stages.items():
+            if entry.settled is None and result_file(version_dir, int(key)) is not None:
+                entry.settled = RESULT  # 手で実行した段など: 上書きも、やり直しもしない（仮決定 4）
+                self.stage_store.save(record)
+        if record.all_settled:
+            return
+        if self._stage_halted(ctx):
+            self._drop_stages(ctx, card, record, "LAUNCH_HALTED")
+            return
+        if self._stages_enabled(ctx, card) is False:
+            self._drop_stages(ctx, card, record, "TURNED_OFF")
+            return
+        origin = read_origin(self._cloud_version_dir(card, 1).read(OUTCOME_FILE))
+        if (problem := self._stage_commit_problem(ctx, origin, record.commit)) is not None:
+            ctx.notes.append(f"{card.card_id}: 段を実行できない: {problem}")
+            self._drop_stages(ctx, card, record, "PROGRAM_UNAVAILABLE")
+            return
+        if record.commit != origin.commit:
+            record.commit = origin.commit
+            self.stage_store.save(record)
+
+    def _stages_enabled(self, ctx: _Context, card: CardState) -> bool | None:
+        """段の自動の起動の設定（読めなければ `None` = 起動せずに待ち、知らせる）。"""
+        view = self._view(ctx)
+        try:
+            return launch_enabled(view)
+        except ToolFailure as exc:
+            raw = view.read(STAGE_SETTINGS_PATH) or b""
+            self._notice_stage(
+                ctx, card, key=f"settings:{_sha(raw)}", what=f"段の起動の設定を読めない（{exc}）"
+            )
+            self._stage_wait(ctx, card, str(exc))
+            return None
+
+    def _drop_stages(
+        self, ctx: _Context, card: CardState, record: CardStages, identifier: str
+    ) -> None:
+        """まだ起動していない段を全部「出せない」に決める（失敗に数えない）。"""
+        dropped = [key for key, entry in record.stages.items() if entry.settled is None]
+        for key in dropped:
+            record.stages[key].settled = UNAVAILABLE
+            record.stages[key].reason = identifier
+            record.stages[key].ended_at = format_time(ctx.now)
+        self.stage_store.save(record)
+        self.events.add(
+            ctx.now, "stages_not_launched", card=card.card_id, stages=dropped, reason=identifier
+        )
+        ctx.notes.append(f"{card.card_id}: 段 {'・'.join(dropped)} は出せない（{identifier}）")
+
+    def _ledger_floor(self, ctx: _Context) -> str:
+        """main の試行台帳の行を全部読める最初のコミット（台帳の版の切り替えの並びの最後）。main の
+        版が並びに無ければ `ToolFailure`（起動せずに待つ。並びに 1 行足すまで）。"""
+        latest = LEDGER_SWITCHES[-1]
+        version = ledger_version(self._view(ctx))
+        if version != latest.version:
+            raise ToolFailure(
+                f"main の試行台帳の行の形の版 {version} の切り替えのコミットが、並び"
+                "（stage_runs.py の LEDGER_SWITCHES）に無い"
+            )
+        return latest.commit
+
+    def _stage_commit_problem(
+        self, ctx: _Context, origin: Origin, checked: str | None
+    ) -> str | None:
+        """最初の版のコミットで段を実行できない理由（できるなら `None`。仮決定 12）。`checked` は、
+        もう要約値まで確かめたコミット（台帳の版だけは、途中で切り替わりうるので毎回確かめる）。"""
+        git = self.ports.git
+        if origin.dirty:
+            return "最初の版の記録に、未コミットの変更があった印がある"
+        if origin.commit is None or not origin.commit_ok:
+            return "最初の版の記録のコミットが 40 桁の識別子でない"
+        try:
+            if not git.is_ancestor_checked(self._ledger_floor(ctx), origin.commit):
+                return "最初の版のコミットが、今の試行台帳を読める段のコマンドを含まない"
+        except CommitMissing:
+            return "最初の版のコミットが手元の履歴に無い"
+        if origin.commit == checked:
+            return None
+        if not git.is_ancestor_checked(origin.commit, ctx.origin):
+            return "最初の版のコミットが main の履歴に無い"
+        digests = git.source_digests(origin.commit)
+        if (digests.code, digests.lock) != (origin.code_digest, origin.lock_digest):
+            return "最初の版のコミットのプログラムか依存の要約値が、記録と違う"
+        return None
+
+    # 台帳の版の検査（人間の決定 2 = A）
+
+    def _stage_ledger_problem(self, ctx: _Context, card: CardState) -> str | None:
+        """段の行を台帳に書いてよいか（よければ `None`）。1 つでも違うか、調べられなければ理由を返す
+        （起動せずに待つ）。
+
+        1. 台帳の保存先が S3 で（段のコマンドが書いた行を 1 歩ごとに写せる）、送っていない台帳の
+           行が無い（S3 の正本・実行用の worktree・main が同じ）。
+        2. main の台帳に、段の行がもうある（最初の本物の段は手で実行する。D45 §20.6.3）。
+        3. 実行用の worktree と main が、台帳の版を切り替えた一番新しいコミット（`_ledger_floor`）を
+           含む。段の worktree は `_stage_commit_problem` が確かめた。
+        4. 実行中の計算（Mac と AWS の全部）のコミットが、どれも同じコミットを含む。
+        """
+        try:
+            if self.ports.ledger is None:
+                return "試行台帳の保存先が S3 でない"
+            unsent = self._unsent_ledger(ctx, card)
+            if unsent is not None:
+                return unsent
+            if not stage_experiments(self._view(ctx).read(TRIAL_LEDGER) or b""):
+                return "main の試行台帳に段の行がまだ無い（最初の段は手で実行する）"
+            floor = self._ledger_floor(ctx)
+            commits = [
+                ("実行用の worktree", self.ports.git.exec_head()),
+                ("main", ctx.origin),
+                *self._running_commits(ctx),
+            ]
+            for name, commit in commits:
+                if not commit:
+                    return f"{name} のコミットが分からない"
+                if not self.ports.git.is_ancestor_checked(floor, commit):
+                    return f"{name} のプログラムが、試行台帳の今の版の行を読めない"
+        except ToolFailure as exc:
+            return f"台帳の版を確かめられない: {exc}"
+        return None
+
+    def _unsent_ledger(self, ctx: _Context, card: CardState) -> str | None:
+        """main に入っていない台帳の行があるか（無ければ `None`）。送る PR が無ければ頼む。"""
+        state, source = ctx.state, self.ports.ledger
+        if not self._ledger_quiet():
+            return "試行台帳に書いている処理がある"
+        if state.exec_pr is not None or state.exec_sending is not None or state.exec_queue:
+            return "台帳の行を main へ送っている途中"
+        if TRIAL_LEDGER in self.ports.git.exec_dirty_paths():
+            self._request_exec(ctx, card, "ledger")
+            return "送っていない台帳の行がある"
+        if source is not None:
+            try:
+                mark = json.loads(self._mirror_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                mark = {}
+            if mark.get("broken") or not mark.get("etag") or source.etag() != mark["etag"]:
+                return "S3 の台帳に、まだ手元に写していない行がある"
+        if self._exec_file(TRIAL_LEDGER) != self._view(ctx).read(TRIAL_LEDGER):
+            return "手元の台帳が main の台帳と違う"
+        return None
+
+    def _running_commits(self, ctx: _Context) -> list[tuple[str, str | None]]:
+        """実行中の計算の名前とコミット（分からないコミットは `None`）。エージェントは台帳を自分で
+        読まないので数えない。"""
+        found: list[tuple[str, str | None]] = [
+            (f"外の仕事 {job.job_id}", job.commit) for job in self.jobs.all() if job.active
+        ]
+        for card in ctx.cards.values():
+            run = card.run or {}
+            if not run.get("job_id") and (
+                _phase(card) in {CardPhase.C4, CardPhase.C5}
+                or run.get("launching_at")
+                or (run.get("launched_at") and not run.get("finished") and card.ending is not None)
+            ):
+                found.append((f"{card.card_id} の探索", run.get("launch_commit")))
+            for name, proc in card.procs.items():
+                if name == "worker" or proc.get("job_id") or "state_dir" not in proc:
+                    continue
+                commit = proc.get("commit")
+                if name == "screening":
+                    commit = commit or (card.screening or {}).get("launch_commit")
+                found.append((f"{card.card_id} の {name}", commit))
+        return found
+
+    # 起動（表 2-A の E3）
+
+    def _stage_waiting(self, ctx: _Context, card: CardState) -> bool:
+        """段・表・レポートの作り直しのどれかが、空きを待っているか。"""
+        if _phase(card) is not CardPhase.CT or any(name in card.procs for name in _STAGE_PROCS):
+            return False
+        try:
+            record = self.stage_store.load(card.card_id)
+        except ToolFailure:
+            return False  # カードの段が知らせる
+        return (
+            record is not None
+            and not record.done
+            and not (record.retry_after and ctx.now < parse_time(record.retry_after))
+        )
+
+    def _stage_ready(self, ctx: _Context, card: CardState) -> bool:
+        """枠とディスクのほかに、次の段か表を起動してよいか（起動の直前に調べる。だめなら待つ）。"""
+        try:
+            record = self.stage_store.load(card.card_id)
+            if record is None:
+                return False
+            if record.next_stage() is not None:
+                if record.commit is None or self._stage_halted(ctx):
+                    return False  # 次の 1 歩の `_settle_stages` が決める
+                if not self._stages_enabled(ctx, card):
+                    return False
+                problem = self._stage_ledger_problem(ctx, card)
+            else:
+                problem = self._unsent_ledger(ctx, card) if record.table == TABLE_WAITING else None
+                if problem is None and not self._exec_ready(ctx):
+                    problem = "実行用の worktree を main の先頭に進められない"
+        except _LaunchGitFailed:
+            raise
+        except (ToolFailure, OSError) as exc:
+            problem = str(exc)
+        if problem is not None:
+            self._stage_wait(ctx, card, problem)
+        return problem is None
+
+    def _launch_stage(self, ctx: _Context, card: CardState) -> None:
+        """次の段か、全部の段が決まった後の表・レポートを起動する（`_stage_ready` の後）。"""
+        try:
+            record = self.stage_store.load(card.card_id)
+            if record is None:
+                return
+            number = record.next_stage()
+            if number is None:
+                self._launch_stage_table(ctx, card, record)
+            elif record.commit is not None:
+                self._start_stage(ctx, card, record, number, record.commit)
+        except (ToolFailure, OSError) as exc:
+            self._stage_wait(ctx, card, str(exc))
+
+    def _start_stage(
+        self, ctx: _Context, card: CardState, record: CardStages, number: int, commit: str
+    ) -> None:
+        entry = record.stages[str(number)]
+        worktree = self.paths.stage_worktree(card.card_id)
+        try:
+            self.ports.git.repro_checkout(worktree, commit)
+        except ToolFailure as exc:
+            entry.failed_preparations += 1
+            if entry.failed_preparations >= 2:
+                entry.settled, entry.reason = UNAVAILABLE, "TOOL_FAILED"
+                self._count_stage_end(card, "段の worktree を用意できない", succeeded=False)
+            self.stage_store.save(record)
+            ctx.notes.append(f"{card.card_id}: 段 {number} の worktree を用意できない: {exc}")
+            return
+        command = run_stage_command(
+            card.card_id, number, snapshots=str(self.paths.snapshots), out=str(self.paths.repo)
+        )
+        estimate = stage_estimate_seconds(
+            executed_variants(self.paths.version_dir(card.experiment, 1))
+        )
+        entry.launched, entry.started_at = True, format_time(ctx.now)
+        entry.prior_rows = len(stage_rows(self._exec_file(TRIAL_LEDGER), entry.strategy_id))
+        record.retry_after = None
+        card.checks.pop("stage_waiting_since", None)
+        self.stage_store.save(record)
+        self._spawn(
+            ctx,
+            card,
+            _STAGE,
+            command,
+            slots=1,
+            cwd=worktree,
+            marks={
+                _STAGE: number,
+                "commit": commit,
+                "estimate_seconds": estimate,
+                "limit_seconds": 2 * estimate,
+                **self._disk_marks(card, _STAGE),
+            },
+            ledger_checked=True,
+        )
+        if _STAGE in card.procs:
+            self.events.add(ctx.now, "stage_started", card=card.card_id, stage=number)
+
+    def _launch_stage_table(self, ctx: _Context, card: CardState, record: CardStages) -> None:
+        """表を作る（全部の段が決まった後）か、最初の版のレポートを作り直す（表を書いた後）。どちらも
+        実行用の worktree（main の先頭）で、main に入った台帳を読む。"""
+        version_dir = self.paths.version_dir(card.experiment, 1)
+        if record.table == TABLE_WAITING:
+            ledger = self._exec_file(TRIAL_LEDGER)
+            declared = [
+                f"{key}={reason}"
+                for key, entry in sorted(record.stages.items())
+                if (reason := declared_reason(entry, result_file(version_dir, int(key)), ledger))
+            ]
+            name = _STAGE_TABLE
+            command = stage_table_command(
+                card.card_id, out=str(self.paths.repo), unavailable=declared
+            )
+        else:
+            name = _STAGE_REPORT
+            command = [
+                *self.ports.odyssey,
+                "experiment",
+                "report",
+                "--experiment-dir",
+                str(version_dir),
+                "--repo-root",
+                str(self.paths.exec_worktree),
+            ]
+        card.checks.pop("stage_waiting_since", None)
+        self._spawn(
+            ctx,
+            card,
+            name,
+            command,
+            slots=1,
+            cwd=self.paths.exec_worktree,
+            marks={
+                "limit_seconds": _STAGE_TABLE_LIMIT_SECONDS,
+                **self._disk_marks(card, name),
+            },
+        )
+
+    def _poll_stage_table(self, ctx: _Context, card: CardState, record: CardStages) -> bool:
+        """表とレポートの作り直しの終わりを拾う（まだ実行中なら `True`）。作れなければ、知らせを
+        1 行書いて、表なしで分析へ進む（失敗の数えには入れない）。"""
+        name = next((item for item in (_STAGE_TABLE, _STAGE_REPORT) if item in card.procs), None)
+        if name is None:
+            return False
+        proc = card.procs[name]
+        if self._stage_proc_running(ctx, card, proc):
+            return True
+        code = self._proc_exit(ctx, proc)
+        if code == LOCKED and name == _STAGE_TABLE:
+            record.retry_after = format_time(ctx.now + LOCKED_WAIT)
+        elif code == 0:
+            record.table = TABLE_REPORT if name == _STAGE_TABLE else TABLE_WRITTEN
+        else:
+            what = "段の比較の表" if name == _STAGE_TABLE else "最初の版のレポートの作り直し"
+            how = "途中で消えた" if code is None else f"終了コード {code}"
+            self._notice_stage(ctx, card, key=name, what=f"{what}に失敗した（{how}）")
+            record.table = TABLE_DROPPED
+        self.stage_store.save(record)
+        card.procs.pop(name)
+        self.events.add(ctx.now, f"{name}_ended", card=card.card_id, exit_code=code)
+        return False
 
     # C7 分析中（T17〜T20）
 
@@ -5303,6 +6002,7 @@ class Runner:
         outcome = card.ending or "HUMAN_ENDED"
         self._resend_failed_exec(ctx, card)
         self._drop_baseline_copy(card)  # 基準の実験の使い捨ての写し（D45 第18節の仮置き A3a-10）
+        self._stage_card_ended(ctx, card)
         card.procs = {}
         if card.run is not None:
             interrupted = bool(card.run.get("launched_at")) and not card.run.get("finished")
@@ -5600,28 +6300,39 @@ class Runner:
         )
 
     def _sweep_repro_worktrees(self, ctx: _Context) -> None:
-        """再現が実行中でも予約済みでもない worktree を消す（D56 §4.2 の「片づけ」）。消せなければ
-        残して 1 歩の知らせの行を出し、次の 1 歩でまた試す。"""
-        wanted = {
+        """再現が実行中でも予約済みでもない worktree と、まだ決まっていない段の無いカードの、段の
+        worktree を消す（D56 §4.2 の「片づけ」、D45 §22 の 12）。消せなければ残して 1 歩の知らせの
+        行を出し、次の 1 歩でまた試す。"""
+        cards = ctx.cards.values()
+        repro = {
             self.paths.repro_worktree(card.card_id).name
-            for card in ctx.cards.values()
+            for card in cards
             if "reproduce" in card.reservations or "reproduce" in card.procs
         }
+        stages = {
+            self.paths.stage_worktree(card.card_id).name
+            for card in cards
+            if self._stage_tree_wanted(card)
+        }
         parent = self.paths.exec_worktree.parent
-        try:
-            found = sorted(parent.glob(f"{WORKTREE_PREFIX}*"))
-        except OSError as exc:
-            ctx.notes.append(f"再現の worktree の一覧を読めない（次の 1 歩）: {exc}")
-            return
-        for path in found:
-            if path.name in wanted:
-                continue
+        for what, prefix, wanted in (
+            ("再現", WORKTREE_PREFIX, repro),
+            ("段", STAGE_WORKTREE_PREFIX, stages),
+        ):
             try:
-                self.ports.git.repro_discard(path)
-            except ToolFailure as exc:
-                ctx.notes.append(
-                    f"再現の worktree {path.name} を消せない（残した。次の 1 歩）: {exc}"
-                )
+                found = sorted(parent.glob(f"{prefix}*"))
+            except OSError as exc:
+                ctx.notes.append(f"{what}の worktree の一覧を読めない（次の 1 歩）: {exc}")
+                continue
+            for path in found:
+                if path.name in wanted:
+                    continue
+                try:
+                    self.ports.git.repro_discard(path)
+                except ToolFailure as exc:
+                    ctx.notes.append(
+                        f"{what}の worktree {path.name} を消せない（残した。次の 1 歩）: {exc}"
+                    )
 
     def _repro_locked(self, ctx: _Context, card: CardState, code: int) -> bool:
         """元の版の実行中の印のロックが取れない拒否か。そうなら不一致に数えず、待って起動し直す
@@ -6046,14 +6757,17 @@ class Runner:
         slots: int,
         cwd: Path,
         marks: Mapping[str, Any] | None = None,
+        ledger_checked: bool = False,
     ) -> None:
-        """`marks` は起動の印に一緒に書く照合の材料（起動の前に保存する）。
+        """`marks` は起動の印に一緒に書く照合の材料（起動の前に保存する）。`ledger_checked` は、
+        台帳の版の機械の検査に通ったこと（段の起動だけ。D45 §22）。起動した worktree のコミットも
+        印に残す（段の起動の前に、実行中の計算のプログラムが台帳の段の行を読めるかを確かめるため）。
 
         起動の前に、コマンドが許可の一覧（`commands`）にあるかを確かめる。無ければ起動せず、
         当たったカードを添えて全体の停止（`COST_RISK`。D25 §4.6）。予約は呼び出し側が外して
         いても、止まりが外れた後の照らし合わせ（`_reconcile`）で戻る。
         """
-        unlisted = unlisted_command(command, self.ports.odyssey)
+        unlisted = unlisted_command(command, self.ports.odyssey, ledger_checked=ledger_checked)
         if unlisted is not None:
             self._stop_global(ctx, "COST_RISK", f"{name}: {unlisted}", card=card.card_id)
             return
@@ -6070,11 +6784,24 @@ class Runner:
             "slots": slots,
             "state_dir": str(state_dir),
             "pid": None,
+            "commit": self._commit_at(cwd),
             **dict(marks or {}),
         }
         card.procs[name] = proc
         self.store.save_card(card)
         proc["pid"] = self.ports.procs.spawn(command, cwd=cwd, state_dir=state_dir)
+
+    def _commit_at(self, cwd: Path) -> str | None:
+        """処理を実行する worktree のコミット（実行用とメインのほか・読めないときは `None`。呼び出し
+        側が `marks` で渡す）。"""
+        try:
+            if cwd == self.paths.exec_worktree:
+                return self.ports.git.exec_head()
+            if cwd == self.paths.repo:
+                return self.ports.git.main_checkout().head
+        except ToolFailure:
+            pass
+        return None
 
     def _proc_exit(self, ctx: _Context, proc: Mapping[str, Any]) -> int | None:
         path = Path(proc["state_dir"]) / "exit_code.txt"
@@ -6766,11 +7493,11 @@ class Runner:
         if purpose == "run" and _phase(card) is CardPhase.C6:
             if card.version == 1 and "reproduce" not in card.reservations and card.repro is None:
                 card.reservations.append("reproduce")
-            card.phase = CardPhase.C7.name if card.version < 3 else CardPhase.C8.name
+            card.phase = self._phase_after_record(ctx, card).name
         elif purpose == "review" and _phase(card) is CardPhase.C10:
             self._review_recorded(ctx, card)
         elif purpose == "run" and _phase(card) is CardPhase.C13:
-            card.resume_to = CardPhase.C7.name if card.version < 3 else CardPhase.C8.name
+            card.resume_to = self._phase_after_record(ctx, card).name
             if card.version == 1 and "reproduce" not in card.reservations and card.repro is None:
                 card.reservations.append("reproduce")
 
@@ -6823,18 +7550,23 @@ class Runner:
         """起動の順（D25 §4.4: 起動待ちの C3 の古い順、次に審査・最終検証・再現の予約）。
 
         D45 実装 A-2 で 2 つ足した: 先頭に事前スクリーニング（D46。いまは空。`_screening_queue`）、
-        起動待ちのカードの後に比較の基準の起動待ち（古い順。仮置き A2-Q6）。"""
+        起動待ちのカードの後に比較の基準の起動待ち（古い順。仮置き A2-Q6）。その後に段の比較（段・
+        表・レポートの作り直し。同じカードの中は 1 つずつ。D45 §22 の 10）。"""
         order = self._ordered(ctx)
         queue: list[tuple[CardState, str]] = list(self._screening_queue(ctx))
         queue += [(card, "run") for card in order if _phase(card) is CardPhase.C3]
         queue += [
             (card, "run") for card in self._baseline_cards(ctx) if _phase(card) is CardPhase.C3
         ]
+        queue += [(card, _STAGE) for card in order if self._stage_waiting(ctx, card)]
         for kind in ("review", "final", "reproduce"):
             queue += [
                 (card, kind)
                 for card in order
-                if kind in card.reservations and _phase(card) is not CardPhase.C13
+                if kind in card.reservations
+                and _phase(card) is not CardPhase.C13
+                # 段と再現は最初の版の同じロックを使う: 再現は段が全部決まった後（D45 §22 の 10）。
+                and not (kind == "reproduce" and _phase(card) is CardPhase.CT)
             ]
         return queue
 
@@ -6884,6 +7616,8 @@ class Runner:
                 # 場所の記録を読めない: Mac にも AWS にも倒さず起動しない（知らせの行は `_place`）。
                 # ほかのカードの起動は続ける（D40 §8.7 の D2 a）。
                 continue
+            if place == PLACE_AWS and kind == _STAGE:
+                continue  # AWS のカードの段は、ここでは起動しない（`_settle_stages` が決める）
             if place == PLACE_AWS and kind not in {"final", "screening"}:
                 # AWS のカード: 計算機の台数・審査の本数・月の費用で起こす（D37 §4.6・§5.1）。Mac の
                 # 枠・メモリ・ディスクの検査は当てない。失敗はそのカードのツールの失敗（届かない
@@ -6903,6 +7637,8 @@ class Runner:
                 continue
             if mac_blocked:
                 continue
+            if kind == _STAGE and not self._stage_ready(ctx, card):
+                continue  # 台帳の版の検査などを待つ（ほかのカードの起動は止めない）
             used, heavy = self._used(ctx)
             # 事前スクリーニングは枠 1 つ（決定 D46-P12）。空きメモリの検査は今の run の起動と
             # 同じ考え方（実行中の重い処理があれば 8 GiB 以上。D46 §8.2 の TS2、§11.1 の S-13）。
@@ -6936,6 +7672,8 @@ class Runner:
                 self._launch_review(ctx, card)
             elif kind == "final":
                 self._launch_final(ctx, card)
+            elif kind == _STAGE:
+                self._launch_stage(ctx, card)
             else:
                 self._launch_reproduce(ctx, card, plan.slots, plan.mode or SERIAL)
 
@@ -7007,6 +7745,7 @@ class Runner:
         return _phase(card) in {CardPhase.C4, CardPhase.C5} or any(
             int(proc.get("slots", 0) or 0)
             and not (name == "reproduce" and self._repro_worktree_in_use(card))
+            and name != _STAGE  # 段は最初の版のコミットの worktree で実行する（D45 §22 の 12）
             for name, proc in card.procs.items()
         )
 
@@ -7025,6 +7764,9 @@ class Runner:
             trials = 1
         elif kind == "reproduce":
             trials = card.trial_counts.get("1", 1)
+        elif kind == _STAGE:
+            # 段の計算の詳細は、段が終わると消える（D45 §20.6.2）。
+            trials = _STAGE_DISK_TRIALS
         else:
             trials = 1
         return BYTES_PER_TRIAL * max(1, int(trials or 1))
@@ -7473,7 +8215,7 @@ class Runner:
             command,
             slots=slots,
             cwd=worktree,
-            marks=self._disk_marks(card, "reproduce"),
+            marks={"commit": commit, **self._disk_marks(card, "reproduce")},
         )
 
     # --- AWS のカードの外の仕事（D37 §5.1・§5.5・§5.7・§5.8、実装 PR 6） ----------------------
