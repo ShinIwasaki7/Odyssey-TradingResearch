@@ -169,9 +169,25 @@ def test_validity_bindings_are_unique_per_source() -> None:
     with pytest.raises(KernelValueError, match="must not contain duplicates"):
         OpportunityValiditySpec(
             bindings=(
-                ValidityBinding(source=source, mode=ValidityMode.SNAPSHOT_AT_OPPORTUNITY),
-                ValidityBinding(source=source, mode=ValidityMode.REQUIRE_UNTIL_ORDER_REQUEST),
+                ValidityBinding(
+                    source=source,
+                    mode=ValidityMode.SNAPSHOT_AT_OPPORTUNITY,
+                    on_missing=SkipEvaluation(),
+                ),
+                ValidityBinding(
+                    source=source,
+                    mode=ValidityMode.REQUIRE_UNTIL_ORDER_REQUEST,
+                    on_missing=SkipEvaluation(),
+                ),
             )
+        )
+
+
+def test_a_validity_binding_has_no_default_missing_policy() -> None:
+    """D04 §10.2: 欠損時の扱いに暗黙の既定値は無く、省くと構築できない（ADR-0031）。"""
+    with pytest.raises(TypeError, match="on_missing"):
+        ValidityBinding(  # type: ignore[call-arg]
+            source=OutputRef("filter", "state"), mode=ValidityMode.SNAPSHOT_AT_OPPORTUNITY
         )
 
 
