@@ -4256,17 +4256,19 @@ class Runner:
         )
         ctx.notes.append(f"{card.card_id}: 段 {'・'.join(dropped)} は出せない（{identifier}）")
 
-    def _ledger_floor(self, ctx: _Context) -> str:
-        """main の試行台帳の行を全部読める最初のコミット（台帳の版の切り替えの並びの最後）。main の
-        版が並びに無ければ `ToolFailure`（起動せずに待つ。並びに 1 行足すまで）。"""
-        latest = LEDGER_SWITCHES[-1]
+    def _reads_ledger(self, ctx: _Context, commit: str) -> bool:
+        """`commit` のプログラムが、main の試行台帳の行を全部読めるか: 台帳の版を切り替えた
+        コミットの並びの全部を含むか。main の版が並びに無ければ `ToolFailure`（起動せずに待つ。
+        並びに 1 行足すまで）。"""
         version = ledger_version(self._view(ctx))
-        if version != latest.version:
+        if version != LEDGER_SWITCHES[-1].version:
             raise ToolFailure(
                 f"main の試行台帳の行の形の版 {version} の切り替えのコミットが、並び"
                 "（stage_runs.py の LEDGER_SWITCHES）に無い"
             )
-        return latest.commit
+        return all(
+            self.ports.git.is_ancestor_checked(switch.commit, commit) for switch in LEDGER_SWITCHES
+        )
 
     def _stage_commit_problem(
         self, ctx: _Context, origin: Origin, checked: str | None
@@ -4279,7 +4281,7 @@ class Runner:
         if origin.commit is None or not origin.commit_ok:
             return "最初の版の記録のコミットが 40 桁の識別子でない"
         try:
-            if not git.is_ancestor_checked(self._ledger_floor(ctx), origin.commit):
+            if not self._reads_ledger(ctx, origin.commit):
                 return "最初の版のコミットが、今の試行台帳を読める段のコマンドを含まない"
         except CommitMissing:
             return "最初の版のコミットが手元の履歴に無い"
@@ -4301,9 +4303,9 @@ class Runner:
         1. 台帳の保存先が S3 で（段のコマンドが書いた行を 1 歩ごとに写せる）、送っていない台帳の
            行が無い（S3 の正本・実行用の worktree・main が同じ）。
         2. main の台帳に、段の行がもうある（最初の本物の段は手で実行する。D45 §20.6.3）。
-        3. 実行用の worktree と main が、台帳の版を切り替えた一番新しいコミット（`_ledger_floor`）を
+        3. 実行用の worktree と main が、台帳の版を切り替えたコミットの全部（`_reads_ledger`）を
            含む。段の worktree は `_stage_commit_problem` が確かめた。
-        4. 実行中の計算（Mac と AWS の全部）のコミットが、どれも同じコミットを含む。
+        4. 実行中の計算（Mac と AWS の全部）のコミットが、どれも同じ物を含む。
         """
         try:
             if self.ports.ledger is None:
@@ -4313,7 +4315,6 @@ class Runner:
                 return unsent
             if not stage_experiments(self._view(ctx).read(TRIAL_LEDGER) or b""):
                 return "main の試行台帳に段の行がまだ無い（最初の段は手で実行する）"
-            floor = self._ledger_floor(ctx)
             commits = [
                 ("実行用の worktree", self.ports.git.exec_head()),
                 ("main", ctx.origin),
@@ -4322,7 +4323,7 @@ class Runner:
             for name, commit in commits:
                 if not commit:
                     return f"{name} のコミットが分からない"
-                if not self.ports.git.is_ancestor_checked(floor, commit):
+                if not self._reads_ledger(ctx, commit):
                     return f"{name} のプログラムが、試行台帳の今の版の行を読めない"
         except ToolFailure as exc:
             return f"台帳の版を確かめられない: {exc}"

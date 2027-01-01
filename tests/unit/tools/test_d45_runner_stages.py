@@ -168,7 +168,7 @@ def rig(tmp_path: Path) -> Rig:
     made = make_rig(tmp_path)
     made.ledger = FakeLedger()
     (made.world.workspace / STAGE_SETTINGS_PATH).unlink(missing_ok=True)
-    made.world.put_on_main({STAGE_SETTINGS_PATH: ON, LEDGER_SOURCE: _source(5)})
+    made.world.put_on_main({STAGE_SETTINGS_PATH: ON, LEDGER_SOURCE: _source(5, 7)})
     _rows(made, FIRST_ROW)
     return made
 
@@ -548,7 +548,7 @@ def test_no_stage_starts_before_a_stage_row_is_on_main(tmp_path: Path) -> None:
     """最初の本物の段は手で実行する。その行が main に入るまで待ち、続けば 1 回だけ知らせる。"""
     rig = make_rig(tmp_path)
     rig.ledger = FakeLedger()
-    rig.world.put_on_main({STAGE_SETTINGS_PATH: ON, LEDGER_SOURCE: _source(5)})
+    rig.world.put_on_main({STAGE_SETTINGS_PATH: ON, LEDGER_SOURCE: _source(5, 7)})
     _put_card(rig, CARD_ID, reasons=(None,))
     _waits(rig)
     for _ in range(3):
@@ -596,17 +596,19 @@ def test_a_ledger_that_cannot_be_compared_waits(
     _waits(rig)
 
 
+@pytest.mark.parametrize("switches", [0, 1])
 @pytest.mark.parametrize("old", ["exec", "screening", "reproduce", "unknown", "job"])
-def test_no_stage_starts_while_an_old_program_is_running(rig: Rig, old: str) -> None:
-    """実行用の worktree か、実行中の計算のどれか 1 つでも、段の行を読めない版か分からない版なら
-    待つ。"""
+def test_no_stage_starts_while_an_old_program_is_running(rig: Rig, old: str, switches: int) -> None:
+    """実行用の worktree か、実行中の計算のどれか 1 つでも、今の台帳を読めない版か分からない版なら
+    待つ。PR #703 だけを含み、#713 を含まない版（`switches` = 1）でも待つ。"""
     from tools.ops.research_runner.cloud import JobRecord, JobState, JobStore
 
     ancient = rig.world.derive(rig.world.main, {})
-    rig.world.before_stage_floor.add(ancient)
+    contained = {switch.commit for switch in stage_runs.LEDGER_SWITCHES[:switches]}
+    rig.world.before_ledger_switch[ancient] = contained
     _put_card(rig, CARD_ID, reasons=(None,))
     if old == "exec":
-        rig.world.before_stage_floor.add(rig.world.exec_head)
+        rig.world.before_ledger_switch[rig.world.exec_head] = contained
     elif old == "job":
         JobStore(rig.paths.cloud_dir).save(
             JobRecord("j1", OTHER, "run", 1, 1, state=JobState.J2.name, commit=ancient)
@@ -637,9 +639,9 @@ def test_a_new_ledger_version_waits_until_its_commit_is_listed(
     """main の台帳の版が上がったのに、切り替えのコミットが並びに無い間は起動しない。1 行足すと、その
     コミットを含まない計算が無い時だけ起動する。"""
     _put_card(rig, CARD_ID, reasons=(None,))
-    switched = rig.world.put_on_main({LEDGER_SOURCE: _source(5, 7)})
+    switched = rig.world.put_on_main({LEDGER_SOURCE: _source(5, 7, 9)})
     _waits(rig)
-    switches = (*stage_runs.LEDGER_SWITCHES, stage_runs.LedgerSwitch(7, switched))
+    switches = (*stage_runs.LEDGER_SWITCHES, stage_runs.LedgerSwitch(9, switched))
     monkeypatch.setattr(runner_module, "LEDGER_SWITCHES", switches)
     rig.step()  # 最初の版のコミットは切り替えの前なので、今の台帳を読めない
     assert _settled(rig) == [("unavailable", "PROGRAM_UNAVAILABLE")]
@@ -657,8 +659,27 @@ def test_the_ledger_version_is_read_from_the_shipped_source() -> None:
 
     found = ledger_version(DirView(Path(__file__).resolve().parents[3]))
     versions = [switch.version for switch in stage_runs.LEDGER_SWITCHES]
-    assert versions == sorted(set(versions)) and found >= versions[-1] >= 5
+    assert versions == sorted(set(versions)) and versions[:2] == [5, 7] and found >= versions[-1]
     assert all(len(switch.commit) == 40 for switch in stage_runs.LEDGER_SWITCHES)
+
+
+def test_the_stage_rows_of_both_versions_are_recognized() -> None:
+    """main の台帳に段の行があるか・段の行の終わり方は、版 5 と版 7 のどちらの行でも同じに読む
+    （形を固定した見本の行を使う）。"""
+    from tools.ops.research_runner.ledger_rows import stage_experiments
+
+    records = Path(__file__).resolve().parents[2] / "golden" / "records" / "expected"
+    for name in ("trial_ledger_v5.jsonl", "trial_ledger_v6_v7.jsonl"):
+        data = (records / name).read_bytes()
+        lines = [json.loads(line)["entry"] for line in data.splitlines()]
+        stages = [entry for entry in lines if entry.get("kind") == "STAGE"]
+        assert {entry["schema_version"] for entry in stages} <= {5, 7} and stages
+        others = b"".join(_line(entry) for entry in lines if entry.get("kind") != "STAGE")
+        assert stage_experiments(data) and not stage_experiments(others)
+        rows = stage_runs.stage_rows(data, stages[0]["strategy_id"])
+        assert [event for event, _ in rows] == ["STARTED", "FINISHED"]
+        digest = rows[1][1]
+        assert rows[0][1] is None and digest is not None and len(digest) == 64
 
 
 # --- 最初の版のコミットと場所（仮決定 12） -----------------------------------------------------
@@ -674,7 +695,7 @@ def test_a_first_version_whose_program_cannot_run_the_stage_is_unavailable(
     if problem == "dirty":
         data["git_dirty"] = True
     elif problem == "no_command":
-        rig.world.before_stage_floor.add(data["git_commit"])
+        rig.world.before_ledger_switch[data["git_commit"]] = {stage_runs.LEDGER_SWITCHES[0].commit}
     elif problem == "not_on_main":
         data["git_commit"] = rig.world.derive(rig.world.main, {})
     elif problem == "digest":

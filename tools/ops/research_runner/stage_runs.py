@@ -108,11 +108,13 @@ class LedgerSwitch:
 
 
 #: 試行台帳の版の切り替えの並び（古い順。D45 §20.6.3、D46 §6.3 の 7）。段を起動するのは、実行中の
-#: 計算がどれも最後のコミットを含むときだけ。**行の形の版を足す PR が main に入ったら、その merge の
-#: コミットをここに 1 行足す**。足すまでは、main の台帳の版（`ledger_version`）とここの最後の版が
-#: 違うので、段を起動せずに待つ。
+#: 計算がどれもこの全部のコミットを含むときだけ。**行の形の版を足す PR が main に入ったら、その
+#: merge のコミットをここに 1 行足す**。足すまでは、main の台帳の版（`ledger_version`）とここの
+#: 最後の版が違うので、段を起動せずに待つ。
 LEDGER_SWITCHES: Final = (
     LedgerSwitch(5, "17e4295a4cda9e3654f26c88772830294aee09f1"),  # PR #703（段の行）
+    # PR #713（比較の前提の 3 項目。ふつうの行が版 6、段の行が版 7。D09 §10.12.6）
+    LedgerSwitch(7, "1195578f11ff7b153d268b275eb38a6db515168f"),
 )
 _LEDGER_SOURCE: Final = "src/odyssey_fx/evaluation/domain/search.py"
 _LEDGER_VERSION: Final = re.compile(

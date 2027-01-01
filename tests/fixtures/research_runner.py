@@ -333,7 +333,8 @@ class World:
         #: AWS の再現の仕事が版のフォルダを書き戻していたころ（PR #405 の前）とみなすコミット。
         self.before_repro_floor: set[str] = set()
         #: 試行台帳の今の版の行を読めないプログラム（切り替えの前）とみなすコミット。
-        self.before_stage_floor: set[str] = set()
+        #: 値は、その中でも含まれる切り替えのコミット。
+        self.before_ledger_switch: dict[str, set[str]] = {}
         #: コミット → 偽の git が答える要約値（無ければ `SOURCE`）。
         self.sources: dict[str, SourceDigests] = {}
         #: 再現の worktree の名前 → コミット。作れない・消せないときの理由の文（`None` はできる）。
@@ -536,7 +537,8 @@ class FakeGit:
         if ancestor == REPRO_JOB_FLOOR:
             return descendant not in self.world.before_repro_floor
         if ancestor in {switch.commit for switch in LEDGER_SWITCHES}:
-            return descendant not in self.world.before_stage_floor
+            old = self.world.before_ledger_switch.get(descendant)
+            return old is None or ancestor in old
         if descendant not in self.world.commits:
             return False
         return ancestor in self.world.ancestors(descendant)
