@@ -87,7 +87,7 @@ from odyssey_fx.common.money import (
     decimal_from_str,
     kernel_context,
 )
-from odyssey_fx.common.reason import Reason, ReasonCode
+from odyssey_fx.common.reason import DataErrorDetail, Reason, ReasonCode
 from odyssey_fx.common.refs import (
     CodeDigest,
     CompiledStrategyRef,
@@ -988,13 +988,30 @@ def _missing_detail(directory: Path) -> str:
     return f"; the run stopped at a failed commit unit, see {names[-1]} (D06 §4.4)"
 
 
+#: 失敗した run の理由の種類（run manifest の `reason_kind`）のうち、換算が原因の物の頭。後ろは
+#: `backtest.portfolio.conversion.ConversionFailure` の値（D06 §9.3 の 2027-01-01 の注記）。
+CONVERSION_REASON_PREFIX = "CONVERSION_"
+#: 換算のほかの原因。
+OTHER_REASON_KIND = "OTHER"
+#: 換算の失敗の理由の文の頭（`backtest.engine.loop` の `_conversion_reason`）。
+_CONVERSION_CAUSE = re.compile(r"conversion ([A-Z_]+): ")
+
+
+def _reason_kind(manifest: RunManifest) -> str:
+    """データの誤りで失敗した run の理由の種類（換算の種類か `OTHER`。時刻・長さは含まない）。"""
+    detail = None if manifest.reason is None else manifest.reason.detail
+    cause = detail.cause if isinstance(detail, DataErrorDetail) else ""
+    found = _CONVERSION_CAUSE.match(cause)
+    return OTHER_REASON_KIND if found is None else f"{CONVERSION_REASON_PREFIX}{found.group(1)}"
+
+
 def _manifest_payload(manifest: RunManifest) -> dict[str, Any]:
     """run manifest の7群を JSON へ落とす（D06 §9.3）。
 
     入れ子のレコードは D02 §9.3 の正規化エンコード文字列にし、外部ツールが同じ文字列から
     ダイジェストを再計算できるようにする。
     """
-    return {
+    payload: dict[str, Any] = {
         "run_id": str(manifest.run_id),
         "config_digest": str(manifest.config_digest.digest),
         "code_digest": manifest.code_digest.digest.hex,
@@ -1024,6 +1041,10 @@ def _manifest_payload(manifest: RunManifest) -> dict[str, Any]:
         else dict(manifest.time_rule_table_ref.payload()),
         "resumption_counts": _resumption_payload(manifest.resumption_counts),
     }
+    if manifest.status == RunStatus.FAILED_DATA_ERROR.value:
+        # データの誤りで失敗した run だけが書く（ほかの run の manifest の形は変えない）。
+        payload["reason_kind"] = _reason_kind(manifest)
+    return payload
 
 
 _RESUMPTION_KEYS = (

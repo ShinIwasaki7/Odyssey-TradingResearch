@@ -63,6 +63,7 @@ from tools.ops.research_runner.ports import (
     Binding,
     Checks,
     Comment,
+    FailedPeriod,
     GateInputs,
     GateResult,
     IssueGone,
@@ -71,6 +72,7 @@ from tools.ops.research_runner.ports import (
     PrState,
     PullStatus,
     RequiredCheck,
+    RunIdsUnreadable,
     SourceDigests,
     WorkerOutput,
     WorkerPoll,
@@ -931,6 +933,9 @@ class FakeEvaluation:
     prepare_calls: int = 0
     #: 台帳の検査に渡した `--out`（保存先の口のテストが見る。D37 §5.3.4）。
     ledger_outs: list[Path] = field(default_factory=list)
+    #: データの誤りで失敗した期間（`None` は読めない）と、読んだ回数。
+    periods: tuple[FailedPeriod, ...] | None = ()
+    period_reads: int = 0
 
     def ledger_check(self, worktree: Path, out: Path) -> int:
         self.ledger_outs.append(out)
@@ -946,6 +951,12 @@ class FakeEvaluation:
 
     def run_ids(self, version_dir: Path) -> tuple[str, ...]:
         return ()
+
+    def failed_periods(self, version_dir: Path) -> tuple[FailedPeriod, ...]:
+        self.period_reads += 1
+        if self.periods is None:
+            raise RunIdsUnreadable("人工の文")
+        return self.periods
 
     def fix_available(self) -> bool:
         return self.fix

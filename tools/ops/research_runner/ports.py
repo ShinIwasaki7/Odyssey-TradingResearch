@@ -448,7 +448,16 @@ class PrepareFailed(Exception):
 
 
 class RunIdsUnreadable(Exception):
-    """版の探索の記録から run の識別子を読めない（「無い」と分ける。D32 の仮置き 20）。"""
+    """版の探索の記録から run の識別子（と状態）を読めない（「無い」と分ける。D32 の仮置き 20）。"""
+
+
+@dataclass(frozen=True, slots=True)
+class FailedPeriod:
+    """データの誤りで失敗した（`FAILED_DATA_ERROR`）バックテストの期間 1 つ（成績は持たない）。"""
+
+    #: 期間の区別（fold の番号と選定・検証の別、または経路の区間の番号）。数えるためだけに使う。
+    period: str
+    run_id: str
 
 
 class Evaluation(Protocol):
@@ -465,6 +474,11 @@ class Evaluation(Protocol):
     def run_ids(self, version_dir: Path) -> tuple[str, ...]:
         """版の試行ごとの run の識別子（自動の削除の対象。D25 §4.5）。探索の記録が無ければ空。
         記録があるのに読めなければ `RunIdsUnreadable`（D32 の仮置き 20）。"""
+        ...
+
+    def failed_periods(self, version_dir: Path) -> tuple[FailedPeriod, ...]:
+        """データの誤りで失敗した期間（識別子と状態の列だけを読む）。記録が無い・読めなければ
+        `RunIdsUnreadable`（D25 §4.6 の `CONVERSION_STALE`）。"""
         ...
 
     def fix_available(self) -> bool:

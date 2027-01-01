@@ -50,6 +50,7 @@ from tools.ops.research_runner.ports import (
     Checks,
     Comment,
     CommitMissing,
+    FailedPeriod,
     IssueGone,
     MainCheckout,
     MainRun,
@@ -996,6 +997,10 @@ class LocalSystem:
         )
 
 
+#: データの誤りで失敗した run の状態（`RunStatus.FAILED_DATA_ERROR` と同じ値。テストが確かめる）。
+_FAILED_DATA_ERROR: Final = "FAILED_DATA_ERROR"
+
+
 @dataclass(frozen=True, slots=True)
 class LocalEvaluation:
     """評価の基盤のコマンドと成果物の識別子の読み取り（中身は変えない。D25 §2.2）。"""
@@ -1076,6 +1081,35 @@ class LocalEvaluation:
                 raise RunIdsUnreadable(f"{table.name}: {type(exc).__name__}") from exc
             found |= {str(value) for value in column.to_list() if value}
         return tuple(sorted(item for item in found if re.fullmatch(r"[0-9a-f]{64}", item)))
+
+    def failed_periods(self, version_dir: Path) -> tuple[FailedPeriod, ...]:
+        import polars as pl
+
+        tables = sorted((version_dir / "search").rglob("trial_units.parquet"))
+        if not tables:
+            raise RunIdsUnreadable("trial_units.parquet が無い")
+        columns = ["fold_index", "phase", "run_id", "run_status"]
+        found: set[FailedPeriod] = set()
+        for table in tables:
+            group = table.parent.name
+            try:
+                rows = pl.read_parquet(table, columns=columns).iter_rows()
+                for fold, phase, run_id, status in rows:
+                    if status == _FAILED_DATA_ERROR:
+                        found.add(FailedPeriod(f"{group}/fold{fold}/{phase}", str(run_id)))
+            except (OSError, pl.exceptions.PolarsError) as exc:
+                raise RunIdsUnreadable(f"{table.name}: {type(exc).__name__}") from exc
+            # 経路の区間の終わりの記録（残高などの項目は使わない）。
+            for path in sorted((table.parent / "path").glob("s*.json")):
+                if path.name.endswith(".start.json"):
+                    continue
+                try:
+                    item = json.loads(path.read_text(encoding="utf-8"))
+                    if item["run_status"] == _FAILED_DATA_ERROR:
+                        found.add(FailedPeriod(f"{group}/path/{path.stem}", str(item["run_id"])))
+                except (OSError, ValueError, KeyError, TypeError) as exc:
+                    raise RunIdsUnreadable(f"経路の記録: {type(exc).__name__}") from exc
+        return tuple(sorted(found, key=lambda item: (item.period, item.run_id)))
 
     def fix_available(self) -> bool:
         return importlib.util.find_spec("odyssey_fx.app.candidate_fixation") is not None

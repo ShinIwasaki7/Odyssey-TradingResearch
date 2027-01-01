@@ -6,9 +6,12 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from datetime import date, time, timedelta
 from decimal import ROUND_DOWN, Decimal, localcontext
+from pathlib import Path
 from typing import Final
 
 import pytest
@@ -16,6 +19,7 @@ import pytest
 from odyssey_fx.backtest.domain.fills import CostKind, FillRecord
 from odyssey_fx.backtest.domain.policies import ConversionPolicy
 from odyssey_fx.backtest.domain.positions import Position
+from odyssey_fx.backtest.portfolio.conversion import ConversionFailure
 from odyssey_fx.backtest.portfolio.ledger import LedgerSnapshot
 from odyssey_fx.backtest.trace.recorder import (
     CompositeRow,
@@ -25,9 +29,15 @@ from odyssey_fx.backtest.trace.recorder import (
 )
 from odyssey_fx.backtest.trace.result import RunStatus
 from odyssey_fx.common.money import CurrencyCode, kernel_context
-from odyssey_fx.common.reason import ReasonCode
+from odyssey_fx.common.reason import Reason, ReasonCode
 from odyssey_fx.common.symbol import Symbol
 from odyssey_fx.common.time import Interval, UtcTime
+from odyssey_fx.evaluation.adapters.fs_store import (
+    CONVERSION_REASON_PREFIX,
+    OTHER_REASON_KIND,
+    FileSystemResultWriter,
+    _manifest_payload,
+)
 from odyssey_fx.marketdata.domain.bar import Bar
 from odyssey_fx.strategy.declarations.refs import MarketDataField
 from tests.fixtures.backtest.conversion import (
@@ -324,6 +334,36 @@ def test_ct7_staleness_rejects_admission_at_step_5_and_fails_only_with_open_posi
     later = {USDJPY: (Interval(start=_at(9, 30), end=_at(10, 30)),)}
     failed = _run(EURUSD, quotes=_quotes({USDJPY: "150"}, holes=later))
     assert failed.result.status is RunStatus.FAILED_DATA_ERROR
+
+
+def _saved_manifest(output: RunOutput, root: Path) -> dict[str, object]:
+    writer = FileSystemResultWriter(root)
+    writer.write(output.result, output.manifest)
+    path = root / "runs" / str(output.manifest.run_id) / "manifest.json"
+    payload: dict[str, object] = json.loads(path.read_text(encoding="utf-8"))
+    return payload
+
+
+def test_the_manifest_of_a_failed_run_says_that_the_conversion_was_the_cause(
+    tmp_path: Path,
+) -> None:
+    """換算で失敗した run の記録票は、理由の種類だけを持つ（時刻・長さ・率は書かない。D06 §9.3 の
+    2027-01-01 の注記）。完走した run の記録票には、その項目が無い。"""
+    later = {USDJPY: (Interval(start=_at(9, 30), end=_at(10, 30)),)}
+    failed = _run(EURUSD, quotes=_quotes({USDJPY: "150"}, holes=later))
+    saved = _saved_manifest(failed, tmp_path / "failed")
+    assert saved["status"] == "FAILED_DATA_ERROR" and saved["reason"] == "DATA_ERROR"
+    assert saved["reason_kind"] == (
+        f"{CONVERSION_REASON_PREFIX}{ConversionFailure.STALENESS_EXCEEDED.value}"
+    )
+    completed = _run(EURUSD, quotes=_quotes({USDJPY: "150"}))
+    assert completed.result.status is RunStatus.COMPLETED
+    assert "reason_kind" not in _saved_manifest(completed, tmp_path / "completed")
+    # 換算のほかの原因は `OTHER`。
+    detail = failed.manifest.reason.detail  # type: ignore[union-attr]
+    other = Reason(ReasonCode.DATA_ERROR, replace(detail, cause="人工の原因"))  # type: ignore[type-var]
+    manifest = replace(failed.manifest, reason=other)
+    assert _manifest_payload(manifest)["reason_kind"] == OTHER_REASON_KIND
 
 
 # --- CT-12: 能力検査 -----------------------------------------------------------

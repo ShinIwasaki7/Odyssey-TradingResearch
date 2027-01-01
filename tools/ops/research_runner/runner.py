@@ -659,6 +659,16 @@ BASELINE_COPY_TRIES: Final = 3
 _BASELINE_COPY_TRIES_CHECK: Final = "baseline_copy_tries"
 
 
+#: 換算が原因で失敗した期間を調べる版（カードの `checks` の鍵。実行記録が main に入った時に書き、
+#: 調べ終えたら消す。D25 §4.6 の `CONVERSION_STALE`）。
+_CONVERSION_CHECK: Final = "conversion_check"
+#: 口座の通貨（実験設定のひな形の `currency`）。
+_ACCOUNT_CURRENCY: Final = "JPY"
+#: 換算のほかの原因の、理由の種類（`odyssey_fx.evaluation.adapters.fs_store.OTHER_REASON_KIND` と
+#: 同じ値。テストが同じ値を確かめる）。
+_OTHER_REASON_KIND: Final = "OTHER"
+#: 理由の種類の書かれていない記録票（種類を書く前のプログラムで実行した run）。
+_NO_REASON_KIND: Final = "記録なし"
 #: カードの run の出来事の種類（基準の試みは `baseline_` を付けた種類。D45 §15.2 の A2-Q9）。
 _RUN_EVENTS: Final = frozenset({"run_done", "run_failed", "run_paused"})
 
@@ -5122,7 +5132,61 @@ class Runner:
         self.events.add(ctx.now, "figure_run", card=card_id, attempt=attempt)
         ctx.notes.append(f"{card_id}: 図の書き手を起動した（試み {attempt}）")
 
+    def _conversion_stopped(self, ctx: _Context, card: CardState) -> bool:
+        """この版に、換算が原因で失敗した期間が 1 つでもあれば、分析・報告の前に
+        `CONVERSION_STALE` で止めて問う（D25 §4.6・§4.7）。止めた・調べ直すなら `True`。
+
+        読むのは、期間ごとの run の識別子と状態、失敗した run の記録票の理由の種類だけ（成績は
+        読まない）。問いに書くのは、理由の種類と期間の数だけ。調べるのは版ごとに 1 回だけで、
+        答え「別の変更を選ぶ」の後は止めない。理由の種類の無い記録（前のプログラムで実行した run）
+        は、換算が原因かもしれない期間として数える（円以外のペアだけ）。記録が無い・読めないときは
+        ツールの失敗（1 回やり直し、だめなら止めて問う）。研究の保存先に届かなければ 6 時間まで
+        待つ。
+        """
+        if card.checks.get(_CONVERSION_CHECK) != card.version:
+            return False
+        if card.symbol.endswith(_ACCOUNT_CURRENCY):  # 決済通貨が口座の通貨なら換算は要らない
+            card.checks.pop(_CONVERSION_CHECK)
+            return False
+        version_dir = self.stores.version_dir(card.card_id, card.experiment, card.version)
+        try:
+            failed = self.ports.evaluation.failed_periods(self._working_dir(version_dir))
+        except RunIdsUnreadable as exc:
+            self._tool_failure(ctx, card, f"期間ごとの状態の記録を読めない: {exc}")
+            return True
+        periods: dict[str, set[str]] = {}
+        for item in failed:
+            kind = self._failure_kind(card, item.run_id)
+            if kind is None:
+                self._tool_failure(ctx, card, "失敗したバックテストの記録票を読めない")
+                return True
+            if kind != _OTHER_REASON_KIND:
+                periods.setdefault(kind, set()).add(item.period)
+        if periods:
+            shown = "、".join(f"{kind} {len(periods[kind])} 期間" for kind in sorted(periods))
+            total = len(set().union(*periods.values()))
+            detail = f"換算が原因で失敗した期間: {total}（理由の種類ごと: {shown}）"
+            self._stop_card(ctx, card, "CONVERSION_STALE", detail, appendix=(detail,))
+        card.checks.pop(_CONVERSION_CHECK)
+        return bool(periods)
+
+    def _failure_kind(self, card: CardState, run_id: str) -> str | None:
+        """失敗した run の記録票の理由の種類（`CONVERSION_…`・`OTHER`・記録なし）。記録票が無い・
+        読めなければ `None`。"""
+        if not is_run_id(run_id):
+            return None
+        raw = self.stores.for_card(card.card_id).read(f"{run_prefix(run_id)}/manifest.json")
+        try:
+            item = json.loads(raw or b"")
+            kind = item.get("reason_kind", _NO_REASON_KIND)
+        except (ValueError, AttributeError):
+            return None
+        known = isinstance(kind, str) and re.fullmatch(r"[A-Z_]{1,40}", kind) is not None
+        return kind if known or kind == _NO_REASON_KIND else None
+
     def _c7_analysis(self, ctx: _Context, card: CardState) -> None:
+        if self._conversion_stopped(ctx, card):
+            return
         pending = card.checks.get("pending_change")
         if isinstance(pending, str):
             # 前の 1 歩が受け取った変更の提案（事前登録の PR のコミットを作る前にツールが失敗した）:
@@ -5275,6 +5339,8 @@ class Runner:
     # C8 報告中（T21）
 
     def _c8_report(self, ctx: _Context, card: CardState) -> None:
+        if self._conversion_stopped(ctx, card):
+            return
         poll = self._worker(ctx, card, "analyst_report")
         if poll is None:
             return
@@ -7630,6 +7696,10 @@ class Runner:
                 elif _phase(card) is CardPhase.C13:
                     card.resume_to = CardPhase.C14.name
             return
+        if purpose == "run":
+            # この版の結果を分析・報告に渡す前に、換算が原因で失敗した期間を 1 回だけ調べる印
+            # （この印の無い、前から進んでいるカードは調べない。`_conversion_stopped`）。
+            card.checks[_CONVERSION_CHECK] = card.version
         if purpose == "run" and card.version == 1 and card.repro is None:
             # 元の実験の再現を待つ印（予約が外れても `_reconcile` が戻す）。
             card.checks["repro_wanted"] = True
