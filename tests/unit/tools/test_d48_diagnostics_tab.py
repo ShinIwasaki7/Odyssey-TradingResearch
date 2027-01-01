@@ -24,6 +24,7 @@ from typing import Any
 import pytest
 
 from odyssey_fx.evaluation.adapters import search_report
+from odyssey_fx.evaluation.domain.experiment import ExperimentStatus
 from odyssey_fx.evaluation.domain.trade_diagnostics import MIN_SEGMENT_TRADES
 from odyssey_fx.evaluation.domain.trade_segments import SegmentKind, TradingSession
 from odyssey_fx.evaluation.domain.variant import Variant
@@ -663,6 +664,20 @@ def test_a_version_without_a_report_has_no_diagnostics(tmp_path: Path) -> None:
     versions = _page_data(strategy_page_text(tmp_path, "synthetic_cross"))["versions"]
     assert [bool(v["diagnostics"]) for v in versions] == [True, False]
     assert [bool(v["sections"]) for v in versions] == [True, False]
+
+
+def test_a_version_rejected_before_the_run_has_no_diagnostics(tmp_path: Path) -> None:
+    """実行する前に棄却された版は、レポートがあっても「診断」を押せない（D48 §7.1）。「結果」は
+    押せる。「診断を作るようになる前に実行した版」という違う理由は、どこにも出さない。"""
+    directory = write_run(tmp_path, 1, [20, 50])
+    path = directory / "experiment_outcome.json"
+    record = {"status": ExperimentStatus.REJECTED_BY_POLICY.value, "search": None}
+    path.write_text(json.dumps(record), encoding="utf-8")
+    run_viewer(tmp_path)
+    page = strategy_page_text(tmp_path, "synthetic_cross")
+    (version,) = _page_data(page)["versions"]
+    assert version["sections"] and version["diagnostics"] == ""
+    assert "作るようになる前に実行した版" not in page
 
 
 # --- ページの中のスクリプト（照合表 G1・G7・G9。node があるときだけ）------------------------------

@@ -59,7 +59,7 @@ from odyssey_fx.evaluation.adapters.fs_store import (
     search_directory,
     trade_diagnostics_name,
 )
-from odyssey_fx.evaluation.domain.experiment import SpreadTableMark
+from odyssey_fx.evaluation.domain.experiment import ExperimentStatus, SpreadTableMark
 from odyssey_fx.evaluation.domain.trade_diagnostics import (
     DIAGNOSTICS_VERSION,
     MIN_SEGMENT_TRADES,
@@ -103,6 +103,7 @@ __all__ = [
     "candidate_not_run",
     "cost_premise",
     "read_version_diagnostics",
+    "rejected_by_policy",
 ]
 
 #: キャッシュのファイルの名前（画面のフォルダの直下。手元の画面と写しの画面で別のファイル）。
@@ -945,6 +946,12 @@ def _recorded_digests(outcome: Mapping[str, Any]) -> dict[str, str] | None:
         except KernelValueError:
             return None
     return found
+
+
+def rejected_by_policy(outcome: Mapping[str, Any]) -> bool:
+    """実行する前の検査で棄却された版の結末記録か（計算をしていないので、取引の診断は無い。
+    D48 §7.1）。"""
+    return outcome.get("status") == ExperimentStatus.REJECTED_BY_POLICY.value
 
 
 def candidate_not_run(outcome: Mapping[str, Any]) -> bool:

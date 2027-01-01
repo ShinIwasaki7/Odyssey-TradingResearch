@@ -170,6 +170,7 @@ from tools.viewer.diagnostics_data import (
     candidate_not_run,
     cost_premise,
     read_version_diagnostics,
+    rejected_by_policy,
 )
 from tools.viewer.diagnostics_tab import DIAGNOSTICS_CSS, detail_tables, tab_html
 from tools.viewer.markdown_html import Document, convert
@@ -432,7 +433,8 @@ def _run_version(directory: Path, diagnostics_cache: DiagnosticsCache | None = N
     )
     version = int(manifest.get("experiment_version") or experiment.get("version") or 0)
     diagnostics_html = ""
-    if report_text:
+    # 棄却された版にもレポートはあるが、「診断」は押せない（事前登録だけの版と同じ扱い。D48 §7.1）。
+    if report_text and not (outcome is not None and rejected_by_policy(outcome)):
         diagnostics = read_version_diagnostics(directory, outcome, diagnostics_cache)
         diagnostics_html = tab_html(
             version,
