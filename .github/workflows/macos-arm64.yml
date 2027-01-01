@@ -1,0 +1,96 @@
+name: macOS arm64
+
+# 人工のデータの固定値のテスト（D37 第8.1節の 5 つ）を、Apple シリコンの macOS で実行する（D71 第3.7節の 1、
+# 仮決定 14）。研究の計算を移す Mac Studio と同じ種類の CPU と OS で、結果が期待値と 1 バイトも違わないかを
+# 見る。本体の CI（ci.yml）は x86_64 の Linux だけで実行している。
+#
+# ci.yml と別のワークフローにしている理由: ci.yml のジョブは、必須の検査の名前を持つまとめ役が全部待ち、
+# 実行全体の結論を Voyager Research Engine が main の合否として読む（D52 第3.5.7節、D33 第14.4節）。同じ
+# ファイルに足すと、必須にしないはずのこの検査の落ちが、merge と研究を止める。
+#
+# 落ちても、期待値を取り直さない。落ちたテストの名前を人間に知らせる（D71-1 の問い直しになる）。
+#
+# paths は、この 5 つのテストが読み込むファイルを並べる（src/、テスト、tools/ のうち import される物、
+# configs/ のうち開かれる物、依存の固定）。import の抜けは
+# tests/architecture/test_macos_arm64_workflow.py が見つける。research/ と、定型 PR が足す
+# configs/experiments/・configs/strategies/ のファイルは入れない。Voyager Research Engine は、必須でない
+# 検査でも、落ちると定型 PR の merge を頼まず、CI の落ちとして扱う（待ちと実行中は数えない）。だから
+# 定型 PR では起動させない（同じテストが確かめる）。
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - .github/workflows/macos-arm64.yml
+      - .python-version
+      - conftest.py
+      - pyproject.toml
+      - uv.lock
+      - src/**
+      - tests/__init__.py
+      - tests/conftest.py
+      - tests/fixtures/**
+      - tests/golden/**
+      - tests/integration/app/**
+      - tools/__init__.py
+      - tools/ci/**
+      - tools/ops/__init__.py
+      - tools/ops/research_runner/__init__.py
+      - tools/ops/research_runner/reasons.py
+      - tools/ops/research_runner/state.py
+      - tools/ops/swap_discrepancy/__init__.py
+      - tools/ops/swap_discrepancy/helpers.py
+      - tools/ops/swap_ingest/**
+      - configs/calendars/**
+      - configs/datasources/**
+      - configs/policies/**
+      - configs/symbols/**
+      - configs/experiments/strategy_b_t02_*.yaml
+      - configs/strategies/strategy_a_v1.yaml
+      - configs/strategies/strategy_b_v1.yaml
+  pull_request:
+    paths: *paths
+
+permissions:
+  contents: read
+
+# 取り消しは PR の実行だけ（ci.yml と同じ）。
+concurrency:
+  group: macos-arm64-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  golden:
+    name: golden tests (macOS arm64)
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      # ランナーの名前が指す CPU の種類は GitHub が決めるので、毎回確かめる。
+      - name: The machine is arm64
+        run: |
+          sw_vers
+          machine=$(uname -m)
+          echo "CPU の種類: $machine"
+          [ "$machine" = arm64 ]
+
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@bec219d24cd3e171d82865faccec33120bb574f4 # v10.1.0
+        with:
+          version: "0.14.0"
+          enable-cache: true
+
+      - name: Install Python 3.12.13
+        run: uv python install 3.12.13
+
+      - name: Sync dependencies
+        run: uv sync --frozen
+
+      # x86_64 の Python が Rosetta で動いていないこと（実行環境の要約値に入る値で確かめる）。
+      - name: Python is arm64
+        run: uv run --frozen python -c "import platform; m = platform.machine(); print(m, platform.python_version()); raise SystemExit(m != 'arm64')"
+
+      # 5 つの並びは、AWS の計算機での検証（tools/cloud/aws/odyssey_foundation.yaml の selfcheck）と同じ。
+      - name: pytest
+        run: uv run --frozen pytest -q tests/integration/app/test_mt5_run_identity.py tests/integration/app/test_artifact_tree_identity.py tests/integration/app/test_search_artifact_identity.py tests/integration/app/test_search_artifact_identity_trending.py tests/golden
