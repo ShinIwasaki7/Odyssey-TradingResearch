@@ -38,7 +38,11 @@ from odyssey_fx.evaluation.domain.search import (
 from tests.fixtures.evaluation.trial_ledger import (
     chain,
     finished,
+    stage_started,
     started,
+    version_4,
+    version_5,
+    with_refs,
     without_candidate,
     write_ledger,
 )
@@ -114,6 +118,43 @@ def test_the_listing_groups_by_policy_version_and_marks_differing_basis_cells(
     )
     assert "`*` はまとまりの最初の行と比較の前提が違う項目。" in text
     assert "末尾に書きかけの行がある（数えていない。次の追記で切り詰められる）。" in text
+
+
+def test_the_listing_tells_not_recorded_from_not_used(tmp_path: Path) -> None:
+    """前の形の行の 3 項目は「記録に無い」（印を付けない）、使っていない行は
+    「なし（使っていない）」。ほかの行は、その項目を記録した最初の行と
+    比べて印を付ける（D09 §11.4）。"""
+    _registry(tmp_path)
+    entries = [
+        version_4(started("old")),
+        with_refs(started("swap_1")),
+        with_refs(started("swap_2"), "another swap"),
+        started("unused"),
+        version_5(stage_started("old")),
+    ]
+    write_ledger(tmp_path, chain(entries))
+    code, text, stderr = _ledger(tmp_path, tmp_path / "out")
+    assert code == 0, stderr
+    header = next(line for line in text.splitlines() if line.startswith("| 実験 |"))
+    names = [cell.strip() for cell in header.strip("|").split("|")]
+    items = ("conversion_snapshot_ref", "swap_table_ref", "spread_table_ref")
+    columns = [
+        names.index(f"{variant}.{x}") for variant in ("standard", "candidate") for x in items
+    ]
+    cells = {
+        name: [_row(text, name)[at] for at in columns]
+        for name in ("exp_old", "exp_swap_1", "exp_swap_2", "exp_unused", "stage_exp_old")
+    }
+    assert cells["exp_old"] == cells["stage_exp_old"] == ["記録に無い"] * 6
+    assert not any(cell.startswith("*") for cell in cells["exp_swap_1"])
+    assert cells["exp_swap_1"][1].startswith(digest("swap").hex)
+    marked = [cell.startswith("*") for cell in cells["exp_swap_2"]]
+    assert marked == [False, True, False] * 2
+    assert cells["exp_unused"] == ["*なし（使っていない）"] * 6
+    assert "「記録に無い」は、欄が無い前の形の行" in text
+
+    write_ledger(tmp_path, chain([started("unused")]))
+    assert "記録に無い" not in _ledger(tmp_path, tmp_path / "out")[1]
 
 
 def test_the_listing_says_when_the_candidate_variant_was_not_run(tmp_path: Path) -> None:

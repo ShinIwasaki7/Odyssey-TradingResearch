@@ -125,6 +125,8 @@ from odyssey_fx.evaluation.domain.splits import FinalHoldoutSpec, Fold, SplitSta
 from odyssey_fx.evaluation.domain.status import EvaluationStatus
 from odyssey_fx.evaluation.domain.variant import VARIANTS, Paired, RunVariants, Variant
 from odyssey_fx.marketdata.domain.series import SeriesId
+from odyssey_fx.marketdata.domain.spread_table import SpreadTableRef
+from odyssey_fx.marketdata.domain.swap_table import SwapTableRef
 from odyssey_fx.marketdata.domain.time_rule import TimeRuleTableRef
 from odyssey_fx.strategy.compiler.compiled import CompileError
 from odyssey_fx.strategy.declarations.specs import (
@@ -153,12 +155,15 @@ __all__ = [
     "TRIAL_LEDGER_SCHEMA_VERSION",
     "TRIAL_LEDGER_SCHEMA_VERSION_2",
     "TRIAL_LEDGER_SCHEMA_VERSION_3",
+    "TRIAL_LEDGER_SCHEMA_VERSION_4",
     "TRIAL_LEDGER_SCHEMA_VERSION_5",
+    "TRIAL_LEDGER_SCHEMA_VERSION_7",
     "AggregateCondition",
     "CandidateStatus",
     "ChangeKind",
     "CombinedVerdict",
     "ComparisonBasis",
+    "ComparisonBasisV6",
     "Comparator",
     "ConditionOutcome",
     "DeflatedDownsideResult",
@@ -218,6 +223,8 @@ __all__ = [
     "TrialLedgerEntryV3",
     "TrialLedgerEntryV4",
     "TrialLedgerEntryV5",
+    "TrialLedgerEntryV6",
+    "TrialLedgerEntryV7",
     "TrialLedgerEvent",
     "TrialLedgerLine",
     "TrialPhase",
@@ -256,6 +263,7 @@ __all__ = [
     "interim_floor_results",
     "is_selectable_metric",
     "last_digest",
+    "ledger_basis_type",
     "ledger_defect",
     "ledger_kind",
     "ledger_kind_of_names",
@@ -3737,6 +3745,9 @@ class ComparisonBasis:
     run manifest（D06 §9.3）の「入力」と「ポリシー」の群から、単位ごとに違う `compiled_ref` と
     `run_interval` を除いた全項目に、実験の側の値（研究ポリシーの版参照・指標集合の版・戦略
     ファイルの戦略の識別）と**この実行**の環境のダイジェストを足したもの。合成が組み立てる。
+
+    この型そのものは、形式版 2〜5 の台帳の行が持つ形である（もう書いてある行を、書いたときの形の
+    まま読む）。これから書く行は `ComparisonBasisV6`。
     """
 
     research_policy_ref: PolicyRef
@@ -3803,6 +3814,36 @@ class ComparisonBasis:
             raise KernelValueError("ComparisonBasis.timeframe_def_refs must be TimeframeRef")
 
 
+@dataclass(frozen=True, slots=True)
+class ComparisonBasisV6(ComparisonBasis):
+    """形式版 6・7 の台帳の行が持つ比較の前提（人間の決定 2026-12-31。D09 §3）。
+
+    run manifest の「入力」と「ポリシー」の群に後から足された 3 項目を、同じ名前・同じ型で持つ。
+    `None` は「その実行が使っていない」。`ComparisonBasis` には欄が無く、「記録に無い」を表す
+    （使ったかどうかは、台帳の行からは分からない）。
+    """
+
+    #: 円への換算に使うデータの snapshot（決済通貨と口座通貨が同じ実行は `None`）。
+    conversion_snapshot_ref: SnapshotRef | None
+    #: スワップの値の版（スワップを計上しない実行は `None`）。
+    swap_table_ref: SwapTableRef | None
+    #: 幅の表の版（固定の幅の実行は `None`）。
+    spread_table_ref: SpreadTableRef | None
+
+    def __post_init__(self) -> None:
+        ComparisonBasis.__post_init__(self)
+        for label, expected in (
+            ("conversion_snapshot_ref", SnapshotRef),
+            ("swap_table_ref", SwapTableRef),
+            ("spread_table_ref", SpreadTableRef),
+        ):
+            value = getattr(self, label)
+            if value is not None and not isinstance(value, expected):
+                raise KernelValueError(
+                    f"ComparisonBasisV6.{label} must be a {expected.__name__} or None"
+                )
+
+
 class TrialLedgerEvent(Enum):
     """試行台帳の行の種類（D09 §3・§10.10）。"""
 
@@ -3819,12 +3860,18 @@ TRIAL_LEDGER_SCHEMA_VERSION_2: Final = 2
 #: ハッシュ値を足した行の形式版（人間の決定 2026-12-24。D46 の決定 D46-Q4・D46-R1）。
 #: もう書いてある行を読むためだけに残す。
 TRIAL_LEDGER_SCHEMA_VERSION_3: Final = 3
-#: これから書く、探索・比較の基準・事前スクリーニングの行の形式版（D68 の決定 D68-2 = A）。項目は
-#: 版 3 と同じで、実行していない候補の組の結果を空にできる（`TrialLedgerEntryV4`）。
-TRIAL_LEDGER_SCHEMA_VERSION: Final = 4
+#: 項目は版 3 と同じで、実行していない候補の組の結果を空にできる行の形式版（D68 の決定
+#: D68-2 = A。`TrialLedgerEntryV4`）。もう書いてある行を読むためだけに残す。
+TRIAL_LEDGER_SCHEMA_VERSION_4: Final = 4
 #: 段の比較の行だけが使う行の形式版（D45 の決定 B2-3・B2-20）。版 4 の全項目に、実行した組と段の
-#: 結果のファイルのハッシュ値を足す（`TrialLedgerEntryV5`）。
+#: 結果のファイルのハッシュ値を足す（`TrialLedgerEntryV5`）。もう書いてある行を読むためだけに残す。
 TRIAL_LEDGER_SCHEMA_VERSION_5: Final = 5
+#: これから書く、探索・比較の基準・事前スクリーニングの行の形式版（人間の決定
+#: 2026-12-31・2027-01-01。D09 §3・§10.12.6）。版 4 との違いは、比較の前提が
+#: `ComparisonBasisV6` であることだけ。
+TRIAL_LEDGER_SCHEMA_VERSION: Final = 6
+#: これから書く、段の比較の行の形式版。版 5 との違いは、版 6 と同じ。
+TRIAL_LEDGER_SCHEMA_VERSION_7: Final = 7
 
 
 class LedgerRowKind(Enum):
@@ -4028,7 +4075,7 @@ class TrialLedgerEntry:
     食い違いが「型に合わない（L4）」として報告され、種類が分からなくなる（D09 §10.12.2）。
 
     この型そのものは形式版 2 の行である（もう書いてある行を、書いたときの形のまま読む）。
-    これから書く行は `TrialLedgerEntryV4`。
+    これから書く行は `TrialLedgerEntryV6`（段の行は `TrialLedgerEntryV7`）。
     """
 
     schema_version: int
@@ -4078,6 +4125,11 @@ class TrialLedgerEntry:
         self.basis.require(ComparisonBasis, "TrialLedgerEntry.basis")
         if any(item.variant is not variant for variant, item in self.basis.items()):
             raise KernelValueError("TrialLedgerEntry.basis の組と比較の前提の組が違う")
+        basis_type = ledger_basis_type(self.schema_version)
+        if any(type(item) is not basis_type for _, item in self.basis.items()):
+            raise KernelValueError(
+                f"the schema_version {self.schema_version} holds a {basis_type.__name__}"
+            )
         if self.lineage is not None and not isinstance(self.lineage, Lineage):
             raise KernelValueError("TrialLedgerEntry.lineage must be a Lineage or None")
         if self.results is not None and not isinstance(self.results, LedgerResults):
@@ -4181,15 +4233,35 @@ class TrialLedgerEntryV5(TrialLedgerEntryV4):
             )
 
 
+@dataclass(frozen=True, slots=True)
+class TrialLedgerEntryV6(TrialLedgerEntryV4):
+    """形式版 6 の行。項目は版 4 と同じで、比較の前提が `ComparisonBasisV6`（D09 §10.12.6）。"""
+
+
+@dataclass(frozen=True, slots=True)
+class TrialLedgerEntryV7(TrialLedgerEntryV5):
+    """形式版 7 の行（段の比較の行だけ）。項目は版 5 と同じで、比較の前提が `ComparisonBasisV6`
+    （D09 §10.12.6）。"""
+
+
 #: 読める行の形式版と、その型（形式版 1 の行は読込で止める）。
 LEDGER_ENTRY_TYPES: Final[Mapping[int, type[TrialLedgerEntry]]] = MappingProxyType(
     {
         TRIAL_LEDGER_SCHEMA_VERSION_2: TrialLedgerEntry,
         TRIAL_LEDGER_SCHEMA_VERSION_3: TrialLedgerEntryV3,
-        TRIAL_LEDGER_SCHEMA_VERSION: TrialLedgerEntryV4,
+        TRIAL_LEDGER_SCHEMA_VERSION_4: TrialLedgerEntryV4,
         TRIAL_LEDGER_SCHEMA_VERSION_5: TrialLedgerEntryV5,
+        TRIAL_LEDGER_SCHEMA_VERSION: TrialLedgerEntryV6,
+        TRIAL_LEDGER_SCHEMA_VERSION_7: TrialLedgerEntryV7,
     }
 )
+
+
+def ledger_basis_type(schema_version: int) -> type[ComparisonBasis]:
+    """その形式版の行が持つ比較の前提の型（版 6 以上は 3 項目を足した型。D09 §10.12.6）。"""
+    if schema_version >= TRIAL_LEDGER_SCHEMA_VERSION:
+        return ComparisonBasisV6
+    return ComparisonBasis
 
 
 def candidate_is_needed(kind: LedgerRowKind, standard: SearchVerdict) -> bool:
@@ -4372,7 +4444,7 @@ def _shape_defect(entry: TrialLedgerEntry) -> str | None:
             return f"the kind {entry.kind.value} does not match the names ({named.value})"
         screened = (entry.screening_result, entry.screening_artifact_digest)
         if (entry.kind is LedgerRowKind.STAGE) is not isinstance(entry, TrialLedgerEntryV5):
-            return "the lines of a stage, and only those, have the schema version 5"
+            return "the lines of a stage, and only those, have the schema version 5 or 7"
         if entry.kind is LedgerRowKind.SCREENING and entry.event is TrialLedgerEvent.FINISHED:
             return _screening_finish_defect(entry)
         if any(item is not None for item in screened):
@@ -4403,10 +4475,10 @@ def _shape_defect(entry: TrialLedgerEntry) -> str | None:
 
 
 def _candidate_not_run_defect(entry: TrialLedgerEntry, results: LedgerResults) -> str | None:
-    """L5 の候補の組の結果が空の行: 空でよいのは、形式版 4 の、比較の基準でも「満たす」でもない行
-    だけ（D68 §3.3）。版の判定は標準の組の区分のままで、割れた・保留の印は付かない。"""
+    """L5 の候補の組の結果が空の行: 空でよいのは、形式版 4 以上の、比較の基準でも「満たす」でもない
+    行だけ（D68 §3.3）。版の判定は標準の組の区分のままで、割れた・保留の印は付かない。"""
     if not isinstance(entry, TrialLedgerEntryV4):
-        return "only a line of the schema version 4 may leave the candidate variant null"
+        return "only a line of the schema version 4 or later may leave the candidate variant null"
     if entry.kind is LedgerRowKind.BASELINE:
         return "a baseline line always has the results of the candidate variant"
     if entry.verdict in _MET_VERDICTS:

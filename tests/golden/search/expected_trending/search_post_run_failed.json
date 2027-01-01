@@ -3,9 +3,9 @@
     "execution.lock": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "experiment_manifest.json": "eed815f223e82265c900b0ced72a547d29b911e2644813e661a611e6771b4031",
     "experiment_outcome.json": "675bdf7cf5f6576fefab0ee2e465b961d65f6f2e0af5706c9914f92260e0f5e0",
-    "report.md": "d61b0f6b83a12cff5a43118fd19ab40c1476ff05a7e25f18330063b0b3c4f646",
+    "report.md": "84cef58a3063895c8f9337b43a7ada2b0fc540e666bf61383abbc2aabc789008",
     "search/baseline_comparison_standard.json": "1c4cbbfb65a2378f916ad2632d23bfc6cfb0117b45f05707f7734662905bb17d",
-    "search/ledger_execution.json": "49d5bc07dfeaf1b898e9ecbdde3dc9a161f541a1e0469669e09133e7baf318d0",
+    "search/ledger_execution.json": "b5f449f9894b875edb9465aade288c29923d5bede93ff98753d3ce27c5460233",
     "search/standard/selection_f0.json": "3c178eb45888311d258dd0cc45016dc25d3f98b7ede287848b98eb92525efe86",
     "search/standard/selection_f1.json": "dd8c5ce5a308964ea1622d1e8ec27e2069f6afa1b82d828e1401ad3661fb30f7",
     "search/standard/trial_metrics.parquet": "4379c3d0f3af110bd19788a6b126946dad5bc4485ca96b08ae489e204b95b49d",
@@ -20,5 +20,5 @@
     "search/standard/units/f1_TRAIN_t1.start.json": "3daaac442e2404644e33dc04bb1a780a301d7012d54041d27ca2aee0f9e7b6cb",
     "search/trade_diagnostics_standard.json": "79d31ae9cb3e0ba8884da15111e30989d97d5d2536bd0c7a5d1c577ce937ff3e"
   },
-  "trial_ledger": "c9124ea9e356a6624d2a06c309546fca5a1f93e796def609f4a0f03aaf9ee664"
+  "trial_ledger": "71b12b1cc3b440c834088ebcb2a07e20ddfeb139b26853c9ddf5f692c8867637"
 }

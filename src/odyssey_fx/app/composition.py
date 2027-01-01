@@ -215,6 +215,7 @@ from odyssey_fx.evaluation.domain.search import (
     SCREENING_EXPERIMENT_PREFIX,
     STAGE_EXPERIMENT_PREFIX,
     ComparisonBasis,
+    ComparisonBasisV6,
     EvaluationStandardV5,
     LedgerRowKind,
     ParameterAssignment,
@@ -2517,7 +2518,7 @@ def _basis_of_trials(
             for unit, config in trial.run_configs
             if unit.variant is variant
         )
-        return ComparisonBasis(
+        return ComparisonBasisV6(
             research_policy_ref=research_policy_ref,
             metric_set_version=metric_set_version,
             snapshot_ref=config.snapshot_ref,
@@ -2539,6 +2540,9 @@ def _basis_of_trials(
             variant=variant,
             time_rule_table_ref=table_ref_of(variant),
             run_end=config.run_end,
+            conversion_snapshot_ref=config.conversion_snapshot_ref,
+            swap_table_ref=config.swap_table_ref,
+            spread_table_ref=config.spread_table_ref,
         )
 
     return Paired.build(basis_of)
