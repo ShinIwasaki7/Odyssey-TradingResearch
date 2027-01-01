@@ -1481,6 +1481,11 @@ class Runner:
             state.closed_seen_prs.append(number)
         self._unstall(ctx, number, merged=False)
 
+    def _close_if_open(self, ctx: _Context, number: int) -> None:
+        """まだ開いている PR だけを閉じる（merge 済み・閉じられた PR は変えない）。"""
+        if self._pr_status(ctx, number).state is PrState.OPEN:
+            self._close_pr(ctx, number)
+
     def _global_variant(self, ctx: _Context, numbers: Sequence[int]) -> str:
         """全体の止まりの答えの組: 並びに発想役のカードの PR があれば答え 3 は「閉じる」、実行記録
         の PR だけなら答えは 2 つ（D33 の決定 9、第3.7節）。"""
@@ -6093,10 +6098,14 @@ class Runner:
             None,
         )
         if card.pr is not None and card.pr.get("kind") in {"prereg", "report", "done"}:
-            status = self._pr_status(ctx, int(card.pr["number"]))
-            if status.state is PrState.OPEN:
-                self._close_pr(ctx, int(card.pr["number"]))
+            self._close_if_open(ctx, int(card.pr["number"]))
             card.pr = None
+        fix_pr = card.checks.get("fix_pr")
+        if isinstance(fix_pr, int):
+            # 候補の固定の記録の PR（関所 1）も閉じる（D25 §4.7 の T41）。開いたまま残すと、終えた
+            # カードの固定の記録が後から main に入りうる。人間が merge した PR は変えない。
+            self._close_if_open(ctx, fix_pr)
+            card.checks.pop("fix_pr")
         if source is not None:
             self._open_done_pr(ctx, card, outcome, source=source)
         # PR のコミットを作った後に「終える」の途中の印を外す（作れなければ次の 1 歩でやり直す）。

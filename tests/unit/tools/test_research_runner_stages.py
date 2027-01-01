@@ -19,6 +19,7 @@ from tools.ops.hypothesis_cards.repo import ToolFailure
 from tools.ops.research_runner.ports import (
     GateInputs,
     GateResult,
+    PrState,
     ReportOutput,
     VerdictOutput,
     WorkerPoll,
@@ -324,6 +325,63 @@ def test_a_fixation_pr_that_failed_ci_resolves_when_it_is_merged(rig: Rig) -> No
     assert _reasons(rig) == set()
     assert _phase(rig) == "C12"
     assert "fix_pr" not in rig.card(CARD_ID)["checks"]
+
+
+@pytest.mark.parametrize("reason", ["CI_FAILED", "REPRO_MISMATCH"])
+@pytest.mark.parametrize("fix_state", ["open", "merged", "closed"])
+def test_ending_a_c11_card_closes_only_an_open_fixation_pr(
+    rig: Rig, reason: str, fix_state: str
+) -> None:
+    """「このカードを終える」は、どの理由の止まりからでも、開いている候補の固定の記録の PR を閉じる
+    （D25 §4.7 の T41）。人間が merge した・閉じた PR には触らない。"""
+    _inject(rig, "C11")
+    branch = f"candidate-fix/{CARD_ID}"
+    rig.world.branches[branch] = rig.world.main
+    number = rig.world.open_pr(branch, "[関所 1] 人工", "本文")
+    if fix_state == "merged":
+        rig.world.merge(number)
+    elif fix_state == "closed":
+        rig.github.close_pr(number)
+    store = StateStore(rig.paths.state_dir)
+    card = store.load_card(CARD_ID)
+    card.checks["fix_pr"] = number
+    card.ending, card.return_phase, card.phase = reason, "C11", "C13"
+    store.save_card(card)
+    closed: list[int] = []
+    original = type(rig.github).close_pr
+
+    def close(self: object, target: int) -> None:
+        closed.append(target)
+        original(self, target)  # type: ignore[arg-type]
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(type(rig.github), "close_pr", close)
+        rig.step()
+    assert _phase(rig) == "C14" and rig.card(CARD_ID)["outcome"] == reason
+    assert closed == ([number] if fix_state == "open" else [])
+    wanted = PrState.MERGED if fix_state == "merged" else PrState.CLOSED
+    assert rig.world.prs[number].state is wanted
+    assert "fix_pr" not in rig.card(CARD_ID)["checks"]
+
+
+def test_the_answer_to_end_closes_the_fixation_pr_that_failed_ci(rig: Rig) -> None:
+    """固定の記録の PR の CI が落ちた止まりに「このカードを終える」と答えると、その PR も閉じる。"""
+    _inject(rig, "C11")
+    rig.step()
+    record = rig.world.exec_dir / "research/candidate_fixes" / ("a" * 64) / "1" / "1.yaml"
+    record.parent.mkdir(parents=True)
+    record.write_text("schema_version: 1\n", encoding="utf-8")
+    rig.procs.finish("fix", 0)
+    rig.step()
+    fix = next(pr for pr in rig.world.prs.values() if pr.branch.startswith("candidate-fix/"))
+    fix.forced_fail = 2
+    rig.step()
+    rig.step()
+    assert _reasons(rig) == {"CI_FAILED"}
+    rig.world.answer(rig.world.issue_for("CI_FAILED").number, "2")
+    rig.step()
+    rig.step()
+    assert _phase(rig) == "C14" and fix.state is PrState.CLOSED
 
 
 # --- C12 最終検証中 -------------------------------------------------------------------
