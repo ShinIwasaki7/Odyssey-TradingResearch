@@ -316,9 +316,9 @@ uv run python -m tools.ops.mac_migration compare --before $D/before.json --after
 
 **不合格のとき**は、合わない物だけを写し直す。リモートログインをもう切っていたら、7.3 の「また写すとき」の順で行う。
 
-1. 合わない物の一覧（Mac Studio にできた `$D/recopy`）を、今の Mac の同じ場所に写す【人間・今の Mac】: `rsync -a sanchez@<Mac Studio の名前>.local:odyssey_mac_migration/<日付>/recopy ~/odyssey_mac_migration/<日付>/`
-2. `compare` が出した `rsync` の命令を、`<Mac Studio の名前>` を書き換えて、今の Mac で実行する【人間】。
-3. `hash` からやり直す。**`--out` も `--recopy` も、別の名前にする**（`after_2.json`・`recopy_2` など。同じ名前があると止まる）。`compare` の `--after` には、新しい方を渡す。
+1. 合わない物の一覧のフォルダ（Mac Studio にできた、**その回の `--recopy` に渡したフォルダ**。1 回目は `$D/recopy`）を、今の Mac の同じ場所に写す【人間・今の Mac】: `rsync -a sanchez@<Mac Studio の名前>.local:odyssey_mac_migration/<日付>/<その回のフォルダの名前> ~/odyssey_mac_migration/<日付>/`。2 の命令は、このフォルダの中の一覧を、絶対パスで読む。
+2. その回の `compare` が出した `rsync` の命令を、`<Mac Studio の名前>` を書き換えて、今の Mac で実行する【人間】。
+3. `hash` からやり直す。**`--out` も `--recopy` も、別の名前にする**（`after_2.json`・`recopy_2` など。同じ名前があると止まる）。`compare` の `--after` には、新しい方を渡す。また不合格なら、1 の命令のフォルダの名前も、その回の名前（`recopy_2` など）に替える。
 
 ### 7.5 実行用の worktree、封印のリンク、写した後の検査【人間・Mac Studio】
 
