@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from enum import Enum
 
 from odyssey_fx.common.errors import KernelValueError
-from odyssey_fx.strategy.declarations.missing import MissingInputPolicy, SkipEvaluation
+from odyssey_fx.strategy.declarations.missing import MissingInputPolicy
 from odyssey_fx.strategy.declarations.read_spec import require_missing_policy
 from odyssey_fx.strategy.declarations.refs import OutputRef
 from odyssey_fx.strategy.declarations.validation import (
@@ -81,7 +81,7 @@ class ValidityBinding:
 
     source: OutputRef
     mode: ValidityMode
-    on_missing: MissingInputPolicy = SkipEvaluation()
+    on_missing: MissingInputPolicy
 
     def __post_init__(self) -> None:
         require_instance(self.source, OutputRef, "ValidityBinding.source")

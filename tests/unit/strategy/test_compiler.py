@@ -69,6 +69,7 @@ from odyssey_fx.strategy.declarations.evaluation import (
     OnRuntimeEvent,
     RuntimeEventKind,
 )
+from odyssey_fx.strategy.declarations.missing import SkipEvaluation
 from odyssey_fx.strategy.declarations.opportunity import (
     OpportunityValiditySpec,
     ValidityBinding,
@@ -573,6 +574,7 @@ def test_a_validity_binding_must_point_at_a_value_output() -> None:
                 ValidityBinding(
                     source=OutputRef("entry_trigger", "opportunity"),
                     mode=ValidityMode.REQUIRE_UNTIL_ORDER_REQUEST,
+                    on_missing=SkipEvaluation(),
                 ),
             )
         ),
