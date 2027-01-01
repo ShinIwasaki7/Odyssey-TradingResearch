@@ -33,6 +33,7 @@ from tools.ops.research_runner.state import (
     format_time,
 )
 from tools.ops.research_runner.store import LocalStore, VersionStores
+from tools.ops.research_runner.texts import place_label
 from tools.ops.screening_backfill.execute import runner_heavy
 from tools.viewer.progress_data import _baseline_slots
 
@@ -258,6 +259,15 @@ def test_the_ledger_check_reads_the_local_tree(rig: Rig) -> None:
     for card_id, experiment in EXP.items():
         found = runner.stores.version_dir(card_id, experiment, 1)
         assert found.local_path() == rig.paths.version_dir(experiment, 1)
+
+
+def test_a_question_shows_where_the_card_was_computed(rig: Rig) -> None:
+    """問いの issue の場所は、進行状況の画面・`status` と同じに、実行した場所（D71 の仮決定 7）。"""
+    runner = rig.runner()
+    before = {card_id: runner._place_label(card_id) for card_id in EXP}
+    _bring_home(rig, AWS, SWITCHED)
+    assert {card_id: runner._place_label(card_id) for card_id in EXP} == before
+    assert before[AWS] == place_label("aws") != before[SWITCHED] == place_label("mac")
 
 
 # --- 比較の基準 ---------------------------------------------------------------------------

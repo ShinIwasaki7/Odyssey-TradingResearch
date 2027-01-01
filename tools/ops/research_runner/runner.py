@@ -1983,9 +1983,10 @@ class Runner:
         return issue
 
     def _place_label(self, card_id: str) -> str:
-        """カードの場所の表示（D40 §3.5、仮置き 6）。読めない記録で問いを止めない。"""
+        """カードの場所の表示（D40 §3.5、仮置き 6）。読めない記録で問いを止めない。手元に持ち帰った
+        カードも、進行状況の画面と `status` と同じに、実行した場所を出す（D71 の仮決定 7）。"""
         try:
-            return place_label(self._working_place(card_id))
+            return place_label(self.places.place_of(card_id))
         except ToolFailure:
             return place_label(None)
 

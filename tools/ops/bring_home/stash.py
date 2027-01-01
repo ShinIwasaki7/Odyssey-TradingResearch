@@ -16,7 +16,8 @@
 
 - 正本を S3 に切り替えたときの一覧（`runs/runner/switched/<カード>.json` の `matched_on_s3`）。
 - 2026-12 の移行の一覧（`~/odyssey_migration/<日付>/`。照合の報告 `verify.json` で「一致」になった
-  物だけ）。
+  物だけ）。このうち `data/` の物は、上げた後に手元から消した入力データを含む（S3 だけが持つ）ので、
+  一覧にも手元にも無ければ止める。
 
 中身は SHA-256 を数えるだけで、開いて解釈しない（成績を読まない）。
 """
@@ -299,9 +300,10 @@ def _files(root: Path) -> tuple[dict[str, int], list[str]]:
 
 
 def verify(
-    stash: Path, listing: Listing, records: Mapping[str, Record], digests: Digests
+    stash: Path, listing: Listing, records: Mapping[str, Record], digests: Digests, repo: Path
 ) -> list[str]:
-    """退避の写しを一覧と SHA-256 の記録で照合し、合わない点を返す（空なら一致）。"""
+    """退避の写しを一覧と SHA-256 の記録で照合し、合わない点を返す（空なら一致）。`repo` は、移行で
+    上げた入力データが手元にあるかを見るためだけに使う。"""
     root = stash / BUCKET_DIR
     if root.is_symlink() or not root.is_dir():
         return [f"退避の写しのフォルダ {root} が無い"]
@@ -320,6 +322,11 @@ def verify(
     for key in sorted(records.keys() - wanted.keys()):
         if records[key].canonical:
             problems.append(f"S3 が正本の物が、一覧に無い: {key}（記録: {records[key].source}）")
+        elif key.startswith("data/") and not (repo / key).is_file():
+            problems.append(
+                "移行で S3 に上げた入力データが、一覧にも手元にも無い: "
+                f"{key}（記録: {records[key].source}）"
+            )
     for key in sorted(records.keys() & wanted.keys() & files.keys()):
         if wanted[key] == files[key] and digests.of(root / key) != records[key].sha256:
             problems.append(f"SHA-256 が記録と違う: {key}（記録: {records[key].source}）")

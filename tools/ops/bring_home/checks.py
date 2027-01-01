@@ -6,11 +6,13 @@
   ファイルと、設定が指すスワップの値の版・幅の表の版）。
 - `remaining_problems`: 持ち帰っていないカードが残っていないか。計算の場所の PR（`place: mac` にし、
   `aws` の項目を消す PR）を merge する前に使う。
+- `lost_versions`: 正本が研究の保存先のカードの、実行した版のディレクトリが欠けていないか（欠けた
+  まま設定を切り替えると、台帳の照合からその版が知らせずに外れる。D71 §3.4）。
 """
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterator
+from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
@@ -25,6 +27,7 @@ from tools.ops.hypothesis_cards.repo import ToolFailure
 from tools.ops.research_runner.baseline_state import BaselinePhase, BaselineStore
 from tools.ops.research_runner.cloud import JobStore
 from tools.ops.research_runner.compute import PlaceStore
+from tools.ops.research_runner.ledger_rows import executed_versions
 from tools.ops.research_runner.repro import swap_table_missing
 from tools.ops.research_runner.state import (
     CardPhase,
@@ -33,6 +36,7 @@ from tools.ops.research_runner.state import (
     GlobalState,
     StateStore,
 )
+from tools.ops.research_runner.store import version_prefix
 
 __all__ = [
     "CONFIG_DIRS",
@@ -40,6 +44,7 @@ __all__ = [
     "data_problems",
     "engine_problems",
     "load_engine",
+    "lost_versions",
     "remaining_problems",
 ]
 
@@ -153,6 +158,49 @@ def remaining_problems(repo: Path, engine: Engine) -> list[str]:
         problems += [
             f"{card_id}: 持ち帰り（{home.at}）の後に AWS で実行された（{job}）。持ち帰り直す"
             for job in stale_jobs(engine, card_id, home.at)
+        ]
+    return problems
+
+
+def lost_versions(
+    repo: Path, engine: Engine, ledgers: Iterable[bytes], listed: Collection[str] = ()
+) -> list[str]:
+    """正本が研究の保存先のカードと比較の基準の、実行した版のうち、版のディレクトリが `listed`
+    （バケットの一覧にある版のディレクトリの名前）にも手元にも無い物。
+
+    実行した版は、カードの状態の実行の記録（`executions`）か、試行台帳（`ledgers`。実験の名前と版の
+    有無だけを見る）の行がある版。どちらにも無い版（事前登録だけの版など）は数えない。台帳が無い・
+    読めない行がある・カードの状態が無いときは、確かめられないので、その文を返す。
+    """
+    tables = list(ledgers)
+    if not tables:
+        return ["試行台帳を読めないので、実行した版がそろっているかを確かめられない"]
+    problems: list[str] = []
+    rows: set[tuple[str, int]] = set()
+    for data in tables:
+        found, broken = executed_versions(data)
+        rows |= found
+        if broken:
+            problems.append(
+                f"試行台帳に読めない行が {broken} 行あり、実行した版がそろっているかを"
+                "確かめられない"
+            )
+    for card_id in engine.store_ids():
+        experiment, card = engine.experiment_of(card_id), engine.cards.get(card_id)
+        if experiment is None:
+            if card is None:
+                problems.append(f"{card_id}: カードの状態が無く、実行した版を確かめられない")
+            continue
+        versions = {version for name, version in rows if name == experiment}
+        try:
+            versions |= {int(key) for key in (card.executions if card is not None else {})}
+        except (TypeError, ValueError):
+            problems.append(f"{card_id}: カードの状態の実行の記録の形が違う")
+        problems += [
+            f"{card_id}: 実行した版のディレクトリが、S3 の一覧にも手元にも無い: {name}"
+            for version in sorted(versions)
+            if (name := version_prefix(experiment, version)) not in listed
+            and not (repo / name).is_dir()
         ]
     return problems
 

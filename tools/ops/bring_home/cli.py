@@ -34,6 +34,7 @@ from tools.ops.bring_home.checks import (
     data_problems,
     engine_problems,
     load_engine,
+    lost_versions,
     remaining_problems,
     stale_jobs,
 )
@@ -57,7 +58,7 @@ from tools.ops.bring_home.stash import (
 )
 from tools.ops.hypothesis_cards.repo import HYPOTHESES_DIR, ToolFailure
 from tools.ops.research_runner.adapters import LocalEvaluation, LocalProcesses, SystemClock
-from tools.ops.research_runner.bundle import REVIEW_LEDGER
+from tools.ops.research_runner.bundle import REVIEW_LEDGER, TRIAL_LEDGER
 from tools.ops.research_runner.cli import EXEC_WORKTREE
 from tools.ops.research_runner.compute import COMPUTE_PATH, load_compute
 from tools.ops.research_runner.disk import gb
@@ -112,6 +113,14 @@ def _review_ledger(repo: Path) -> bytes | None:
     """実行用の worktree の審査台帳（Voyager Research Engine の片づけと同じ物）。"""
     path = repo / EXEC_WORKTREE / REVIEW_LEDGER
     return path.read_bytes() if path.is_file() else None
+
+
+def _trial_ledgers(repo: Path) -> list[bytes]:
+    """試行台帳（実行用の worktree の物と、main の物。読めた物だけ）。実行した版の名前を見る。"""
+    path = repo / EXEC_WORKTREE / TRIAL_LEDGER
+    main = GitSnapshot(repo, "origin/main").read(TRIAL_LEDGER)
+    local = path.read_bytes() if path.is_file() else None
+    return [data for data in (local, main) if data is not None]
 
 
 def _report(problems: Sequence[str], out: TextIO) -> None:
@@ -196,7 +205,7 @@ def _verified(
         for card_id in engine.known_ids()
         for job in stale_jobs(engine, card_id, since)
     ]
-    problems += verify(where.stash, listing, records, digests)
+    problems += verify(where.stash, listing, records, digests, repo)
     if problems:
         _stop("退避の写しが、一覧か SHA-256 の記録と合わない", problems, out)
         return None
@@ -269,7 +278,7 @@ def _show_plan(engine: Engine, plan: Plan, out: TextIO) -> None:
             if (name := version_prefix(experiment, version)) not in found
         ]
         if absent:
-            # 事前登録だけで実行しなかった版など。止めずに、人間が見られるように出す。
+            # 事前登録だけで実行しなかった版など。実行した版は、この後の `lost_versions` が止める。
             print(f"S3 にも版のディレクトリが無い版: {card_id}（{'、'.join(absent)}）", file=out)
 
 
@@ -308,6 +317,10 @@ def _restore(repo: Path, where: Surroundings, *, go: bool, out: TextIO) -> int:
         tracked = _tracked(repo)
         plan = _make_plan(repo, where, engine, listing, tracked, digests, out)
         _show_plan(engine, plan, out)
+        listed = set().union(*plan.version_dirs.values())
+        lost = lost_versions(repo, engine, _trial_ledgers(repo), listed)
+        if lost:
+            return _stop("実行した版がそろわないので、1 つも置いていない", lost, out)
         if plan.conflicts:
             return _stop("置けない物があるので、1 つも置いていない", plan.conflicts, out)
         free = where.free_bytes(repo)
@@ -336,10 +349,19 @@ def _restore(repo: Path, where: Surroundings, *, go: bool, out: TextIO) -> int:
 
 
 def _check(repo: Path, out: TextIO) -> int:
-    problems = [*remaining_problems(repo, load_engine(repo)), *data_problems(repo, _tracked(repo))]
+    engine = load_engine(repo)
+    problems = remaining_problems(repo, engine)
+    try:
+        problems += lost_versions(repo, engine, _trial_ledgers(repo))
+    except ToolFailure as exc:  # 読めない場所の記録は `remaining_problems` も名前を出している
+        problems.append(f"実行した版がそろっているかを確かめられない: {exc}")
+    problems += data_problems(repo, _tracked(repo))
     if problems:
         return _stop("計算の場所の PR を merge してはいけない", problems, out)
-    print("合格: 持ち帰っていないカードは無く、研究期間の入力データは手元に全部ある", file=out)
+    print(
+        "合格: 持ち帰っていないカードは無く、実行した版と研究期間の入力データは手元に全部ある",
+        file=out,
+    )
     return 0
 
 

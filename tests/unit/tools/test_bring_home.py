@@ -35,6 +35,7 @@ from tools.cloud.migration.inventory import Entry, Inventory
 from tools.ops.bring_home import cli, place
 from tools.ops.bring_home.stash import BUCKET_DIR, LISTING_FILE, Record, newest
 from tools.ops.research_runner.baseline_state import BaselinePhase, BaselineRecord, BaselineStore
+from tools.ops.research_runner.cli import EXEC_WORKTREE
 from tools.ops.research_runner.cloud import JobRecord, JobState, JobStore
 from tools.ops.research_runner.compute import PlaceStore
 from tools.ops.research_runner.state import CardState, GlobalState, OpenReason, StateStore
@@ -158,6 +159,22 @@ def world(tmp_path: Path) -> World:
     return made
 
 
+def _ledger(*versions: tuple[str, int]) -> bytes:
+    """人工の試行台帳の行（実験の名前・版・出来事だけ）。"""
+    rows = (
+        {"entry": {"event": "STARTED", "experiment_name": name, "experiment_version": version}}
+        for name, version in versions
+    )
+    return "".join(f"{json.dumps(row)}\n" for row in rows).encode()
+
+
+def _exec_ledger(world: World, data: bytes) -> None:
+    """実行用の worktree の試行台帳（main に入る前の行を持ちうる）。"""
+    path = world.repo / EXEC_WORKTREE / "research" / "trial_ledger.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+
+
 def _inputs(world: World) -> None:
     """設定・入力データ・一巡の記録（git で管理する物は目録と設定と `done/` だけ）。"""
     repo = world.repo
@@ -206,6 +223,9 @@ def _inputs(world: World) -> None:
     for card_id in (AWS, SWITCHED, MAC):
         (done / f"{card_id}.yaml").write_text("{}")
         (done / f"{card_id}.outcome.yaml").write_text("{}")
+    (repo / "research" / "trial_ledger.jsonl").write_bytes(
+        _ledger(*((EXP[card_id], 1) for card_id in EXP))
+    )
     _git(repo, "init", "-q")
     _git(repo, "add", "configs", "research", "data/snapshots")
     _git(repo, "commit", "-q", "-m", "artificial")
@@ -474,6 +494,27 @@ def test_the_migration_record_is_compared_too(world: World) -> None:
     assert code == 1 and "SHA-256 が記録と違う" in text
 
 
+def test_migrated_input_data_that_is_nowhere_stops(world: World) -> None:
+    """移行で S3 に上げた `data/` の物が一覧に無い: 手元にも無ければ失われているので止まる。手元に
+    あれば続ける。`runs/` の物は、S3 の片づけで消えていることがあるので止まらない。"""
+    key = "data/raw/oanda_mt5/2026-10-16/USDJPY/USDJPY_2020-01_m1.csv.gz"
+    _migrated(world, key, b"raw minutes")
+    before = world.tree()
+    for args in (("verify",), ("restore", "--go", "--no-aws-machines")):
+        code, text = world.call(*args)
+        assert code == 1 and f"一覧にも手元にも無い: {key}" in text, text
+    assert world.tree() == before
+    path = world.repo / key
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"raw minutes")
+    assert world.call("verify")[0] == 0
+
+
+def test_a_migrated_run_detail_that_was_cleaned_up_does_not_stop(world: World) -> None:
+    _migrated(world, f"runs/{run_id('cleaned')}/result.json", b"x")
+    assert world.call("verify")[0] == 0
+
+
 def test_an_entry_that_never_matched_on_s3_is_not_a_record(world: World) -> None:
     """移行の照合で一致しなかった物の行は、S3 の中身の記録ではないので比べない。"""
     _migrated(world, "data/raw/oanda_mt5/2026-10-16/manifest.json", b"abc", "size_mismatch")
@@ -487,6 +528,78 @@ def test_the_newest_record_wins(world: World) -> None:
     old = Record("a", "2026-12-08T00:00:00Z", "old", False)
     new = Record("b", "2026-12-25T00:00:00Z", "new", True)
     assert newest([{"k": old}, {"k": new}]) == newest([{"k": new}, {"k": old}]) == {"k": new}
+
+
+# --- 実行した版がそろっているか（取りやめた仮決定 92: 知らせずに台帳の照合から外さない） ------
+
+
+def _in_the_state(world: World) -> None:
+    executions = {"3": {"experiment_id": "a" * 64, "execution": 1}}
+    world.states.save_card(_card(AWS, 3, executions=executions))
+
+
+def _in_the_exec_ledger(world: World) -> None:
+    world.states.save_card(_card(AWS, 3))
+    _exec_ledger(world, _ledger((EXP[AWS], 3)))
+
+
+def _in_the_main_ledger(world: World) -> None:
+    world.states.save_card(_card(AWS, 3))
+    (world.repo / "research" / "trial_ledger.jsonl").write_bytes(_ledger((EXP[AWS], 3)))
+    _git(world.repo, "commit", "-q", "-a", "-m", "ledger")
+    _git(world.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+
+
+@pytest.mark.parametrize("record", [_in_the_state, _in_the_exec_ledger, _in_the_main_ledger])
+def test_an_executed_version_that_is_nowhere_stops(
+    world: World, record: Callable[[World], None]
+) -> None:
+    """実行の記録がある版のディレクトリが、一覧にも手元にも無ければ、何も置かずに止まる。"""
+    record(world)
+    before = world.tree()
+    name = f"runs/experiments/{EXP[AWS]}/v3"
+    for args in (("restore",), ("restore", "--go", "--no-aws-machines")):
+        code, text = world.call(*args)
+        assert code == 1 and f"一覧にも手元にも無い: {name}" in text, text
+    assert world.tree() == before
+    assert name in world.call("check")[1]
+    (world.repo / name).mkdir(parents=True)  # 手元にあれば続ける
+    assert world.restore()[0] == 0
+    assert world.call("check")[0] == 0
+
+
+def test_a_version_that_was_only_registered_is_shown_and_does_not_stop(world: World) -> None:
+    world.states.save_card(_card(AWS, 3))
+    code, text = world.restore()
+    assert (
+        code == 0 and f"版のディレクトリが無い版: {AWS}（runs/experiments/{EXP[AWS]}/v3）" in text
+    )
+    assert world.call("check")[0] == 0
+
+
+def test_an_executed_baseline_that_is_nowhere_stops(world: World) -> None:
+    for key in [key for key in world.client.objects if f"/{BASELINE}/" in key]:
+        del world.client.objects[key]
+    world.download()
+    code, text = world.restore()
+    assert code == 1 and f"{BASELINE}/v1" in text
+
+
+@pytest.mark.parametrize("case", ["broken", "absent", "no_state"])
+def test_executed_versions_that_cannot_be_confirmed_stop(world: World, case: str) -> None:
+    if case == "broken":
+        _exec_ledger(world, b"{half a row\n")
+    elif case == "absent":
+        _git(world.repo, "rm", "-q", "research/trial_ledger.jsonl")
+        _git(world.repo, "commit", "-q", "-m", "no ledger")
+        _git(world.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    else:
+        world.places.fix("h-20270101-orphan", "aws", TAKEN)
+    before = world.tree()
+    for args in (("restore", "--go", "--no-aws-machines"), ("check",)):
+        code, text = world.call(*args)
+        assert code == 1 and "確かめられない" in text
+    assert world.tree() == before
 
 
 # --- 上書きしない・やり直せる ---------------------------------------------------------------
