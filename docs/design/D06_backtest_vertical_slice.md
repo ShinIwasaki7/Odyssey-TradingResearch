@@ -211,6 +211,8 @@ D01 §7.2 の一覧をそのまま使い、モジュールの追加・分割は�
 
 **【2026-12-31 注記】** `sources` と、第10.5節の手順2b の出来高の検査は、**まだ実装していない**。出来高を入力に取る部品がカタログに 1 つも無く、出来高を読む run が作れないためである。**この 2 つは、別の PR で今すぐ作る**（決定。2026-12-31、人間）。その PR が入るまでは、出来高を受け取る部品がカタログに入ると落ちるテストが守る（`tests/unit/strategy/test_no_volume_input_yet.py`）。出所の内訳は、それまでも snapshot の manifest から読める。
 
+**【2027-01-01 注記】** 上の注記の「別の PR」で、`sources` と、第10.5節の手順2b の検査を**実装した**（決めた点は、手順2b の 2027-01-01 の注記の 1〜9）。出来高を受け取る部品がカタログに入ると落ちるテストは、役目を終えたので消した。代わりに、手順2b の検査のテスト（`tests/semantics/backtest/test_unknown_volume.py`）と、足の出来高を読むモジュールの一覧を固定するテスト（`tests/architecture/test_volume_readers.py`）が守る。
+
 **v1.18 案で改める型**（2026-10-30。要決定 A (a)。仮置き R4b-1〜R4b-4。D09 第17.10節）: `RunConfig` に、最終検証の run が読む**封印の snapshot と partition の並び**を持つ任意の項目を足す。
 - **名前と型**（仮置き R4b-1）: 案は `sealed_reads: tuple[GrantedRead, ...]`（既定は空の `()`）。要素の型は、最終検証の実装（PR #117）が `marketdata.domain.final_grant` に置いた `GrantedRead`（読む snapshot の識別子 `snapshot_id` と partition の識別子 `partition_id` の組。OANDA MT5 の経路の 2 つの封印の区分の partition だけを受け付ける）をそのまま使う。`RunConfig` の置き場 `domain.policies` は既に `marketdata.domain` の型（`SeriesId`・`BarKey`）を使っているので、層の向きは変わらない。
 - **並びの形**（仮置き R4b-2）: 系列の順、同じ系列の中は期間の始まりの順に並べ、partition の識別子は重ならない（1 つの partition を読む snapshot は 1 つ。D09 仮置き R2-9）。関所の許可の並び（`FinalReadGrant.reads`）と同じ規則で、外れた並びでは `RunConfig` を作れない（`KernelValueError`）。
@@ -967,7 +969,7 @@ JSON。項目は次のとおり【合意済み】全体計画 §5.4.5 を具体�
 | ポリシー | `risk_policy_ref`、`execution_policy_ref`（`entry_delay_bars`・Δ・有効時間・`resolution_hierarchy`・`reference_quote_source` を含む）、`cost_model_ref`（`swap_modeled=False`）、`conversion_policy_ref`（`pivot_currency`・`max_observation_skew`）、`delay_scenario_ref`、`symbol_spec_ref`、`calendar_ref`、`timeframe_def_refs` |
 | 実行の構造 | `BACKTEST_PHASES` のフェーズ集合（D02 §3.3 の要求）、`IdAllocator.snapshot()`（D02 §7.3） |
 | 足内競合 | `resolution_hierarchy`、`UNRESOLVED_SL_PRIORITY` の件数と割合（ADR-0030） |
-| 能力検査 | **`DataCapabilityReport` の全体**（`compiled_match`、`IntegrityReport`、`HierarchyCheckResult` の全件、`runnable`、`reason`、v1.15 で足した `sources`（出所の内訳））。要約に畳まない。**【2026-12-28 注記（D65 の PR 3）】** `HierarchyCheckResult` の全件は、件数と照合値（`hierarchy_summary`）と不合格の全部（`hierarchy_failures`）に替えた（D65 の決定 1・2、第4.6節）。報告に書式の番号 `schema_version`（2）を足し、番号の無い報告は、全件を持つ古い書式として読む。ほかの項目は、今までどおり要約に畳まない |
+| 能力検査 | **`DataCapabilityReport` の全体**（`compiled_match`、`IntegrityReport`、`HierarchyCheckResult` の全件、`runnable`、`reason`、v1.15 で足した `sources`（出所の内訳））。要約に畳まない。**【2026-12-28 注記（D65 の PR 3）】** `HierarchyCheckResult` の全件は、件数と照合値（`hierarchy_summary`）と不合格の全部（`hierarchy_failures`）に替えた（D65 の決定 1・2、第4.6節）。報告に書式の番号 `schema_version`（2）を足し、番号の無い報告は、全件を持つ古い書式として読む。ほかの項目は、今までどおり要約に畳まない。**【2027-01-01 注記】** `sources` を足して、番号を 3 にした（第10.5節の手順2b の注記の 6） |
 | 診断 | **`warnings`（文章の列）**。理由コードの語彙に当てはまらない診断をここに残す |
 | 状態 | `RunStatus`、失敗時の `Reason` |
 
@@ -1157,6 +1159,17 @@ run 開始前に必須で行い、`DataCapabilityReport` を残す【合意済�
    **照合する欠落は run 区間と重なるものに限る**【確定】（v1.13、2026-09-29 の人間の決定。段階4 実装 PR 4（PR #48）の仮置き 1）。完全性検査の報告は snapshot 全体（封印期間・隔離期間・他の年を含む）のものなので、「要求した期間」を run 区間と読み、欠落の区間が run 区間と重なるものだけで実行不可とする（区間の境界に接するだけの欠落は重ならない）。報告そのものは手順6 のとおり全体のまま残す。**不採用**: snapshot 全体の欠落で判定する案（欠落の無い期間の run まで止まり、D07 §23.2 の Q9 決定の 2018 年の1本が実行できない）、run 区間に戦略の warmup の区間まで足す案（warmup の足は執行モデルが読まない）。
 2a. **ポリシーが銘柄別の値を持つ項目について、対象銘柄の値があることを照合する**【提案】。段階2で該当するのは `ExecutionPolicy.adverse_fill_limits[execution_series.symbol]`（第7.1.1節）と `SymbolSpec`（価格刻み・数量刻み・最小数量）である。不足は `FAILED_CAPABILITY`。
 2b. **出来高不明の足の出来高を実際の出来高として使わない**（v1.15。D03 v1.15 §14.20 の8、2026-10-01 の人間の決定）。出来高が「出来高不明」を意味する足（出所 `dukascopy_refill`。原データの `histdata` の 0 も同じく真の出来高ではない。D03 §2・§14.6）の出来高を、約定・指標・戦略の入力で実際の出来高として使わない。**出来高を参照する戦略・指標・約定の規則は、参照する範囲に出来高不明の足が1本でもあれば実行前に必ず拒否する**（`FAILED_CAPABILITY`。報告に出すだけで実行を続ける扱いは認めない）。足の出所は `source` 列と snapshot の manifest の `provenance_counts` で区別できる（D03 §14.6）。**出所の内訳（`provenance_counts`）は拒否の根拠として `DataCapabilityReport.sources`（第3節の v1.15 の段落）に残し、報告にも出す**（手順6。D07 §22.1）。
+   **【2027-01-01 注記（手順2b の実装）】** 上の決まりは変えずに実装した（人間の決定 2026-12-31）。検査は `backtest.application.volume_capability`、範囲の計算は `app.volume_reads`。今のカタログに出来高を読む部品は無いので、**今ある戦略の run で変わるのは、報告に `sources` が増えることだけ**である（取引・損益・合否・`experiment_id`・試行台帳は変わらない）。1〜9 は設計に無かった点で、2027-01-01 に人間が決定した。
+     1. **最終検証の run の `sources`**: 記録票の snapshot の分に、読む封印の snapshot の分を続けて写す（`integrity` と同じ合わせ方。換算のためだけに読む封印の snapshot も入る）。封印の原ファイルの名前・ハッシュ値・行数が run manifest に入る。どれも、git で管理している snapshot の manifest にある値で、価格と出来高の値は無い。研究の run では、換算の snapshot の分は入れない（出来高を読まないため）。
+     2. **実際の出来高を持つ出所**: 今は 1 つも無い。`histdata`・`dukascopy_refill`・`oanda_mt5` のほか、`dukascopy`（D03 第2節は「HistData 由来は 0」とだけ書くが、第14.6節が、原データの出来高も真の出来高と解釈しないと書く）と、それらから作る上位足 `aggregated` も不明とする。これから足す出所も、一覧（`marketdata.domain.bar` の `VOLUME_KNOWN_PROVENANCE`）に入れるまでは不明と読む。一覧に足すときは、上位足を構成足の出所で分ける決まりも要る。
+     3. **「参照する」の判定**: 解決済みの戦略の入力の接続元が、市場データの項目 `VOLUME` を指すこと。部品には足そのものは渡らず、宣言した項目の値だけが渡る（D05 第6.3節）ので、これで全部になる。出来高から作った値を読む部品も、その上流にこの入力がある。約定・費用・リスクの規則と評価の指標は出来高を読まない。読むモジュールが増えたら落ちるテストで固定した。
+     4. **「参照する範囲」**: 入力ごとに、run の開始の時点の読み取りが遡る一番古い足から、run の終わりの時点の読み取りの一番新しい足まで。as-of ビューと同じ予定の計算で求め、履歴窓・末尾から除く本数・過去値へ遡る上限を含む。一番古い足を決められないときは系列の最初の足から、足か公開予定が渡されていないときは拒否する。
+     5. **最終検証**: 封印を開く前（戦略に依存する可否の部分）にも止める。足は読めないので、読む通貨ペアの原ファイルの出所の内訳だけを見て、範囲を分けずに、不明の出所が 1 つでもあれば止まる（終了コード 7、`DATA_CAPABILITY_NOT_MET`）。run の中の検査だけだと、必ず拒否される run のために封印を使ってしまう。
+     6. **書式**: 報告の `schema_version` を 3 にする。`sources` の要素は、snapshot の manifest と同じ形で書く。2 と、番号の無い報告は、`sources` が空の報告として読む。3 なのに `sources` が無い報告は、読めない記録とする。
+     7. **理由の文**: 使用箇所と入力の名前・系列・出所の名前だけを書く。足の本数と時刻は書かない（最終検証では、封印の期間の件数と時刻になるため）。
+     8. **レポート**: この理由で止まった run だけに、銘柄 × 時間足 × 出所ごとの行数の表を出す。ほかの run のレポートは変わらない。
+     9. **レポートでの見分け方**: 保存した理由の文の書き出し（`backtest.trace.manifest` の `UNKNOWN_VOLUME_REASON`）で見分ける。書き出しを変えると、前に保存した記録で 8 の表が出なくなるので変えない。テストで固定した。専用の欄は持たない。
+     MT5 経路（第18.9節）も同じ検査を通る。並列の探索も同じ結線を使うので、同じ理由で止まる。
 3. 執行系列が run 区間を覆うことを確認する。
 4. 解像度階層の適合検査（第7.4節の検査1〜5）を行う。
    **【2026-12-29 注記（D67 の PR 2）】** 検査1〜4 は、数えながら行い、その件数と不合格の記録で、始めてよいかを決める。止まる条件と理由の文は変えない。

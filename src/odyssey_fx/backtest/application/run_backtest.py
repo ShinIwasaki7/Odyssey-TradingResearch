@@ -28,6 +28,7 @@ from odyssey_fx.backtest.application.ports import (
     TraceSink,
 )
 from odyssey_fx.backtest.application.spread_capability import spread_table_reasons
+from odyssey_fx.backtest.application.volume_capability import VolumeBars, unknown_volume_reasons
 from odyssey_fx.backtest.domain.fills import GapKind
 from odyssey_fx.backtest.domain.policies import (
     ConversionPolicy,
@@ -81,6 +82,7 @@ from odyssey_fx.common.timeframe import TimeframeRef
 from odyssey_fx.marketdata.domain.access import SEALED_RESEARCH_UNTIL
 from odyssey_fx.marketdata.domain.integrity import CheckKind, IntegrityReport
 from odyssey_fx.marketdata.domain.series import SeriesId
+from odyssey_fx.marketdata.domain.snapshot import SourceFile
 from odyssey_fx.marketdata.domain.spread_table import SpreadTable, SpreadTableUnavailable
 from odyssey_fx.marketdata.domain.swap_table import SwapTable, SwapTableUnavailable
 from odyssey_fx.strategy.compiler.compiled import CompiledStrategy
@@ -155,6 +157,8 @@ def capability_report(
     spread_table: SpreadTable | SpreadTableUnavailable | None = None,
     calendar: Calendar | None = None,
     minutes: MinuteObservation | None = None,
+    volume_bars: VolumeBars | None = None,
+    sources: tuple[SourceFile, ...] = (),
 ) -> DataCapabilityReport:
     """実行前のデータ能力検査（D06 §10.5、MT5 経路は §18.9）。合格・
     不合格のどちらでも保存する（階層の検査の合格の記録は、件数とハッシュ値に畳む。D65 第4.6節）。
@@ -283,6 +287,8 @@ def capability_report(
             minutes=minutes,
         )
     )
+    # 出来高不明の足の出来高を読む戦略を止める（D06 §10.5 の手順2b。読まない戦略では何もしない）。
+    reasons.extend(unknown_volume_reasons(compiled, config.run_interval, volume_bars))
     runnable = not reasons
     return DataCapabilityReport(
         compiled_match=compiled_match,
@@ -294,6 +300,7 @@ def capability_report(
         diagnostics=tuple(reasons),
         coverage=None if mt5 is None else mt5.coverage,
         conversion=conversion_report,
+        sources=sources,
     )
 
 
@@ -407,8 +414,14 @@ class RunBacktest:
         conversion: ConversionSupply | None = None,
         swap_table: SwapTable | SwapTableUnavailable | None = None,
         spread_table: SpreadTable | SpreadTableUnavailable | None = None,
+        volume_bars: VolumeBars | None = None,
+        sources: tuple[SourceFile, ...] = (),
     ) -> None:
         """実行に要るポートとポリシー、そして**実行の出どころ**を受け取る。
+
+        `sources` は読む snapshot の manifest の `sources`（能力検査の報告に写す。D06 §3）。
+        `volume_bars` は出来高を読む入力が読みうる足を返す関数（D06 §10.5 の手順2b）。渡さないと、
+        出来高を読む戦略は確かめられないので実行不可になる。
 
         `spread_table` は幅の表を使う run が読む表の版（D50 第4.3節。実装 PR 3）。合成（`app`）が
         run の設定の表の版の参照から読み込んで渡す。読めなかったときは `SpreadTableUnavailable` を
@@ -455,6 +468,8 @@ class RunBacktest:
         self._conversion = conversion
         self._swap_table = swap_table
         self._spread_table = spread_table
+        self._volume_bars = volume_bars
+        self._sources = sources
 
     def config_digest(self, config: RunConfig) -> ConfigDigest:
         """この実行の `ConfigDigest`（D06 §9.3）。
@@ -500,6 +515,8 @@ class RunBacktest:
             spread_table=self._spread_table,
             calendar=self._calendar,
             minutes=self._minutes,
+            volume_bars=self._volume_bars,
+            sources=self._sources,
         )
         engine = BacktestEngine(
             config=config,

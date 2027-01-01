@@ -86,6 +86,7 @@ from odyssey_fx.app.spread_final import (
     spread_refusal,
 )
 from odyssey_fx.backtest.application.run_backtest import ConversionSupply
+from odyssey_fx.backtest.application.volume_capability import volume_inputs
 from odyssey_fx.backtest.domain.policies import RunConfig, RunEndMode
 from odyssey_fx.backtest.trace.manifest import RunManifest, config_digest_of
 from odyssey_fx.backtest.trace.result import BacktestResult, RunStatus
@@ -154,7 +155,7 @@ from odyssey_fx.marketdata.application.snapshot_access import (
     VerifiedPartitionBars,
     readable_surface,
 )
-from odyssey_fx.marketdata.domain.bar import Bar
+from odyssey_fx.marketdata.domain.bar import Bar, volume_is_known
 from odyssey_fx.marketdata.domain.calendar import TradingCalendar, trading_day_ends
 from odyssey_fx.marketdata.domain.errors import MarketDataValueError
 from odyssey_fx.marketdata.domain.final_grant import FinalReadGrant
@@ -510,6 +511,8 @@ class RecordedFinalRunner:
                 reports[variant],
                 calendar,
                 self._repo_root,
+            ) or _unknown_volume_refusal(
+                variant, compiled, (research[variant], *(sealed[name] for name in sorted(sealed)))
             )
             if refusal is not None:
                 return refusal
@@ -872,6 +875,14 @@ class RecordedFinalRunner:
             conversion=None if conversion is None else conversion(verified),
             swap_table=self._swap_table(planned, grant, conversion_reads),
             spread_table=self._spread_table(planned, grant, conversion_reads, spec.price_tick),
+            sources=(
+                *research.snapshot.manifest.sources,
+                *(
+                    source
+                    for name in sorted(readables)
+                    for source in readables[name].manifest.sources
+                ),
+            ),
         )
         code, lock, env = code_digest(), lock_digest(self._repo_root), env_digest()
         commit, dirty = git_state(self._repo_root)
@@ -1393,6 +1404,35 @@ def _record_table_refusal(
             f" approved ({exc})",
         )
     return None
+
+
+def _unknown_volume_refusal(
+    variant: Variant, compiled: CompiledStrategy, manifests: Iterable[SnapshotManifest]
+) -> WindowRefusal | None:
+    """出来高を読む戦略を、封印を開く前に止める（D06 §10.5 の手順2b。manifest だけ）。
+
+    run の中の検査は足の出所を見るので、封印を開いた後になる。ここでは原ファイルの出所の内訳を
+    見て、読む通貨ペアに出来高不明の出所が 1 つでもあれば、読む範囲を見ずに止める。
+    """
+    symbols = {series.symbol for _, _, series in volume_inputs(compiled)}
+    unknown = sorted(
+        {
+            name
+            for manifest in manifests
+            for source in manifest.sources
+            if source.symbol in symbols
+            # 内訳の記録が無いファイルは、確かめられないので不明と読む。
+            for name, count in source.provenance_counts or (("not recorded", 1),)
+            if count > 0 and not volume_is_known(name)
+        }
+    )
+    if not unknown:
+        return None
+    return _refusal(
+        FinalReason.DATA_CAPABILITY_NOT_MET,
+        f"the {variant.value} strategy reads a volume, but the source files hold bars whose volume"
+        f" is not known (provenance: {', '.join(unknown)}) (D06 §10.5 の手順2b)",
+    )
 
 
 def _strategy_capability(
