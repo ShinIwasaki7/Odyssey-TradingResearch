@@ -27,6 +27,11 @@
   依らない。D40 §4.5 の注）。カードが終わって正本を S3 に切り替えたら、同じ記録に「結果の
   置き場: S3」（`results_store: s3`）を書く（D40 §4.2）。`place_of` は `place` だけを読むので、
   いまの読み手は変わらない。
+- **持ち帰ったこと**（D71 §3.3 の 6・7、仮決定 7・45・46）: 研究の保存先にある物を手元に戻した
+  カードの場所の記録に、持ち帰りのツール（`tools.ops.bring_home`）が `brought_home`（時刻 `at` と、
+  戻した版のディレクトリの名前 `version_dirs`）を書く。`place`（実行した場所）は書き換えない。研究の
+  保存先の設定が無いときだけ、このカードを手元のカードと同じに扱う（`working_place`）。設定がある間の
+  動きは変わらない。
 
 macOS の前提を入れない（D37 §11 の 1）。パスは設定と引数から受け取る。
 """
@@ -35,7 +40,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
@@ -43,9 +48,10 @@ from typing import Any, Final
 from odyssey_fx.app.config.loader import ConfigError, load_yaml_mapping
 from tools.ops.hypothesis_cards.repo import RepoView, ToolFailure
 from tools.ops.research_runner.placement import RULES
-from tools.ops.research_runner.state import write_json
+from tools.ops.research_runner.state import parse_time, write_json
 
 __all__ = [
+    "BROUGHT_HOME",
     "COMPUTE_PATH",
     "MAC_ONLY",
     "MIRROR_MARK",
@@ -57,6 +63,7 @@ __all__ = [
     "RESULTS_STORE",
     "SETTING_PLACES",
     "AwsSettings",
+    "BroughtHome",
     "ComputeSettings",
     "PlaceStore",
     "Prices",
@@ -85,6 +92,8 @@ _AWS_OPTIONAL_KEYS: Final = frozenset({"mirror_mac_results"})
 MIRROR_MARK: Final = "mirror_results"
 RESULTS_STORE: Final = "results_store"
 RESULTS_S3: Final = "s3"
+#: 場所の記録の「持ち帰ったこと」の項目（D71 §3.3 の 6。仮決定 45）。
+BROUGHT_HOME: Final = "brought_home"
 _AWS_KEYS: Final = frozenset(
     {
         "research_bucket",
@@ -284,6 +293,16 @@ _RECORD_KEYS: Final = frozenset({"card_id", "place", "fixed_at"})
 
 
 @dataclass(frozen=True, slots=True)
+class BroughtHome:
+    """研究の保存先から手元に持ち帰ったことの記録（D71 §3.3 の 6）。"""
+
+    #: 持ち帰った時刻（UTC の `YYYY-MM-DDTHH:MM:SSZ`）。
+    at: str
+    #: 手元に戻した版のディレクトリの名前（`runs/experiments/<実験>/v<版>`）。
+    version_dirs: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class PlaceStore:
     """カードの実行の場所の固定（`runs/runner/state/cloud/places/<カード>.json`）。
 
@@ -322,6 +341,8 @@ class PlaceStore:
             raise ValueError(f"土台の項目は足す項目にできない: {sorted(_RECORD_KEYS & set(extra))}")
         if MIRROR_MARK in extra or RESULTS_STORE in extra:
             raise ValueError("写しの印と結果の保存先は `mirror`・`switch_results` で書く")
+        if BROUGHT_HOME in extra:
+            raise ValueError("持ち帰ったことは `mark_brought_home` で書く")
         if mirror:
             extra[MIRROR_MARK] = True
         if self._path(card_id).is_file():
@@ -395,3 +416,55 @@ class PlaceStore:
         record[RESULTS_STORE] = RESULTS_S3
         record["results_switched_at"] = at
         write_json(self._path(card_id), record)
+
+    # --- 研究の保存先からの持ち帰り（D71 §3.3） ----------------------------------------------
+
+    def on_research_store(self, card_id: str) -> bool:
+        """正本が研究の保存先（S3）のカードか（AWS で実行したカードと、正本を S3 に切り替えた Mac の
+        カード）。持ち帰ったかどうかは見ない。"""
+        return self.place_of(card_id) == PLACE_AWS or self.results_on_s3(card_id)
+
+    def brought_home(self, card_id: str) -> BroughtHome | None:
+        """手元に持ち帰ったことの記録（書いていなければ `None`）。形が違う記録は `ToolFailure`
+        （書きかけ・壊れた記録を「持ち帰った」と読まない。D71 §5.1）。"""
+        data = self.record(card_id)
+        if data is None or BROUGHT_HOME not in data:
+            return None
+        value = data[BROUGHT_HOME]
+        at = value.get("at") if isinstance(value, dict) else None
+        names = value.get("version_dirs") if isinstance(value, dict) else None
+        try:
+            if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+                raise ValueError("version_dirs")
+            parse_time(str(at))
+        except ValueError as exc:
+            raise ToolFailure(f"{self._path(card_id)} の {BROUGHT_HOME} の形が違う") from exc
+        return BroughtHome(str(at), tuple(names))
+
+    def mark_brought_home(self, card_id: str, at: str, version_dirs: Iterable[str]) -> None:
+        """持ち帰ったことを書く（前の記録があれば置き換える）。ほかの項目（実行した場所など）は
+        そのまま残す。正本が研究の保存先でないカードには書かない。"""
+        record = self.record(card_id)
+        if record is None or not self.on_research_store(card_id):
+            raise ValueError(f"正本が研究の保存先でないカードには書かない: {card_id}")
+        record[BROUGHT_HOME] = {"at": at, "version_dirs": sorted(version_dirs)}
+        write_json(self._path(card_id), record)
+
+    def working_place(self, card_id: str, *, store: bool) -> str:
+        """いま、そのカードの物を読み書きし、処理を実行する場所（D71 §3.3 の 7）。
+
+        `store` は研究の保存先の設定があるか。ある間は固定した場所のまま（持ち帰りの記録を
+        見ない）。無ければ、持ち帰ったカードは `mac`。持ち帰っていない AWS のカードは `aws` のまま
+        （読めないことをツールの失敗として知らせる、いままでの動き）。
+        """
+        place = self.place_of(card_id)
+        if store or place == PLACE_MAC or self.brought_home(card_id) is None:
+            return place
+        return PLACE_MAC
+
+    def results_away(self, card_id: str, *, store: bool) -> bool:
+        """正本を S3 に切り替えた Mac のカードで、S3 の記録を見ないと確かめられないか。研究の
+        保存先の設定が無く、持ち帰ったカードは、手元だけで確かめられる（D71 §3.3 の 7）。"""
+        if not self.results_on_s3(card_id):
+            return False
+        return store or self.brought_home(card_id) is None
