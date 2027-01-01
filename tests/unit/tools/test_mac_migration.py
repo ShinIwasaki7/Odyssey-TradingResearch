@@ -579,6 +579,8 @@ def moved(world: World, tmp_path: Path) -> Moved:
     repo = home / "Desktop" / "project"
     repo.parent.mkdir(parents=True)
     _git(repo.parent, "clone", "-q", "-b", "main", str(tmp_path / "origin.git"), str(repo))
+    _git(repo, "config", "user.name", "tester")
+    _git(repo, "config", "user.email", "tester@example.invalid")
     _git(repo, "worktree", "add", "-q", "-B", "runner/exec", ".claude/worktrees/runner-exec")
     entries, payload = listing.load(folder / "before.json", listing.BEFORE)
     old, new = Roots(world.repo, world.home), Roots(repo, home)
@@ -695,7 +697,7 @@ def test_postcheck_fails_for_seen_files_ledger_and_launchd(moved: Moved) -> None
 # --- 写す前の検査 --------------------------------------------------------------------
 
 
-def test_preflight_passes_on_a_ready_machine(moved: Moved) -> None:
+def test_preflight_fails_only_for_the_place_on_a_moved_clone(moved: Moved) -> None:
     code, text = moved.world.main("preflight")
     # clone した側の設定は、今の Mac のホームフォルダを指している（場所が違えば不合格になる）。
     assert code == 1
