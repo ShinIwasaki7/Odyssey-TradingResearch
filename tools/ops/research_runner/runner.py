@@ -242,6 +242,7 @@ from tools.ops.research_runner.final_copy import (
     sealed_places,
     session_name,
 )
+from tools.ops.research_runner.finished import recorded_in, settled, tidy_target
 from tools.ops.research_runner.github_rows import comments_after
 from tools.ops.research_runner.ideas import (
     DISCARD_CHECK_FAILED,
@@ -264,7 +265,6 @@ from tools.ops.research_runner.ledger_rows import (
     finished_verdict,
     has_candidate_row,
     has_consumption_row,
-    review_proceeded,
     review_result,
     review_row_count,
     screening_experiments,
@@ -662,9 +662,6 @@ _WORKER_PHASES: Final = {
 _EXPERIMENT_NAME: Final = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]*")
 #: 報告の書き直し（`REWRITE_REPORT`）でも消さない記録（片づけ済みの保存先。D32 の仮置き 20）。
 _DISK_RECORDS: Final = ("deleted_places", "kept_places", "deleted_versions")
-#: 採用審査が「進める」でない終わり方の、審査の結果（結果なし・「進めない」・保留。D70 §3.1）。
-#: ここに無い値は読めない結果として、片づけの対象にしない（D70 §4.2）。
-_NOT_CANDIDATE: Final = (None, "NOT_ADVANCE", "DEFERRED")
 #: 消すと作り直せなくなるもの（D32 §3.1 の表の列の名前。候補の一覧の短い区分）。
 _REBUILD_RUN: Final = "レポートの作り直し・審査のやり直し・トレードの図示（再実行が要る）"
 _REBUILD_REPRO: Final = "実行し直した run の詳細（照合の報告は残る。元の run の詳細の写し）"
@@ -1991,7 +1988,8 @@ class Runner:
         return issue
 
     def _place_label(self, card_id: str) -> str:
-        """カードの場所の表示（D40 §3.5、仮置き 6）。読めない記録で問いを止めない。"""
+        """カードの場所の表示（D40 §3.5、仮置き 6）。読めない記録で問いを止めない。手元に持ち帰った
+        カードも、進行状況の画面と `status` と同じに、実行した場所を出す（D71 の仮決定 7）。"""
         try:
             return place_label(self.places.place_of(card_id))
         except ToolFailure:
@@ -4329,9 +4327,11 @@ class Runner:
         if place is None:
             self._stage_wait(ctx, card, "場所の記録を読めない")
             return
-        if place == PLACE_AWS:
+        if self.places.place_of(card.card_id) == PLACE_AWS:
             # 環境のハッシュ値に OS と CPU が入るので、Mac で実行しても最初の版と比べられない。版の
-            # 記録は研究の保存先にあり、Mac では表も作れない（AWS で起動する PR が入るまで）。
+            # 記録は研究の保存先にあり、Mac では表も作れない（AWS で起動する PR が入るまで）。手元に
+            # 持ち帰ったカードも、最初の版を AWS で実行したことは変わらないので、実行した場所で見る
+            # （D71 §3.3 の 6、仮決定 46）。
             record.table = TABLE_DROPPED
             self._drop_stages(ctx, card, record, "PROGRAM_DIFFERS")
             return
@@ -7745,7 +7745,7 @@ class Runner:
                 exit_code=int(code),
                 max_rss_bytes=rss,
                 record_id=str(info["experiment_id"]),
-                place=self.places.place_of(card.card_id) or PLACE_MAC,
+                place=self._working_place(card.card_id) or PLACE_MAC,
                 artifacts=artifacts,
             )
         return dump_document(
@@ -8528,8 +8528,14 @@ class Runner:
 
     def _aws(self, card: CardState) -> bool:
         """カードの実行の場所が AWS か（取り出したときに固定した値。D37 §5.7）。読めない記録は
-        `ToolFailure`（そのカード自身の段では、いまどおりそのカードのツールの失敗）。"""
-        return self.places.place_of(card.card_id) == PLACE_AWS
+        `ToolFailure`（そのカード自身の段では、いまどおりそのカードのツールの失敗）。研究の保存先の
+        設定が無く、手元に持ち帰ったカードは Mac のカードと同じ（`_working_place`）。"""
+        return self._working_place(card.card_id) == PLACE_AWS
+
+    def _working_place(self, card_id: str) -> str:
+        """いま、そのカードの物を読み書きし、処理を実行する場所（D71 §3.3 の 7）。研究の保存先の
+        設定がある間は、固定した場所のまま。"""
+        return self.places.working_place(card_id, store=self.stores.remote is not None)
 
     def _place(self, ctx: _Context | None, card: CardState) -> str | None:
         """カードの実行の場所（`mac`・`aws`）。場所の記録を読めなければ `None`（失敗しない）。
@@ -8541,7 +8547,7 @@ class Runner:
         1 回だけ知らせの行を出す（D40 §8.7 の PR4-10 の知らせの行と同じ形）。
         """
         try:
-            return self.places.place_of(card.card_id)
+            return self._working_place(card.card_id)
         except ToolFailure as exc:
             if ctx is not None and card.card_id not in ctx.place_unread:
                 ctx.place_unread.add(card.card_id)
@@ -8567,7 +8573,7 @@ class Runner:
         readable: set[str] = set()
         for card in self._ordered(ctx):
             try:
-                self.places.place_of(card.card_id)
+                self._working_place(card.card_id)
             except ToolFailure:
                 unread.append(card.card_id)
             else:
@@ -9843,37 +9849,12 @@ class Runner:
         結果が残らない。そのカードも候補として残す（審査台帳の行を見る）。状態の結果が「進めない」で
         ないのに審査台帳を読めなければ `None`（候補でないと確かめられない。消さずに待つ。
         D70 §4.2、仮決定 22）。"""
-        if (
-            card.phase != CardPhase.C14.name
-            or _is_baseline(card)
-            or card.review not in _NOT_CANDIDATE
-        ):
-            return False
-        if card.review == "NOT_ADVANCE":
-            return True
-        proceeded = self._proceeded_in_ledger(card)
-        return None if proceeded is None else not proceeded
-
-    def _proceeded_in_ledger(self, card: CardState) -> bool | None:
-        """審査台帳の、このカードのどれかの版の最新の行が「進める」か。台帳のファイルが無い・
-        読めない・読めない行があるときと、カードの状態の実行の記録の形が違って行を探せないときは
-        `None`。"""
-        executions: list[tuple[str, int]] = []
-        try:
-            for info in card.executions.values():
-                experiment_id, execution = info["experiment_id"], info["execution"]
-                if not isinstance(experiment_id, str) or type(execution) is not int:
-                    return None
-                executions.append((experiment_id, execution))
-            ledger = self._exec_file(REVIEW_LEDGER)
-        except (OSError, AttributeError, KeyError, TypeError):
-            return None
-        return review_proceeded(ledger, executions)
+        return tidy_target(card, lambda: self._exec_file(REVIEW_LEDGER))
 
     @staticmethod
     def _settled(card: CardState) -> bool:
         """未解除の理由が 0 件で、待っている PR・送信待ち・終える途中の印が無いか。"""
-        return not card.reasons and card.pr is None and card.sending is None and card.ending is None
+        return settled(card)
 
     def _recorded_on_main(self, ctx: _Context, card: CardState) -> bool | None:
         """一巡の記録が main に入ったか（D70 §3.1）: カードを `done/` に移す PR（一巡の報告の PR を
@@ -9892,7 +9873,7 @@ class Runner:
         files = ctx.done_files[ctx.origin]
         if files is None:
             return None
-        return {card_path("done", card.card_id), outcome_path(card.card_id)} <= files
+        return recorded_in(files, card.card_id)
 
     def _cleanable(self, ctx: _Context, card: CardState, *, low_disk: bool) -> list[int]:
         """そのカードで片づけてよい版。経路 (1) の条件がそろえば全版（決定 1・2、D70-1）。下限の手前
@@ -10019,7 +10000,8 @@ class Runner:
     def _switched_keys(self, ctx: _Context) -> tuple[set[tuple[str, int]], set[tuple[str, int]]]:
         """正本を S3 に切り替えた Mac のカード（D40 §4.2 の M2）の全版（実験・版）と、場所の記録を
         読めないカードの全版（切り替えたかを確かめられない）。読めない記録で失敗しない（片づけと
-        ディスク不足の止まりの一覧を、この読みのために失敗させない）。"""
+        ディスク不足の止まりの一覧を、この読みのために失敗させない）。研究の保存先の設定が無く、
+        手元に持ち帰ったカードは入れない（手元の探索の記録だけで確かめられる。D71 §3.3 の 7）。"""
         found: set[tuple[str, int]] = set()
         unknown: set[tuple[str, int]] = set()
         for card in ctx.cards.values():
@@ -10027,7 +10009,7 @@ class Runner:
                 continue
             versions = {(card.experiment, version) for version in range(1, card.version + 1)}
             try:
-                if self.places.results_on_s3(card.card_id):
+                if self.places.results_away(card.card_id, store=self.stores.remote is not None):
                     found |= versions
             except ToolFailure:
                 unknown |= versions
@@ -11357,7 +11339,7 @@ class Runner:
             phase=BaselinePhase.B1.name,
             attempts=1,
             started_at=at,
-            place=self.places.place_of(experiment),
+            place=self._working_place(experiment),
         )
         card = CardState(
             card_id=experiment,
@@ -11417,6 +11399,9 @@ class Runner:
                 if any(self.ports.procs.alive(pid) for pid in pids):
                     return
                 self._move_attempt(card)
+        # 手元に持ち帰った AWS の基準は、研究の保存先の設定が無ければ Mac で作り直す（D71 §3.3 の
+        # 7）。この試みの場所を書く（場所の記録の「実行した場所」は書き換えない）。
+        record.place = self._working_place(experiment)
         card.phase = CardPhase.C1.name
         card.ending = card.outcome = card.return_phase = card.resume_to = None
         card.pr = card.sending = None

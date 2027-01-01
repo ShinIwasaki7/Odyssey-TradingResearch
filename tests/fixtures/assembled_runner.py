@@ -54,8 +54,12 @@ def assembled_steps(
         rig.clock.advance(minutes=minutes)
         built = cli.build_runner(rig.world.repo, rig.world.exec_dir, rig.paths.snapshots)
         stores = built.ports.stores
-        assert stores is not None and built.ports.cloud is not None
-        assert built.ports.cloud.machines is machines
+        if settings().research_bucket is None:
+            # 研究の保存先の設定が無い（D71 §3.1）: AWS を呼ぶ部品を組み立てない。
+            assert stores is None and built.ports.cloud is None
+        else:
+            assert stores is not None and built.ports.cloud is not None
+            assert built.ports.cloud.machines is machines
         workers, gate = built.ports.workers, built.ports.gate
         assert isinstance(workers, ClaudeWorkers) and workers.stores is stores
         assert isinstance(gate, LocalGate) and gate.stores is stores
