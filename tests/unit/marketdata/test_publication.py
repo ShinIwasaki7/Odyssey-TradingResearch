@@ -7,26 +7,33 @@
 - 同時刻・同段階内の系列順が `(symbol, 名目長の降順, basis)` で決まる。
 - 予定時刻の通知（`ScheduledBoundary`）がデータの到着と独立に出る。
 - 執行系列のイベントは執行系列にだけ出る。
+- 4つのイベントの型は区分タグ `kind` をフィールドとして持ち、型と食い違う種類を渡せない（D01 §8）。
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+import dataclasses
+from collections.abc import Callable, Mapping, Sequence
 from datetime import timedelta
+from typing import Any
 
 import pytest
 
 from odyssey_fx.common.time import Interval, PhaseRank, UtcTime
 from odyssey_fx.marketdata.application.publication import (
     EVENT_ORDER,
+    ExecutionBarComplete,
+    ExecutionOpen,
+    Publication,
     PublicationFeed,
     PublicationKind,
+    ScheduledBoundary,
     build_feed,
     build_publication_log,
 )
 from odyssey_fx.marketdata.application.snapshot_access import ReadableSnapshot
 from odyssey_fx.marketdata.domain.access import AccessClass
-from odyssey_fx.marketdata.domain.bar import Bar
+from odyssey_fx.marketdata.domain.bar import Bar, BarKey
 from odyssey_fx.marketdata.domain.errors import (
     HoldoutAccessViolation,
     MarketDataValueError,
@@ -82,6 +89,57 @@ def _context(
     partition_bars = {PARTITION_OF[series]: bars for series, bars in bars_by_series.items()}
     allowed = frozenset(partition_bars)
     return snapshots.readable_for(partition_bars), allowed, partition_bars
+
+
+# --- 区分タグ（D01 §8）------------------------------------------------------
+
+EVENT_KINDS: list[tuple[Callable[..., Any], PublicationKind]] = [
+    (ScheduledBoundary, PublicationKind.SCHEDULED_BOUNDARY),
+    (Publication, PublicationKind.PUBLICATION),
+    (ExecutionOpen, PublicationKind.EXECUTION_OPEN),
+    (ExecutionBarComplete, PublicationKind.EXECUTION_BAR_COMPLETE),
+]
+EVENT_ARGS = (FIFTEEN, BarKey(FIFTEEN, WINDOW.start), WINDOW.end)
+event_kinds = pytest.mark.parametrize(
+    ("event_type", "kind"), EVENT_KINDS, ids=[kind.value for _, kind in EVENT_KINDS]
+)
+
+
+@event_kinds
+def test_the_kind_is_a_dataclass_field_fixed_by_the_type(
+    event_type: Callable[..., Any], kind: PublicationKind
+) -> None:
+    event = event_type(*EVENT_ARGS)
+    assert [item.name for item in dataclasses.fields(event)][-1] == "kind"
+    assert event.kind is kind
+
+
+@event_kinds
+def test_no_other_kind_can_be_given_to_an_event(
+    event_type: Callable[..., Any], kind: PublicationKind
+) -> None:
+    """型と食い違う種類も、同じ種類も、構築の引数としては受け取らない。"""
+    for given in PublicationKind:
+        with pytest.raises(TypeError):
+            event_type(*EVENT_ARGS, given)
+        with pytest.raises(TypeError):
+            event_type(*EVENT_ARGS, kind=given)
+        with pytest.raises(ValueError, match="init=False"):
+            dataclasses.replace(event_type(*EVENT_ARGS), kind=given)
+
+
+@event_kinds
+def test_the_kind_does_not_change_equality_hash_or_repr(
+    event_type: Callable[..., Any], kind: PublicationKind
+) -> None:
+    """同じ型・同じ中身なら等しく、中身が同じでも型が違えば等しくない。表示にも種類は出ない。"""
+    event = event_type(*EVENT_ARGS)
+    assert event == event_type(*EVENT_ARGS)
+    assert hash(event) == hash(EVENT_ARGS)
+    assert "kind" not in repr(event)
+    others = [other(*EVENT_ARGS) for other, other_kind in EVENT_KINDS if other_kind is not kind]
+    assert len(others) == 3
+    assert event not in others
 
 
 # --- 同時刻の順序（D03 §7.1）------------------------------------------------
