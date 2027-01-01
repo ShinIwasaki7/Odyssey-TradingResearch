@@ -780,6 +780,8 @@ D07 §9.1 の決定論の3条件（壁時計の時刻を入れない、行の順
 
 **【2026-12-27 注記（CI が使う道具の版の固定。ブランチ `fix/ci-and-build-pins`）】** 静的検査のジョブは、依存を `uv sync --locked` で入れる。`uv.lock` が `pyproject.toml` と合っていなければ、ここで落ちる（[D02](D02_common_kernel.md) §9.4 の同じ日付の注記）。続く 4 つの検査（上の並びの 5〜8）は `uv run --frozen` で走らせ、確かめた `uv.lock` を作り直さない。CI が取り込む部品（`uses`）は `actions/checkout` と `astral-sh/setup-uv` の 2 つだけで、40 桁のコミットで固定する（PR #639 の仮置き 2）。権限は、リポジトリを読むだけにし、ジョブごとには足さない（同じ PR の仮置き 3）。uv は、どの段も同じ 1 つの正確な版で固定し、上げるときは PR で直す（同じ PR の仮置き 7）。`tests/architecture/test_build_and_ci_pins.py` が、この 3 つを確かめる。3 つとも「このまま」と決まった（人間の決定 2026-12-27。原文は [D02](D02_common_kernel.md) の付録 A）。組み立ての道具の固定（仮置き 4 = このまま）は、D02 §9.4 の注記にある。検査の並び・ジョブの名前・必須の検査の名前は変えていない。
 
+**【2027-01-01 注記（[D71](D71_mac_studio_unification.md) 第3.7節の 1。PR #720。merge で反映）】** 本体の CI のほかに、Apple シリコンの macOS で固定値のテスト（[D37](D37_cloud_execution_aws.md) 第8.1節の 5 つ）だけを実行するワークフロー `.github/workflows/macos-arm64.yml` がある。必須の検査ではない。起動の条件は D71 第7.3節。落ちても期待値を取り直さず、人間に知らせる。
+
 `pyproject.toml` の pytest 設定は `testpaths = ["tests"]` と `pythonpath = ["."]` の2つだけで、**マーカーも `addopts` も定義していない**【合意済み】（v1.10 まで。v1.11 で下の `realdata` のマーカーと既定の除外を足した）。`pytest.ini` / `setup.cfg` / `tox.ini` は無い。
 
 **【2026-12-22 注記（D52 第5節。D52 実装 PR 1）】** 上の文の `testpaths = ["tests"]` は古い。いまの `pyproject.toml` は `testpaths = ["tests", ".claude/skills"]` である（Skill に同梱した試験も走らせるため。[D51](D51_decision_page.md) 第14節）。
