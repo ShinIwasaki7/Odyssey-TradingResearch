@@ -14,22 +14,21 @@
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import date
 from enum import Enum
-from typing import Any, Final
+from typing import Final
 
 __all__ = [
     "SEALED_NAMES",
     "Kind",
-    "ManifestReader",
-    "SwapVersion",
+    "Records",
     "classify_data",
     "has_sealed_name",
     "is_moved_without_link",
-    "swap_version",
 ]
 
 
@@ -60,41 +59,41 @@ _SNAPSHOT_META: Final = frozenset(
     }
 )
 _SPREAD_FILES: Final = frozenset({"manifest.json", "table.csv", "correction.json"})
-_SWAP_VALUE_FREE: Final = frozenset({"manifest.json", "check_report.json"})
+#: `check_report.html` の中身は、git で管理する `check_report.json` と同じ（値を含まない。
+#: `tools/ops/swap_ingest/report.py`）。
+_SWAP_VALUE_FREE: Final = frozenset({"manifest.json", "check_report.json", "check_report.html"})
 #: 研究期間の取得と確かめられている OANDA MT5 の取得の日（D03 第15節、D17）。
 _RESEARCH_FETCHES: Final = frozenset({"2026-10-16"})
 _RESEARCH_LAST: Final = date(2023, 12, 31)
 _HEX64: Final = re.compile(r"[0-9a-f]{64}")
 _MONTH: Final = re.compile(r"([A-Z]{6})_(\d{4})-(0[1-9]|1[0-2])_m1\.csv\.gz")
-_YEAR_CSV: Final = re.compile(r"(\d{4})\.csv")
+
+
+def _no_file(name: str) -> bytes:
+    raise KeyError(name)
 
 
 @dataclass(frozen=True, slots=True)
-class SwapVersion:
-    """スワップの値の版の manifest から分かること。"""
+class Records:
+    """git で管理する記録（`origin/main` のファイルの名前と、中身を読む関数）。既定は「無い」。"""
 
-    table_in_research: bool = False
-    sealed_not_ingested: bool = False
+    names: frozenset[str] = frozenset()
+    read: Callable[[str], bytes] = _no_file
 
+    def has_version(self, table: str, version: str) -> bool:
+        return f"data/{table}/{version}/manifest.json" in self.names
 
-#: 値の版の識別子 → 版の manifest から分かること（読めなければ、どちらも偽）。
-ManifestReader = Callable[[str], SwapVersion]
-
-
-def swap_version(payload: Any) -> SwapVersion:
-    """スワップの値の版の manifest（値を含まない）を読む。形が違えば、どちらも偽。"""
-    if not isinstance(payload, dict):
-        return SwapVersion()
-    table, sealed = payload.get("table"), payload.get("sealed_part")
-    last = table.get("last_date") if isinstance(table, dict) else None
-    try:
-        in_research = isinstance(last, str) and date.fromisoformat(last) <= _RESEARCH_LAST
-    except ValueError:
-        in_research = False
-    return SwapVersion(
-        table_in_research=in_research,
-        sealed_not_ingested=isinstance(sealed, dict) and sealed.get("status") == "NOT_INGESTED",
-    )
+    def swap_in_research(self, version: str) -> bool:
+        """スワップの値の版の表が、研究期間だけと確かめられるか。読む記録は値を含まない。"""
+        if not self.has_version("swap_tables", version):
+            return False
+        try:
+            table = json.loads(self.read(f"data/swap_tables/{version}/manifest.json"))["table"]
+            return table["file"] == "table.csv" and (
+                date.fromisoformat(table["last_date"]) <= _RESEARCH_LAST
+            )
+        except (ValueError, KeyError, TypeError):
+            return False
 
 
 def has_sealed_name(parts: Sequence[str]) -> bool:
@@ -107,7 +106,7 @@ def is_moved_without_link(path: str) -> bool:
     return len(parts) == 4 and parts[:3] == ["data", "raw", "market"] and parts[3].endswith(".csv")
 
 
-def classify_data(path: str, *, swap: ManifestReader) -> Kind:
+def classify_data(path: str, *, records: Records) -> Kind:
     """`data/` の下のファイル 1 つ（リポジトリからの相対の名前）。"""
     parts = path.split("/")
     if parts[-1] == ".DS_Store":
@@ -116,6 +115,10 @@ def classify_data(path: str, *, swap: ManifestReader) -> Kind:
         return Kind.SEALED
     if len(parts) >= 4 and parts[1] == "raw":
         return _raw(parts)
+    if parts[1:3] == ["snapshots", "_pending"]:
+        # 承認の前の snapshot は 1 段深い（`_pending/<id>/<系列>/<区分>/`）。
+        research = len(parts) >= 7 and parts[5] == "RESEARCH_HISTORY"
+        return Kind.COPY if research and _HEX64.fullmatch(parts[3]) else Kind.UNDECIDED
     if len(parts) < 4 or not _HEX64.fullmatch(parts[2]):
         return Kind.UNDECIDED
     name = parts[3]
@@ -125,13 +128,14 @@ def classify_data(path: str, *, swap: ManifestReader) -> Kind:
             len(parts) >= 6 and parts[4] == "RESEARCH_HISTORY"
         )
     elif parts[1] == "spread_tables":
-        allowed = len(parts) == 4 and name in _SPREAD_FILES
+        allowed = (
+            len(parts) == 4
+            and name in _SPREAD_FILES
+            and records.has_version("spread_tables", parts[2])
+        )
     elif parts[1] == "swap_tables" and len(parts) == 4:
-        version = swap(parts[2])
-        allowed = name in _SWAP_VALUE_FREE or (
-            # 値の表は、最後の日が研究期間の中のときだけ。人間が見る HTML などの残りは、封印の部分を
-            # 取り込んでいない版のときだけ。
-            version.table_in_research and (name == "table.csv" or version.sealed_not_ingested)
+        allowed = (name in _SWAP_VALUE_FREE and records.has_version("swap_tables", parts[2])) or (
+            name == "table.csv" and records.swap_in_research(parts[2])
         )
     return Kind.COPY if allowed else Kind.UNDECIDED
 
@@ -145,9 +149,5 @@ def _raw(parts: Sequence[str]) -> Kind:
             return Kind.COPY
         month = _MONTH.fullmatch(parts[5]) if len(parts) == 6 else None
         if month is not None and month[1] == parts[4] and int(month[2]) <= _RESEARCH_LAST.year:
-            return Kind.COPY
-    if source == "tfx_click365" and len(parts) == 5:
-        year = _YEAR_CSV.fullmatch(parts[4])
-        if year is not None and int(year[1]) <= _RESEARCH_LAST.year:
             return Kind.COPY
     return Kind.UNDECIDED

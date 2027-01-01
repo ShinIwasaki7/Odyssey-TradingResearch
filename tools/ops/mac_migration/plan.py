@@ -17,11 +17,10 @@ from typing import Final
 
 from tools.ops.mac_migration.data_rules import (
     Kind,
-    SwapVersion,
+    Records,
     classify_data,
     has_sealed_name,
     is_moved_without_link,
-    swap_version,
 )
 from tools.ops.mac_migration.host import Git, Host, launchd_problems
 from tools.ops.mac_migration.listing import HOME, REPO, Found, Roots, walk
@@ -194,10 +193,10 @@ def build(roots: Roots, host: Host, git: Git, options: Options, *, run_ids: RunI
         plan.blockers += _ledger_problems(roots.repo, git)
         _image(plan, roots, host, options)
     also = _check_also(plan, roots, options)
-    tracked = git.tracked_on_main("data", "runs")
-    _data(plan, roots, git, options, tracked)
+    records = Records(git.tracked_on_main("data", "runs"), git.main_file)
+    _data(plan, roots, options, records)
     _runs(plan, roots, git, options, also, run_ids)
-    _home(plan, roots, options, also)
+    _home(plan, roots, options, also, records)
     _check_sealed_list(plan, options)
     _survey(plan, roots, git, also)
     return plan
@@ -253,15 +252,26 @@ def _check_also(plan: Plan, roots: Roots, options: Options) -> tuple[str, ...]:
     for name in options.also:
         parts = name.split("/")
         in_repo = parts[0] == "runs" and len(parts) >= 2
-        in_home = len(parts) == 1 and name.startswith("odyssey_") and name != SEALED_HOME
+        in_home = len(parts) == 1 and name.startswith("odyssey_") and name.casefold() != SEALED_HOME
         base = roots.repo if in_repo else roots.home
         if not (in_repo or in_home) or any(part in ("", ".", "..") for part in parts):
             plan.blockers.append(f"--also に使えない名前: {name}")
         elif not os.path.lexists(base / name):
             plan.blockers.append(f"--also の物が無い: {name}")
+        elif not _exact(base, parts):
+            # 大文字小文字を区別しないファイルシステムで、除く名前の見分けをすり抜けさせない。
+            plan.blockers.append(f"--also の名前が、実際の名前と一字ずつ同じでない: {name}")
         else:
             good.append(name)
     return tuple(good)
+
+
+def _exact(base: Path, parts: Sequence[str]) -> bool:
+    for part in parts:
+        if part not in os.listdir(base):
+            return False
+        base = base / part
+    return True
 
 
 def _leave(plan: Plan, root: str, item: Found, reason: str) -> None:
@@ -284,31 +294,24 @@ def _in_list(options: Options, root: str, name: str) -> bool:
 def _data(
     plan: Plan,
     roots: Roots,
-    git: Git,
     options: Options,
-    tracked: frozenset[str],
+    records: Records,
 ) -> None:
-    versions: dict[str, SwapVersion] = {}
-
-    def swap(version: str) -> SwapVersion:
-        if version not in versions:
-            name = f"data/swap_tables/{version}/manifest.json"
-            known = name in tracked
-            versions[version] = swap_version(_json(git.main_file(name)) if known else None)
-        return versions[version]
-
     undecided: dict[str, int] = defaultdict(int)
+    needed: list[str] = []  # 研究期間の物なのに、イメージの一覧に入っている
     for item in walk(roots.repo, "data"):
-        if item.name in tracked and item.kind == "file":
+        if item.name in records.names and item.kind == "file":
             continue  # clone すればそろう（違いは `_survey` が出す）
         # リンクのフォルダは、中のファイルの名前の形で見分ける。
-        kind = classify_data(item.name, swap=swap)
+        kind = classify_data(item.name, records=records)
         if item.kind == "link" and kind is not Kind.SEALED:
-            kind = classify_data(f"{item.name}/x", swap=swap)
+            kind = classify_data(f"{item.name}/x", records=records)
         if kind is Kind.JUNK:
             continue
         if kind is Kind.SEALED or _in_list(options, REPO, item.name):
             _seal(plan, options, REPO, item)
+            if kind is Kind.COPY:
+                needed.append(item.name)
         elif item.kind != "file":
             _leave(plan, REPO, item, REASON_LINK)
         elif kind is Kind.COPY:
@@ -318,18 +321,15 @@ def _data(
             undecided["/".join(item.name.split("/")[:3])] += 1
     if undecided:
         places = "、".join(f"{place} {count} 個" for place, count in sorted(undecided.items()))
-        plan.confirms.append(
-            f"2024 年以降を含まないと確かめられないので写さない物: {places}。封印のイメージに入れる"
-            "か、置いていくかを決める"
+        plan.blockers.append(
+            f"2024 年以降を含まないと確かめられず、封印のイメージの一覧にも無い物: {places}。"
+            "イメージに入れて、一覧を作り直す（D71 第3.12節の 2）"
         )
-
-
-def _json(data: bytes) -> object:
-    try:
-        value: object = json.loads(data)
-    except ValueError:
-        return None
-    return value
+    if needed:
+        plan.blockers.append(
+            f"ふだんの研究が読む研究期間の物が、封印のイメージの一覧に {len(needed)} 個入っている"
+            f"（例: {needed[0]}）。イメージを閉じると欠けるので、一覧から外す"
+        )
 
 
 def _runs(
@@ -389,7 +389,24 @@ def _runs(
         )
 
 
-def _home(plan: Plan, roots: Roots, options: Options, also: Sequence[str]) -> None:
+def _home_kind(name: str, records: Records) -> Kind:
+    """リポジトリの外のフォルダの中のファイル。`data/` の下には、リポジトリの `data/` と同じ見分けを
+    当てる。名前は、大文字小文字を区別せずに比べる。"""
+    parts = name.split("/")
+    if parts[-1] == ".DS_Store":
+        return Kind.JUNK
+    folded = [part.casefold() for part in parts]
+    if has_sealed_name(parts) or SEALED_HOME in folded:
+        return Kind.SEALED
+    if "data" not in folded[:-1]:
+        return Kind.COPY
+    inner = parts[folded.index("data") + 1 :]
+    return classify_data("/".join(["data", *inner]), records=records)
+
+
+def _home(
+    plan: Plan, roots: Roots, options: Options, also: Sequence[str], records: Records
+) -> None:
     memory = memory_dir(roots.repo)
     chosen = [*REQUIRED_HOME, memory, *(name for name in also if name.startswith("odyssey_"))]
     stopped = 0
@@ -399,30 +416,25 @@ def _home(plan: Plan, roots: Roots, options: Options, also: Sequence[str]) -> No
             continue
         for item in walk(roots.home, name):
             parts = item.name.split("/")
-            # 退避の写しなどの中の `data/` には、リポジトリの `data/` と同じ見分けを当てる。
-            inner = "/".join(parts[parts.index("data") :]) if "data" in parts[:-1] else None
-            if parts[-1] == ".DS_Store":
+            kind = _home_kind(item.name, records)
+            if kind is Kind.JUNK:
                 continue
-            if (
-                has_sealed_name(parts)
-                or _in_list(options, HOME, item.name)
-                or (
-                    inner is not None
-                    and classify_data(inner, swap=lambda _: SwapVersion()) is Kind.SEALED
-                )
-            ):
+            if kind is Kind.SEALED or _in_list(options, HOME, item.name):
                 _leave(plan, HOME, item, REASON_SEALED)
                 stopped += 1
             elif item.kind != "file":
                 _leave(plan, HOME, item, REASON_LINK)
             elif _SECRET.fullmatch(parts[-1]):
                 _leave(plan, HOME, item, REASON_SECRET)
+            elif kind is Kind.UNDECIDED:
+                _leave(plan, HOME, item, REASON_UNDECIDED)
+                stopped += 1
             else:
                 plan.copies[HOME].append(item)
     if stopped:
         plan.confirms.append(
-            f"ホームフォルダの写す物の中に、封印の形の名前が {stopped} 個ある。写さないので、"
-            "封印のイメージに入れるか、置いていくかを決める"
+            f"ホームフォルダの写す物の中に、封印の形か、2024 年以降を含まないと確かめられない物が"
+            f" {stopped} 個ある。写さない（名前は not_copied.tsv）。運ぶなら封印のイメージに入れる"
         )
     for item in walk(roots.home, SEALED_HOME):
         if not item.name.endswith("/.DS_Store"):

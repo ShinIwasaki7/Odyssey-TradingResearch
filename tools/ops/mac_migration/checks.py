@@ -15,7 +15,7 @@ from typing import Any, Final
 
 from tools.ops.mac_migration.data_rules import (
     Kind,
-    SwapVersion,
+    Records,
     classify_data,
 )
 from tools.ops.mac_migration.host import Git, GitFailure, Host, launchd_problems
@@ -210,6 +210,10 @@ def postcheck(
             "封印のリンクの先がイメージの中にある（イメージを開いて実行する）",
             _sealed_problems(roots, payload.get("sealed"), volumes),
         ),
+        _check(
+            "イメージを閉じても、ふだんの研究が読む物が欠けない",
+            _closed_image_problems(roots, host, before),
+        ),
         _check("暗号化していない封印の物が無い", _plain_sealed(roots)),
         _check(
             "今の Mac の launchd の登録が外れている（一覧を作った時点）",
@@ -269,13 +273,35 @@ def _sealed_problems(roots: Roots, sealed: Any, volumes: Path) -> list[str]:
     return [f"{kind}: {count} 個（例: {example[kind]}）" for kind, count in counts.items() if count]
 
 
+def _closed_image_problems(
+    roots: Roots, host: Host, before: Mapping[tuple[str, str], Digest]
+) -> list[str]:
+    """写した `data/` の物と、git で管理する `data/` の物（snapshot と値の版の目録など）が、リンクを
+    通らない実物としてあるか。リンクを通る物は、イメージを閉じると読めなくなる。
+
+    「ふだんの研究が読む物」が写す一覧に全部入っていることは、一覧を作るときに確かめている（研究
+    期間の物がイメージの側に入っていれば、`plan` が止まる）。"""
+    try:
+        names = Git(host, roots.repo).tracked_on_main("data")
+    except GitFailure as exc:
+        return [f"確かめられない（{exc}）"]
+    names |= {name for root, name in before if root == REPO and name.startswith("data/")}
+    if not names:
+        return ["調べる物が 1 つも無い"]
+    lost = sorted(
+        name
+        for name in names
+        if linked(roots.repo, name) is not None or not (roots.repo / name).is_file()
+    )
+    return [f"{len(lost)} 個（例: {lost[0]}）"] if lost else []
+
+
 def _plain_sealed(roots: Roots) -> list[str]:
     """封印の形の物が、リンクでない実物として置かれていないか。"""
     found = [
         item.name
         for item in walk(roots.repo, "data")
-        if item.kind == "file"
-        and classify_data(item.name, swap=lambda _: SwapVersion()) is Kind.SEALED
+        if item.kind == "file" and classify_data(item.name, records=Records()) is Kind.SEALED
     ]
     spread = roots.home / "odyssey_d50_spread"
     if spread.is_dir() and not spread.is_symlink():

@@ -8,7 +8,7 @@
 
 Mac Studio::
 
-    uv run python -m tools.ops.mac_migration preflight [--copy-bytes <写す物のバイト数>]
+    uv run python -m tools.ops.mac_migration preflight --copy-bytes <写す物のバイト数>
     uv run python -m tools.ops.mac_migration hash --before <前の一覧> --out <後の一覧>
     uv run python -m tools.ops.mac_migration compare --before … --after … --recopy <フォルダ>
     uv run python -m tools.ops.mac_migration postcheck --before … --after …
@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Final, TextIO
 
 from tools.ops.mac_migration import checks, listing
-from tools.ops.mac_migration.data_rules import Kind, SwapVersion, classify_data
+from tools.ops.mac_migration.data_rules import Kind, Records, classify_data
 from tools.ops.mac_migration.host import Git, GitFailure, Host, LocalHost
 from tools.ops.mac_migration.listing import AFTER, BEFORE, HOME, REPO, Digest, Found, Roots
 from tools.ops.mac_migration.plan import Options, Plan, build, read_sealed_list
@@ -124,7 +124,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     preflight = command("preflight", "写す前の検査（Mac Studio）")
     preflight.add_argument(
-        "--copy-bytes", type=int, default=0, help="写す物のバイト数（plan が出す）"
+        "--copy-bytes", type=_positive, required=True, help="写す物のバイト数（plan が出す）"
     )
     for name, text in (
         ("hash", "写した後の一覧を作る（Mac Studio）"),
@@ -142,6 +142,13 @@ def _parser() -> argparse.ArgumentParser:
                 "--recopy", type=Path, help="写し直す物の一覧の書き先（まだ無いフォルダ）"
             )
     return parser
+
+
+def _positive(text: str) -> int:
+    value = int(text)
+    if value <= 0:
+        raise argparse.ArgumentTypeError("1 以上の数にする")
+    return value
 
 
 def _sha256(path: Path) -> str:
@@ -326,7 +333,7 @@ def _hash(args: argparse.Namespace, roots: Roots, host: Host, stream: TextIO) ->
         if item.kind == "file"
         and (REPO, item.name) not in before
         and item.name not in tracked
-        and classify_data(item.name, swap=lambda _: SwapVersion()) is not Kind.JUNK
+        and classify_data(item.name, records=Records()) is not Kind.JUNK
     ]
     listing.save(
         args.out,

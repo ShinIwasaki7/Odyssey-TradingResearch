@@ -17,7 +17,7 @@ import pytest
 from tools.ops.claude_api import design_audit, evaluator
 from tools.ops.mac_migration import checks, listing
 from tools.ops.mac_migration.cli import main
-from tools.ops.mac_migration.data_rules import Kind, SwapVersion, classify_data, swap_version
+from tools.ops.mac_migration.data_rules import Kind, Records, classify_data
 from tools.ops.mac_migration.host import LAUNCHD_LABELS, LocalHost, Reply
 from tools.ops.mac_migration.listing import HOME, REPO, Roots
 from tools.ops.mac_migration.plan import memory_dir
@@ -35,6 +35,27 @@ RUN_SHARED = "2" * 64
 RUN_KEPT = "3" * 64
 RUN_UNKNOWN = "4" * 64
 LEDGER = b'{"row": 1}\n'
+
+
+#: `world` の封印の物の全部（封印のイメージの一覧の形。値は、リンクにするか）。
+SEALED_NAMES = {
+    f"data/snapshots/{SNAP}/XXXYYY_1h_bid/FORWARD_HOLDOUT": True,
+    f"data/swap_tables/{SWAP}/sealed": True,
+    "data/raw/oanda_mt5_sealed": True,
+    "data/raw/market/XXXYYY_1h_merged.csv": False,
+    "data/raw/oanda_mt5_probe": False,  # 確かめられないので入れた物
+    "home/odyssey_d50_spread": True,
+}
+
+
+def _sealed_list(path: Path, names: dict[str, bool], stops: int = 0) -> Path:
+    payload = {
+        "units": [{"name": name, "folder": True, "linked": flag} for name, flag in names.items()],
+        "links": [],
+        "stops": [{"name": "data/x", "reason": "x"}] * stops,
+    }
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return path
 
 
 @dataclass
@@ -122,6 +143,9 @@ class World:
 
     def plan(self, name: str = "out", *extra: str) -> tuple[int, str, Path]:
         folder = self.home / name
+        if "--sealed-list" not in extra:
+            path = self.home / "sealed_list.json"
+            extra = (*extra, "--sealed-list", str(_sealed_list(path, SEALED_NAMES)))
         code, text = self.main("plan", "--out", str(folder), "--image", str(self.image), *extra)
         return code, text, folder
 
@@ -160,7 +184,7 @@ def world(tmp_path: Path) -> World:
     _git(repo, "config", "user.email", "tester@example.invalid")
     _git(repo, "remote", "add", "origin", str(origin))
     deny = [f"Read(/{repo}/data/spread_tables/**/table.csv)", f"Read(/{home}/odyssey_d50_spread/x)"]
-    swap = {"table": {"last_date": "2023-12-29"}, "sealed_part": {"status": "INGESTED"}}
+    swap = {"table": {"file": "table.csv", "last_date": "2023-12-29"}}
     tracked = {
         ".gitignore": b"/data/raw/\n/data/*/*/*\n!/data/*/*/manifest.json\n.DS_Store\nruns/\n"
         b".claude/worktrees/\n",
@@ -170,6 +194,7 @@ def world(tmp_path: Path) -> World:
         "research/adoption_reviews.jsonl": b"",
         f"data/snapshots/{SNAP}/manifest.json": b"{}",
         f"data/swap_tables/{SWAP}/manifest.json": json.dumps(swap).encode(),
+        f"data/spread_tables/{SPREAD}/manifest.json": b"{}",
         "research/hypotheses/done/dropped.yaml": b"x",
         "research/hypotheses/done/dropped.outcome.yaml": b"x",
     }
@@ -205,6 +230,11 @@ def world(tmp_path: Path) -> World:
         "odyssey_decision_pages/.env.local",
         "odyssey_loop_program_2026-12/note.md",
         "odyssey_s3_return/bucket/runs/x.json",
+        f"odyssey_s3_return/bucket/data/swap_tables/{SWAP}/table.csv",
+        f"odyssey_s3_return/bucket/data/swap_tables/{'e' * 64}/table.csv",
+        "odyssey_s3_return/bucket/data/raw/oanda_mt5_probe/unknown.bin",
+        "odyssey_s3_return/bucket/data/swap_discrepancy/inputs/x/table.csv",
+        "odyssey_s3_return/bucket/Data/raw/oanda_mt5_probe/upper.bin",
         "odyssey_d50_spread/sealed/table.csv",
         "odyssey_other/big.bin",
         f"{memory_dir(repo)}/MEMORY.md",
@@ -251,8 +281,10 @@ def world(tmp_path: Path) -> World:
         ("raw/oanda_mt5/2026-10-16/EURUSD/USDJPY_2023-12_m1.csv.gz", Kind.UNDECIDED),
         ("raw/oanda_mt5/2027-01-01/EURUSD/EURUSD_2023-12_m1.csv.gz", Kind.UNDECIDED),
         ("raw/oanda_mt5_probe/a.csv", Kind.UNDECIDED),
-        ("raw/tfx_click365/2026-12-02/2023.csv", Kind.COPY),
-        ("raw/tfx_click365/2026-12-02/2024.csv", Kind.UNDECIDED),
+        ("raw/tfx_click365/2026-12-02/2023.csv", Kind.UNDECIDED),
+        (f"spread_tables/{'d' * 64}/table.csv", Kind.UNDECIDED),
+        (f"snapshots/_pending/{SNAP}/X_1h_bid/RESEARCH_HISTORY/a.parquet", Kind.COPY),
+        (f"snapshots/_pending/{SNAP}/X_1h_bid/NEW_CLASS/a.parquet", Kind.UNDECIDED),
         ("swap_discrepancy/inputs/bis/x/table.csv", Kind.UNDECIDED),
         ("raw/.DS_Store", Kind.JUNK),
     ],
@@ -260,23 +292,30 @@ def world(tmp_path: Path) -> World:
 def test_data_is_copied_only_when_its_name_proves_the_research_period(
     name: str, kind: Kind
 ) -> None:
-    assert classify_data(f"data/{name}", swap=lambda _: SwapVersion()) is kind
+    records = Records(frozenset({f"data/spread_tables/{SPREAD}/manifest.json"}))
+    assert classify_data(f"data/{name}", records=records) is kind
 
 
-def test_swap_version_follows_the_recorded_last_date() -> None:
-    def kinds(last: object, status: str) -> tuple[Kind, Kind]:
-        version = swap_version({"table": {"last_date": last}, "sealed_part": {"status": status}})
+def test_swap_table_is_copied_only_when_the_record_ends_in_the_research_period() -> None:
+    folder = f"data/swap_tables/{SWAP}"
+
+    def kinds(record: object, *, tracked: bool = True) -> tuple[Kind, Kind]:
+        records = Records(
+            frozenset({f"{folder}/manifest.json"} if tracked else ()),
+            lambda _: json.dumps(record).encode(),
+        )
         table, html = (
-            classify_data(f"data/swap_tables/{SWAP}/{name}", swap=lambda _: version)
+            classify_data(f"{folder}/{name}", records=records)
             for name in ("table.csv", "check_report.html")
         )
         return table, html
 
-    assert kinds("2023-12-29", "NOT_INGESTED") == (Kind.COPY, Kind.COPY)
-    assert kinds("2023-12-29", "INGESTED") == (Kind.COPY, Kind.UNDECIDED)
-    assert kinds("2024-01-01", "NOT_INGESTED") == (Kind.UNDECIDED, Kind.UNDECIDED)
-    assert kinds(None, "NOT_INGESTED") == (Kind.UNDECIDED, Kind.UNDECIDED)
-    assert swap_version("broken") == SwapVersion()
+    good = {"table": {"file": "table.csv", "last_date": "2023-12-29"}}
+    late = {"table": {"file": "table.csv", "last_date": "2024-01-01"}}
+    assert kinds(good) == (Kind.COPY, Kind.COPY)
+    assert kinds(good, tracked=False) == (Kind.UNDECIDED, Kind.UNDECIDED)
+    for broken in (late, {"table": {"file": "table.csv"}}, {"table": None}, "broken"):
+        assert kinds(broken)[0] is Kind.UNDECIDED
 
 
 # --- 写す前の一覧 --------------------------------------------------------------------
@@ -309,14 +348,15 @@ def test_plan_lists_what_to_copy_and_what_to_leave(world: World) -> None:
         "home:odyssey_d50_seen/seen_conversations.md",
         "home:odyssey_decision_pages/a b/ask_1.md",
         "home:odyssey_loop_program_2026-12/note.md",
+        f"repo:data/swap_tables/{SWAP}/check_report.html",
         "home:odyssey_s3_return/bucket/runs/x.json",
+        f"home:odyssey_s3_return/bucket/data/swap_tables/{SWAP}/table.csv",
         f"home:{memory_dir(world.repo)}/MEMORY.md",
         "home:sealed_image/sealed.sparseimage",
     }
     left = (folder / "not_copied.tsv").read_text(encoding="utf-8")
     for name in (
         "FORWARD_HOLDOUT/part.parquet",
-        "check_report.html",
         "oanda_mt5_sealed/one.csv.gz",
         "XXXYYY_1h_merged.csv",
         "oanda_mt5_probe/unknown.bin",
@@ -330,7 +370,11 @@ def test_plan_lists_what_to_copy_and_what_to_leave(world: World) -> None:
     ):
         assert name in left
     # 読むだけ: 書き先のほかは何も変わらない。
-    after = {name: data for name, data in _tree(world.home).items() if not name.startswith("out/")}
+    after = {
+        name: data
+        for name, data in _tree(world.home).items()
+        if not name.startswith(("out/", "sealed_list"))
+    }
     assert after == before
 
 
@@ -433,29 +477,13 @@ def test_plan_stops_while_the_image_is_open(world: World) -> None:
     assert "閉じてから写す" in text
 
 
-def _sealed_list(path: Path, names: dict[str, bool], stops: int = 0) -> Path:
-    payload = {
-        "units": [{"name": name, "folder": True, "linked": flag} for name, flag in names.items()],
-        "links": [],
-        "stops": [{"name": "data/x", "reason": "x"}] * stops,
-    }
-    path.write_text(json.dumps(payload), encoding="utf-8")
-    return path
-
-
 def test_sealed_list_must_cover_every_sealed_file(world: World) -> None:
-    names = {
-        f"data/snapshots/{SNAP}/XXXYYY_1h_bid/FORWARD_HOLDOUT": True,
-        f"data/swap_tables/{SWAP}/sealed": True,
-        "data/raw/oanda_mt5_sealed": True,
-        "data/raw/market/XXXYYY_1h_merged.csv": False,
-        "data/raw/oanda_mt5_probe": False,  # 確かめられないので入れた物
-    }
+    names = {name: flag for name, flag in SEALED_NAMES.items() if not name.startswith("home/")}
     rows = _sealed_list(world.home / "short.json", names)
     code, text, _ = world.plan("short", "--sealed-list", str(rows))
     assert code == 1
     assert "一覧に無い物が 1 個" in text
-    names["home/odyssey_d50_spread"] = True
+    names = dict(SEALED_NAMES)
     rows = _sealed_list(world.home / "full.json", names)
     code, text, folder = world.plan("full", "--sealed-list", str(rows))
     assert code == 0, text
@@ -465,6 +493,23 @@ def test_sealed_list_must_cover_every_sealed_file(world: World) -> None:
     assert linked["odyssey_d50_spread/sealed/table.csv"] is True
     rows = _sealed_list(world.home / "stops.json", names, stops=1)
     assert world.plan("stops", "--sealed-list", str(rows))[0] == 1
+
+
+def test_undecided_data_outside_the_image_stops_the_plan(world: World) -> None:
+    names = {name: flag for name, flag in SEALED_NAMES.items() if "probe" not in name}
+    rows = _sealed_list(world.home / "list.json", names)
+    code, text, folder = world.plan("out", "--sealed-list", str(rows))
+    assert code == 1
+    assert "data/raw/oanda_mt5_probe 1 個" in text
+    assert not (folder / "before.json").exists()
+
+
+def test_research_data_in_the_image_stops_the_plan(world: World) -> None:
+    names = {**SEALED_NAMES, f"data/snapshots/{SNAP}": True}
+    rows = _sealed_list(world.home / "list.json", names)
+    code, text, _ = world.plan("out", "--sealed-list", str(rows))
+    assert code == 1
+    assert "イメージを閉じると欠ける" in text
 
 
 def test_broken_sealed_list_is_refused(world: World) -> None:
@@ -480,12 +525,16 @@ def test_broken_sealed_list_is_refused(world: World) -> None:
 
 def test_also_adds_chosen_items_but_never_sealed_ones(world: World) -> None:
     _write(world.home / "odyssey_other/sealed/a.csv")
+    _write(world.home / "odyssey_other/odyssey_D50_spread/b.csv")
     code, text, folder = world.plan("out", "--also", "odyssey_other", "--also", "runs/step3")
     assert code == 0, text
     entries = _entries(folder)
     assert {"home:odyssey_other/big.bin", "repo:runs/step3/old.txt"} <= entries
-    assert "home:odyssey_other/sealed/a.csv" not in entries
-    refused = ("odyssey_d50_spread", "../x", ".ssh", "odyssey_absent", "data/raw/oanda_mt5_probe")
+    assert not [name for name in entries if name.endswith(("sealed/a.csv", "spread/b.csv"))]
+    refused = (
+        *("odyssey_d50_spread", "odyssey_D50_spread", "odyssey_OTHER", "runs/STEP3"),
+        *("../x", ".ssh", "odyssey_absent", "data/raw/oanda_mt5_probe"),
+    )
     for index, name in enumerate(refused):
         assert world.plan(f"bad{index}", "--also", name)[0] == 1
 
@@ -614,7 +663,7 @@ def test_everything_passes_after_a_complete_copy(moved: Moved) -> None:
     assert code == 0, text
     results = moved.post()
     assert [name for name, item in results.items() if not item.ok] == []
-    assert len(results) == 7
+    assert len(results) == 8
 
 
 def test_compare_finds_missing_and_changed_files(moved: Moved) -> None:
@@ -662,6 +711,17 @@ def test_postcheck_fails_while_the_image_is_closed(moved: Moved) -> None:
     assert _failed(moved) == {"封印のリンクの先がイメージの中にある（イメージを開いて実行する）"}
 
 
+def test_postcheck_fails_when_research_data_needs_the_image(moved: Moved) -> None:
+    for name in (f"data/snapshots/{SNAP}/manifest.json", f"data/swap_tables/{SWAP}/table.csv"):
+        path = moved.world.repo / name
+        inside = moved.volumes / "sealed" / name
+        inside.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(path, inside)
+        path.symlink_to(inside)
+    found = moved.post()["イメージを閉じても、ふだんの研究が読む物が欠けない"]
+    assert "2 個" in found.problems[0]
+
+
 def test_postcheck_fails_for_links_outside_the_image(moved: Moved) -> None:
     link = moved.world.repo / "data/raw/oanda_mt5_sealed"
     outside = moved.world.home / "outside"
@@ -698,7 +758,7 @@ def test_postcheck_fails_for_seen_files_ledger_and_launchd(moved: Moved) -> None
 
 
 def test_preflight_fails_only_for_the_place_on_a_moved_clone(moved: Moved) -> None:
-    code, text = moved.world.main("preflight")
+    code, text = moved.world.main("preflight", "--copy-bytes", "1")
     # clone した側の設定は、今の Mac のホームフォルダを指している（場所が違えば不合格になる）。
     assert code == 1
     assert "8 項目のうち、不合格 1 項目" in text
@@ -707,7 +767,7 @@ def test_preflight_fails_only_for_the_place_on_a_moved_clone(moved: Moved) -> No
 
 def test_preflight_on_the_same_paths(world: World) -> None:
     _git(world.repo, "fetch", "-q", "origin")
-    code, text = world.main("preflight")
+    code, text = world.main("preflight", "--copy-bytes", "1")
     assert code == 0, text
     assert not [call for call in world.host.calls if "-w" in call or "-g" in call]
 
@@ -730,20 +790,23 @@ def test_preflight_reports_each_problem(world: World) -> None:
     ]
     for change, expected in cases:
         world.host = FakeHost(world.home, **change)
-        code, text = world.main("preflight")
+        code, text = world.main("preflight", "--copy-bytes", "1")
         assert code == 1
         assert expected in text
 
 
 def test_preflight_wants_room_for_the_copy(world: World) -> None:
     world.host.free = 200 * 1000**3
-    assert world.main("preflight")[0] == 0
+    assert world.main("preflight", "--copy-bytes", "1")[0] == 0
     assert world.main("preflight", "--copy-bytes", str(150 * 1000**3))[0] == 1
+    for wrong in ((), ("--copy-bytes", "0")):
+        with pytest.raises(SystemExit):
+            world.main("preflight", *wrong)
 
 
 def test_command_output_is_never_shown(world: World) -> None:
     world.host.replies[("gh",)] = Reply(1, b"token-value", b"token-value")
-    assert "token-value" not in world.main("preflight")[1]
+    assert "token-value" not in world.main("preflight", "--copy-bytes", "1")[1]
 
 
 # --- ほかの場所に正本がある値 --------------------------------------------------------
