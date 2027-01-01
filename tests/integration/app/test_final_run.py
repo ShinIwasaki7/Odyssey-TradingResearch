@@ -128,6 +128,7 @@ from tests.fixtures.final_validation import (
     write_review,
 )
 from tests.fixtures.git_origin import isolate_git, publish_repo
+from tests.fixtures.strategy.strategy_b import HOURLY_SERIES
 from tests.fixtures.synthetic import market
 from tests.fixtures.synthetic import snapshots as synthetic
 
@@ -631,6 +632,13 @@ def test_1_the_production_run_validates_with_the_sealed_reads(v4_run: _FinishedR
         )
         raw = json.loads((final_out / "runs" / block["run_id"] / "manifest.json").read_text())
         assert "sealed_reads" in json.loads(raw["config"])
+        # 原ファイルの記録は、記録票の snapshot と、並びが指す封印の snapshot の分（D06 §3）。
+        store = ParquetSnapshotStore(root=v4_run.root / "repo/data/snapshots")
+        names = [str(manifest.config.snapshot_ref.snapshot_id)]
+        names += sorted({item.snapshot_id for item in reads})
+        assert manifest.capability_report.sources == tuple(
+            source for name in names for source in store.read_manifest(name).sources
+        )
     ledger = read_final_ledger(v4_run.root / "repo")
     assert [row.result.value for row in ledger.rows] == ["COMPLETED"]
     for variant in VARIANTS:
@@ -1920,6 +1928,27 @@ def test_an_unapproved_time_rule_table_of_the_record_stops_before_consumption(
     assert "record snapshot" in outcome.detail
     assert not final_directory(copy.directory, 1).exists()
     assert copy.origin_head() == head
+
+
+def test_a_volume_reader_stops_before_consumption(
+    env: _Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """出来高を読む戦略は、封印を開く前に、何も書かずに止まる（D06 §10.5 の手順2b。終了コード 7）。
+
+    カタログに出来高を読む部品が無いので、戦略が出来高を読むことだけを差し替える。
+    """
+    monkeypatch.setattr(
+        final_run, "volume_inputs", lambda _: (("stop_level", None, HOURLY_SERIES),)
+    )
+    root, directory = _pristine_copy(env, tmp_path, "volume")
+    outcome = _validate_copy(root, directory, env.facts)
+    assert (outcome.exit_code, outcome.reason) == (
+        EXIT_REFUSED,
+        FinalReason.DATA_CAPABILITY_NOT_MET,
+    ), outcome.detail
+    assert "reads a volume" in outcome.detail
+    assert not final_directory(directory, 1).exists()
+    assert read_final_ledger(root / "repo").rows == ()
 
 
 def test_a_failed_commit_unit_leaves_no_sealed_values(

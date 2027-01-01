@@ -372,7 +372,7 @@ from odyssey_fx.marketdata.domain.integrity import (
     Severity,
 )
 from odyssey_fx.marketdata.domain.series import PriceBasis, SeriesId
-from odyssey_fx.marketdata.domain.snapshot import PartitionId
+from odyssey_fx.marketdata.domain.snapshot import PartitionId, SourceFile
 from odyssey_fx.marketdata.domain.spread_table import SpreadTableRef
 from odyssey_fx.marketdata.domain.swap_table import SwapTableRef
 from odyssey_fx.marketdata.domain.time_rule import TimeRuleTableRef, TimeRuleVariant
@@ -1129,8 +1129,9 @@ def _coverage_of(
 
 
 #: 能力検査の報告の書式の番号（D65 第4.6節）。番号の無い報告は、階層の検査の全件を
-#: `hierarchy_checks` に持つ古い書式。
-_CAPABILITY_SCHEMA_VERSION: Final = 2
+#: `hierarchy_checks` に持つ古い書式。3 は、2 に原ファイルの記録 `sources` を足した書式（D06 §3）。
+_CAPABILITY_SCHEMA_VERSION: Final = 3
+_CAPABILITY_VERSION_WITHOUT_SOURCES: Final = 2
 
 
 def _capability_payload(report: DataCapabilityReport) -> dict[str, Any]:
@@ -1151,12 +1152,54 @@ def _capability_payload(report: DataCapabilityReport) -> dict[str, Any]:
         "hierarchy_failures": [canonical_text(check) for check in report.hierarchy_failures],
         "diagnostics": list(report.diagnostics),
         "coverage": _coverage_payload(report.coverage),
+        "sources": [_source_file_payload(source) for source in report.sources],
     }
     # 換算の能力検査は決済通貨が口座通貨と違う run だけが持ち、`None` のときは書かない
     # （D06 v1.20 案 §19.8、仮置き C1-11。既存の run manifest の形を変えない）。
     if report.conversion is not None:
         payload["conversion"] = _conversion_payload(report.conversion)
     return payload
+
+
+def _source_file_payload(source: SourceFile) -> dict[str, Any]:
+    """原ファイル 1 件の記録。snapshot の manifest の `sources` の要素と同じ形（D06 §3）。"""
+    return {
+        "declared_basis": source.declared_basis.value,
+        "path": source.path,
+        "provenance_counts": [
+            {"count": count, "source": name} for name, count in source.provenance_counts
+        ],
+        "rows": source.rows,
+        "sha256": source.sha256,
+        "symbol": str(source.symbol),
+        "timeframe": str(source.timeframe),
+    }
+
+
+def _source_file_of(payload: Mapping[str, Any]) -> SourceFile:
+    label = "capability_report.sources"
+    return SourceFile(
+        path=_str_of(payload["path"], f"{label}.path"),
+        sha256=_str_of(payload["sha256"], f"{label}.sha256"),
+        rows=_int_of(payload["rows"], f"{label}.rows"),
+        symbol=Symbol(_str_of(payload["symbol"], f"{label}.symbol")),
+        timeframe=TimeframeRef.parse(_str_of(payload["timeframe"], f"{label}.timeframe")),
+        declared_basis=PriceBasis(payload["declared_basis"]),
+        provenance_counts=tuple(
+            (_str_of(entry["source"], f"{label}.source"), _int_of(entry["count"], f"{label}.count"))
+            for entry in payload["provenance_counts"]
+        ),
+    )
+
+
+def _capability_sources_of(payload: Mapping[str, Any]) -> tuple[SourceFile, ...]:
+    """能力検査の報告の `sources`。この項目を足す前の書式（番号なし・2）では空。"""
+    if payload.get("schema_version") in (None, _CAPABILITY_VERSION_WITHOUT_SOURCES):
+        return ()
+    items = payload["sources"]
+    if not isinstance(items, list):
+        raise KernelValueError("capability_report.sources must be a list")
+    return tuple(_source_file_of(item) for item in items)
 
 
 def _hierarchy_summary_payload(summary: HierarchySummary) -> dict[str, Any]:
@@ -1503,7 +1546,7 @@ def _hierarchy_of(
         texts = [checks[position] for position in failed]
     else:
         version = _int_of(payload["schema_version"], "capability_report.schema_version")
-        if version != _CAPABILITY_SCHEMA_VERSION:
+        if version not in (_CAPABILITY_VERSION_WITHOUT_SOURCES, _CAPABILITY_SCHEMA_VERSION):
             raise KernelValueError(f"unknown capability_report.schema_version {version}")
         summary = _hierarchy_summary_of(payload["hierarchy_summary"])
         texts = _list_of(payload["hierarchy_failures"], "capability_report.hierarchy_failures")
@@ -1528,6 +1571,7 @@ def _capability_report_of(
         diagnostics=tuple(payload.get("diagnostics", ())),
         coverage=_coverage_of(payload.get("coverage"), timeframes),
         conversion=_conversion_of(payload.get("conversion"), timeframes),
+        sources=_capability_sources_of(payload),
     )
 
 

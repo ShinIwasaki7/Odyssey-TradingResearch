@@ -75,6 +75,7 @@ from odyssey_fx.app.parallel_search import (
 from odyssey_fx.app.parallel_search import dumps as parallel_dumps
 from odyssey_fx.app.parallel_search import loads as parallel_loads
 from odyssey_fx.app.stage_registration import stage_table_sources
+from odyssey_fx.app.volume_reads import volume_bars_of
 from odyssey_fx.backtest.application.run_backtest import ConversionSupply, RunBacktest
 from odyssey_fx.backtest.domain.policies import (
     CostModel,
@@ -308,6 +309,7 @@ from odyssey_fx.marketdata.domain.snapshot import (
     PartitionId,
     PartitionRecord,
     SnapshotManifest,
+    SourceFile,
 )
 from odyssey_fx.marketdata.domain.spread_table import (
     SpreadTable,
@@ -1326,6 +1328,9 @@ class FinalInputs:
     #: 幅の表を使う run が読む表（後継の版の研究期間の部分と、関所の許可の週から集計した封印の期間の
     #: 部分。D50 第6.3節の P13。固定の幅の run は `None`）。
     spread_table: SpreadTable | SpreadTableUnavailable | None
+    #: 能力検査の報告に写す原ファイルの記録（研究履歴と封印の snapshot の分。`integrity` と同じ
+    #: 合わせ方。D06 §3 の `sources`）。
+    sources: tuple[SourceFile, ...]
 
 
 def _plan_run(
@@ -1610,6 +1615,8 @@ def _run_use_case(
         conversion=_conversion_supply(plan, surfaces),
         swap_table=plan.swap_table if final is None else final.swap_table,
         spread_table=plan.spread_table if final is None else final.spread_table,
+        volume_bars=volume_bars_of(surfaces.bars_of, inputs.schedules),
+        sources=inputs.snapshot.manifest.sources if final is None else final.sources,
     )
 
 
