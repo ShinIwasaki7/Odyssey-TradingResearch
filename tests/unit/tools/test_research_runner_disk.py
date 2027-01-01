@@ -20,8 +20,10 @@ from typing import Any
 import pytest
 
 from tests.fixtures.research_runner import START, FakeSystem, Rig, _Crash, _kill, make_rig
+from tools.ops.hypothesis_cards.repo import OverlayView, ToolFailure
 from tools.ops.research_runner import runner as runner_module
 from tools.ops.research_runner.disk import file_digest, tree_size
+from tools.ops.research_runner.ledger_rows import review_proceeded, review_result, review_row_count
 from tools.ops.research_runner.ports import RunIdsUnreadable
 from tools.ops.research_runner.state import (
     CardState,
@@ -30,6 +32,7 @@ from tools.ops.research_runner.state import (
     StateStore,
     format_time,
 )
+from tools.ops.runner_ci.model import GitError, GitSnapshot
 
 pytestmark = pytest.mark.repo_inputs(
     "docs/data/oanda_mt5_full_fetch_2026-10-16/",
@@ -109,8 +112,14 @@ def _card(
     return card
 
 
-def _save(rig: Rig, *cards: CardState) -> None:
+def _save(rig: Rig, *cards: CardState, recorded: bool = True) -> None:
+    """状態を置く。終わったカードは、一巡の記録が main に入った形にする（`recorded` が偽なら
+    入れない。報告の PR も `done/` への移動の PR も作られなかった形）。"""
     store = StateStore(rig.paths.state_dir)
+    if recorded:
+        rig.world.record_finished(
+            *(card.card_id for card in cards if card.phase == "C14" and card.pr is None)
+        )
     for card in cards:
         store.save_card(card)
     store.save_global(
@@ -132,6 +141,8 @@ def _update(rig: Rig, card_id: str, **fields: Any) -> None:
     for key, value in fields.items():
         setattr(card, key, value)
     store.save_card(card)
+    if fields.get("phase") == "C14":
+        rig.world.record_finished(card_id)
 
 
 def _runs_of(
@@ -281,31 +292,325 @@ def _open_pr(rig: Rig) -> dict[str, Any]:
     return {"kind": "report", "number": number}
 
 
+def _review_ledger(rig: Rig) -> Path:
+    return rig.world.exec_dir / "research/adoption_reviews.jsonl"
+
+
+def _review_row(result: str, seed: str = "e") -> str:
+    """審査台帳の 1 行（人工。`{digest, entry, prev}` の形）。"""
+    entry = {"experiment_id": seed * 64, "execution": 1, "result": result}
+    return json.dumps({"digest": "0", "entry": entry, "prev": None}) + "\n"
+
+
+@pytest.mark.parametrize("review", [None, "DEFERRED"])
+@pytest.mark.parametrize("ledger", ["missing", "unreadable", "broken", "cut", "unknown_result"])
+def test_without_a_readable_review_ledger_the_card_waits(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, ledger: str, review: str | None
+) -> None:
+    """審査台帳のファイルが無い・読めない・壊れた行がある 1 歩では、候補でないことを確かめられない。
+    状態の結果が「進めない」でないカードは消さずに待ち、理由を 1 歩のログに書く。読めるようになった
+    後の 1 歩で消える。状態が「進めない」のカードは待たない（D70 §4.2、仮決定 22）。"""
+    executions = {"1": {"experiment_id": "e" * 64, "execution": 1}}
+    waiting = _card(HUMAN, EXP_H, 1, review=review, gate=False, repro=None, executions=executions)
+    decided = _card(AI, EXP_A, 1, repro=None)
+    _save(rig, waiting, decided)
+    _runs_of(rig, {(EXP_H, 1): (_hex("h"),), (EXP_A, 1): (_hex("a"),)})
+    path = _review_ledger(rig)
+    good = _review_row("DEFERRED")
+    original = Path.read_bytes
+
+    def refused(self: Path) -> bytes:
+        if self == path:
+            raise PermissionError("試験: 読めない")
+        return original(self)
+
+    if ledger == "missing":
+        path.unlink()
+    elif ledger == "broken":
+        _put(path, good + "{broken\n")
+    elif ledger == "cut":
+        _put(path, good + _review_row("PROCEED")[:-9])
+    elif ledger == "unknown_result":
+        _put(path, good + _review_row("SOMETHING_ELSE"))
+    runs = rig.world.repo / "runs"
+    runner, origin = rig.runner(), rig.world.main
+    store = StateStore(rig.paths.state_dir)
+    state = store.load_global()
+    assert state is not None
+    cards = {HUMAN: waiting, AI: decided}
+    with monkeypatch.context() as patch:
+        if ledger == "unreadable":
+            patch.setattr(Path, "read_bytes", refused)
+        for _ in range(2):  # 片づけの段だけを通す
+            ctx = runner_module._Context(state, cards, rig.clock.now(), origin)
+            runner._tidy(ctx)
+    assert (runs / _hex("h")).exists() and not (runs / _hex("a")).exists()
+    assert sum(f"{HUMAN}: 審査台帳が無いか" in note for note in ctx.notes) == 1
+    assert not waiting.checks.get("deleted_places") and not waiting.checks.get("kept_places")
+    _put(path, good)
+    runner._tidy(runner_module._Context(state, cards, rig.clock.now(), origin))
+    assert not (runs / _hex("h")).exists()
+
+
+def test_the_latest_readable_review_row_decides() -> None:
+    """最新の行が「進める」なら候補。古い「保留」の後の「進める」も、ほかのカードの壊れた行も、
+    見落とさない。別のカードの「進める」は数えない。"""
+    mine = [("e" * 64, 1)]
+
+    def read(*rows: str) -> bool | None:
+        return review_proceeded("".join(rows).encode(), mine)
+
+    assert read() is False
+    assert read(_review_row("DEFERRED"), _review_row("PROCEED")) is True
+    assert read(_review_row("PROCEED"), "{broken\n") is True
+    assert read(_review_row("DEFERRED"), _review_row("PROCEED", "f")) is False
+    assert read(_review_row("PROCEED", "f"), '{"entry": {"result": "PROCEED"}}\n') is None
+    assert read("[]\n") is None and review_proceeded(None, mine) is None
+
+
+@pytest.mark.parametrize("value", [[], {}, {"a": 1}, None, 1, True, "", "proceed", ["PROCEED"]])
+def test_a_review_row_with_a_strange_result_is_unreadable_not_a_crash(value: Any) -> None:
+    """`result` が文字列でない・語彙に無い行は「読めない行」。行を探す実行が無くても、例外を出さずに
+    「決められない」になり、ほかの読み方は今までどおりその行を飛ばす。"""
+    entry = {"experiment_id": "e" * 64, "execution": 1, "result": value}
+    data = (_review_row("DEFERRED") + json.dumps({"entry": entry}) + "\n").encode()
+    assert review_proceeded(data, []) is None
+    assert review_proceeded(data, [("e" * 64, 1)]) is None
+    assert review_result(data, "e" * 64, 1) == "DEFERRED"
+    assert review_row_count(data, "e" * 64, 1) == 1
+
+
 @pytest.mark.parametrize(
-    "variant", ["DEFERRED", "None", "ADVANCE", "reason", "pr_open", "gate_failed", "ended"]
+    "line",
+    [
+        "[" * 100_000,
+        "\x00",
+        "null",
+        "1",
+        "{}",
+        '{"entry": []}',
+        '{"entry": {"experiment_id": [], "execution": 1, "result": "PROCEED"}}',
+        '{"entry": {"experiment_id": "x", "execution": "1", "result": "PROCEED"}}',
+        '{"entry": {"experiment_id": "x", "execution": true, "result": "PROCEED"}}',
+        '{"entry": {"experiment_id": "x", "result": "PROCEED"}}',
+    ],
+)
+def test_review_rows_of_any_other_shape_are_unreadable(line: str) -> None:
+    data = (_review_row("DEFERRED") + line + "\n").encode()
+    assert review_proceeded(data, [("e" * 64, 1)]) is None
+    assert review_result(data, "e" * 64, 1) == "DEFERRED"
+    assert review_proceeded(b"\xff\xfe\n", []) is None
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"executions": {"1": None}},
+        {"executions": {"1": {}}},
+        {"executions": {"1": {"experiment_id": "e" * 64, "execution": "x"}}},
+        {"executions": {"1": {"experiment_id": "e" * 64, "execution": None}}},
+        {"executions": []},
+        {"review": []},
+        {"review": {"a": 1}},
+    ],
+    ids=str,
+)
+def test_a_card_state_of_a_strange_shape_waits_and_the_step_goes_on(
+    rig: Rig, fields: dict[str, Any]
+) -> None:
+    """カードの状態の審査の結果・実行の記録の形が違っても、そのカードを消さずに 1 歩が最後まで進み、
+    ほかのカードの片づけは続く。"""
+    strange = _card(HUMAN, EXP_H, 1, review=None, gate=False, repro=None)
+    for key, value in fields.items():
+        setattr(strange, key, value)
+    _save(rig, strange, _card(AI, EXP_A, 1, repro=None))
+    _runs_of(rig, {(EXP_H, 1): (_hex("h"),), (EXP_A, 1): (_hex("a"),)})
+    rig.step()
+    runs = rig.world.repo / "runs"
+    assert (runs / _hex("h")).exists() and not (runs / _hex("a")).exists()
+    assert rig.state()["last_step_at"] == format_time(rig.clock.now())
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        GitError("git ls-tree failed"),
+        ToolFailure("試験"),
+        FileNotFoundError("git"),
+        UnicodeDecodeError("utf-8", b"\xff", 0, 1, "試験"),
+    ],
+    ids=lambda error: type(error).__name__,
+)
+def test_an_unreadable_list_of_main_waits_and_the_step_goes_on(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    """main の `done/` の一覧を読めない 1 歩（実物の git の失敗は `GitError`）は、消さずに待ち、
+    1 歩は最後まで進む。読めた後の 1 歩で消える（D70 の仮決定 19）。"""
+    _save(rig, _card(HUMAN, EXP_H, 1, review=None, gate=False, repro=None))
+    _runs_of(rig, {(EXP_H, 1): (_hex("h"),)})
+    runner = rig.runner()
+    store = StateStore(rig.paths.state_dir)
+    state = store.load_global()
+    assert state is not None
+    card = store.load_card(HUMAN)
+
+    def refused(self: OverlayView, prefix: str) -> tuple[str, ...]:
+        raise error
+
+    detail = rig.world.repo / "runs" / _hex("h")
+    with monkeypatch.context() as patch:
+        patch.setattr(OverlayView, "list", refused)
+        ctx = runner_module._Context(state, {HUMAN: card}, rig.clock.now(), rig.world.main)
+        runner._tidy(ctx)
+        assert not runner._switch_ready(ctx, card)
+    assert detail.exists() and not card.checks.get("deleted_places")
+    assert sum("main の done/ の一覧を読めない" in note for note in ctx.notes) == 1
+    rig.step()
+    assert not detail.exists()
+
+
+def test_the_real_git_view_raises_git_error_for_an_unknown_commit(tmp_path: Path) -> None:
+    """上のテストの前提: 実物の `GitSnapshot.list` の失敗の型。"""
+    with pytest.raises(GitError):
+        GitSnapshot(tmp_path, "0" * 40).list("research/hypotheses/done/")
+
+
+def test_an_unreadable_search_folder_waits_without_a_record(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """探索の記録があるかを確かめられない（フォルダを読めない）ときは、「残した」とも「消した」とも
+    記録せずに待つ。"""
+    _save(rig, _card(HUMAN, EXP_H, 1, review=None, gate=False, repro=None))
+    _runs_of(rig, {(EXP_H, 1): ()})
+
+    def refused(version_dir: Path) -> bool:
+        raise OSError(5, "試験: 読めない")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(runner_module, "has_search_record", refused)
+        notes = rig.step()
+    assert any("探索の記録があるかを確かめられない" in note for note in notes)
+    assert "run:v1" not in str(_load(rig, HUMAN).checks)
+    rig.step()
+    assert _load(rig, HUMAN).checks["kept_places"][0]["reason"] == "NO_SEARCH_RECORD"
+
+
+def test_the_adapter_reports_an_unreadable_search_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tools.ops.research_runner.adapters import LocalEvaluation
+
+    def refused(self: Path, pattern: str) -> Any:
+        raise OSError(5, "試験: 読めない")
+
+    monkeypatch.setattr(Path, "rglob", refused)
+    with pytest.raises(RunIdsUnreadable):
+        LocalEvaluation(snapshots=tmp_path).run_ids(tmp_path / "v1")
+
+
+@pytest.mark.parametrize("where", ["reserved", "running"])
+def test_the_reproduction_output_waits_while_a_reproduction_is_pending(
+    rig: Rig, where: str
+) -> None:
+    """終わったカードに再現の予約か実行中の再現がある間は、再現の出力を消さず、「残した」とも記録せず
+    に待つ。結果が決まった後に、一致なら消え、不一致なら「残した」と記録される（仮決定 21）。"""
+    runner = rig.runner()
+    for result in ("MATCH", "MISMATCH"):
+        card = _card(HUMAN, EXP_H, 1, review=None, gate=False, repro=None)
+        card.checks["deleted_places"] = ["run:v1"]
+        if where == "reserved":
+            card.reservations = ["reproduce"]
+        else:
+            card.procs = {"reproduce": {"slots": 1}}
+        _save(rig, card)
+        report, copy = _repro(rig, EXP_H)
+        _runs_of(rig, {(EXP_H, 1): ()})
+        state = StateStore(rig.paths.state_dir).load_global()
+        assert state is not None
+
+        def tidy(state: GlobalState = state, card: CardState = card) -> None:
+            ctx = runner_module._Context(state, {HUMAN: card}, rig.clock.now(), rig.world.main)
+            runner._tidy(ctx)
+
+        tidy()
+        assert copy.exists() and report.exists()
+        assert card.checks == {"deleted_places": ["run:v1"]}
+        card.reservations, card.procs, card.repro = [], {}, result
+        tidy()
+        assert report.exists() and copy.exists() is (result == "MISMATCH")
+        kept = [item["reason"] for item in card.checks.get("kept_places", [])]
+        assert kept == ([] if result == "MATCH" else ["REPRO_NOT_MATCHED"])
+
+
+#: 候補でない終わり方（D70 §2.2 の 2 の (1)(2)(3)。関門の合格・審査の結果・終わり方の識別子）。
+_ENDINGS: dict[str, tuple[bool, str | None, str]] = {
+    "gate_failed": (False, None, "GATE_FAILED"),
+    "verifier_failed": (False, None, "VERIFIER_FAILED"),
+    "human_ended": (False, None, "HUMAN_CARD_STOP"),
+    "run_failed": (False, None, "RUN_FAILED"),
+    "deferred": (True, "DEFERRED", "REVIEW_DEFERRED"),
+    "no_review": (True, None, "HUMAN_ENDED"),
+}
+
+
+@pytest.mark.parametrize("ending", list(_ENDINGS))
+def test_every_ending_that_is_not_a_candidate_is_cleared(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, ending: str
+) -> None:
+    """D70-1 = A: 関門の不合格・確かめ役の不合格・人間が終えた・バックテストの失敗の後に終えた・
+    保留のまま終えた・審査の結果なしのどれで終わっても、全版の run の詳細と、一致と記録された再現の
+    出力が消える。版のディレクトリと照合の報告は残り、消す前の一覧（パス・大きさ・SHA-256）が
+    残る。判定の値は読まない。"""
+    _no_verdict(monkeypatch)
+    gate, review, outcome = _ENDINGS[ending]
+    _save(rig, _card(HUMAN, EXP_H, 2, review=review, gate=gate, outcome=outcome))
+    first, second = _hex("h1"), _hex("h2")
+    _runs_of(rig, {(EXP_H, 1): (first,), (EXP_H, 2): (second,)})
+    report, copy = _repro(rig, EXP_H)
+    for _ in range(3):
+        rig.step()
+    runs = rig.world.repo / "runs"
+    assert not (runs / first).exists() and not (runs / second).exists() and not copy.exists()
+    assert report.exists()
+    for version in (1, 2):
+        assert (rig.paths.version_dir(EXP_H, version) / "record.json").exists()
+    rows = [
+        json.loads(line)
+        for listing in sorted(rig.paths.deleted_dir.glob("*.jsonl"))
+        for line in listing.read_text().splitlines()
+    ]
+    digest = hashlib.sha256(b"tt").hexdigest()
+    assert {"path": f"runs/{first}/trades.parquet", "size": 2, "sha256": digest} in rows
+    assert len(rows) == 3
+    assert _load(rig, HUMAN).checks["deleted_versions"] == [1, 2]
+
+
+@pytest.mark.parametrize(
+    "variant",
+    ["ADVANCE", "proceed_row", "unknown_review", "reason", "pr_open", "unrecorded", "baseline"],
 )
 def test_cards_that_are_not_finished_non_candidates_are_left_alone(rig: Rig, variant: str) -> None:
-    """審査が「保留」・結果なし・「進める」の C14、未解除の理由があるカード、報告の PR がまだ
-    merge されていないカード、関門を通らずに終わったカードは、経路 (1) では何も消えない
-    （決定 10・11・17、仮置き 2・3）。"""
+    """次のカードは、経路 (1) では何も消えない: 候補のカード（審査が「進める」）、審査台帳に
+    「進める」の行があるのに状態に結果が無いカード、審査の結果の値が読めないカード、未解除の理由が
+    あるカード、報告の PR がまだ merge されていないカード、一巡の記録が main に無いカード（報告の PR
+    も `done/` への移動の PR も作られなかった）、比較の基準の試み（決定 11・17、D70 §3.1）。"""
     fields: dict[str, Any] = {}
-    review: str | None = "NOT_ADVANCE"
-    gate = True
-    if variant in {"DEFERRED", "ADVANCE"}:
+    review: str | None = None
+    if variant == "ADVANCE":
         review = variant
-    elif variant == "None":
-        review = None
+    elif variant == "proceed_row":
+        fields["executions"] = {"2": {"experiment_id": "e" * 64, "execution": 1}}
+        _put(_review_ledger(rig), _review_row("PROCEED"))
+    elif variant == "unknown_review":
+        review = "SOMETHING_ELSE"
     elif variant == "reason":
         fields["reasons"] = [OpenReason("LEDGER_CHECK_FAILED", None, "", "2026-11-24T00:00:00Z")]
     elif variant == "pr_open":
         fields["pr"] = _open_pr(rig)
-    elif variant == "gate_failed":
-        gate, review = False, None
-    else:
-        gate, review = False, None
-        fields["outcome"] = "HUMAN_ENDED"
-    card = _card(HUMAN, EXP_H, 2, review=review, gate=gate, **fields)
-    _save(rig, card)
+    elif variant == "baseline":
+        fields["mouth"] = "baseline"
+    card = _card(HUMAN, EXP_H, 2, review=review, gate=False, **fields)
+    _save(rig, card, recorded=variant != "unrecorded")
     _runs_of(rig, {(EXP_H, 1): (_hex("h1"),), (EXP_H, 2): (_hex("h2"),)})
     report, copy = _repro(rig, EXP_H)
     for _ in range(3):
@@ -313,6 +618,93 @@ def test_cards_that_are_not_finished_non_candidates_are_left_alone(rig: Rig, var
     assert _listed(rig) == []
     assert copy.exists() and report.exists()
     assert not _load(rig, HUMAN).checks.get("deleted_places")
+
+
+@pytest.mark.parametrize("moved", ["card", "outcome"])
+def test_half_a_record_on_main_is_not_a_record(rig: Rig, moved: str) -> None:
+    """一巡の記録は 2 つのファイル（カードと終わり方の記録）がそろって初めて「main に入った」と
+    読む。そろった後の 1 歩から消える。"""
+    _save(rig, _card(HUMAN, EXP_H, 1, review=None, gate=False), recorded=False)
+    _runs_of(rig, {(EXP_H, 1): (_hex("h1"),)})
+    name = f"{HUMAN}.yaml" if moved == "card" else f"{HUMAN}.outcome.yaml"
+    rig.world.put_on_main({f"research/hypotheses/done/{name}": b"schema_version: 1\n"})
+    rig.step()
+    assert (rig.world.repo / "runs" / _hex("h1")).exists()
+    rig.world.record_finished(HUMAN)
+    rig.step()
+    assert not (rig.world.repo / "runs" / _hex("h1")).exists()
+
+
+@pytest.mark.parametrize("phase", ["C7", "C10", "C13"])
+def test_ongoing_cards_keep_their_runs_even_with_a_record_on_main(rig: Rig, phase: str) -> None:
+    """進行中のカード（審査中・保留で止まっているカードを含む）は消えない（D32 の決定 18）。"""
+    reasons = [OpenReason("REVIEW_DEFERRED", None, "", "2026-11-24T00:00:00Z")]
+    card = _card(
+        HUMAN,
+        EXP_H,
+        1,
+        phase=phase,
+        review="DEFERRED" if phase == "C13" else None,
+        reasons=reasons if phase == "C13" else [],
+    )
+    rig.workers.hold.update({"verifier", "analyst_change"})
+    _save(rig, card)
+    rig.world.record_finished(HUMAN)
+    _runs_of(rig, {(EXP_H, 1): (_hex("h1"),)})
+    for _ in range(2):
+        rig.step()
+    assert (rig.world.repo / "runs" / _hex("h1")).exists()
+    assert "run:v1" not in _load(rig, HUMAN).checks.get("deleted_places", [])
+
+
+@pytest.mark.parametrize("repro", ["MISMATCH", None])
+def test_a_reproduction_that_did_not_match_is_kept(rig: Rig, repro: str | None) -> None:
+    """再現の出力は、一致と記録された物だけを消す。不一致・記録なしの出力（やり直しの出力を含む）と
+    照合の報告は残り、残した理由が記録される。同じカードの run の詳細は消える（D70 §3.1）。"""
+    _save(rig, _card(HUMAN, EXP_H, 1, review=None, gate=False, repro=repro))
+    _runs_of(rig, {(EXP_H, 1): (_hex("h1"),)})
+    report, copy = _repro(rig, EXP_H)
+    redo = _put(rig.paths.repro_out(EXP_H, 1) / "redo-1" / "runs" / "a" / "x.parquet")
+    for _ in range(3):
+        rig.step()
+    assert not (rig.world.repo / "runs" / _hex("h1")).exists()
+    assert copy.exists() and redo.exists() and report.exists()
+    checks = _load(rig, HUMAN).checks
+    (kept,) = checks["kept_places"]
+    prefix = f"runs/reproductions/{EXP_H}/v1"
+    assert (kept["place"], kept["reason"]) == ("repro:v1", "REPRO_NOT_MATCHED")
+    assert kept["paths"] == sorted([f"{prefix}/runs", f"{prefix}/redo-1/runs"])
+    assert checks["deleted_places"] == ["run:v1"]
+    _, listing = _disk_low_with_candidates(rig)
+    (entry,) = [item for item in listing["entries"] if item.get("place") == "repro:v1"]
+    assert ("不一致" if repro else "記録なし") in entry["state"]
+
+
+def test_a_failed_version_keeps_its_runs_and_is_recorded_as_kept(rig: Rig) -> None:
+    """探索の記録が無い版（失敗した版）の run の詳細は、使った run を見つけられないので自動では
+    消さず、「消した」ではなく「残した」と記録する。終わりまで実行できた版は消える
+    （D70 §3.1、仮決定 17）。"""
+    _save(rig, _card(HUMAN, EXP_H, 2, review=None, gate=False, repro=None))
+    _runs_of(rig, {(EXP_H, 1): (_hex("h1"),), (EXP_H, 2): ()})
+    failed = _put(rig.world.repo / "runs" / _hex("failed") / "trades.parquet")
+    for _ in range(3):
+        rig.step()
+    assert not (rig.world.repo / "runs" / _hex("h1")).exists() and failed.exists()
+    checks = _load(rig, HUMAN).checks
+    (kept,) = checks["kept_places"]
+    assert (kept["place"], kept["reason"]) == ("run:v2", "NO_SEARCH_RECORD")
+    assert "run:v2" not in checks["deleted_places"]
+
+
+def test_the_floor_deletion_is_not_widened(rig: Rig) -> None:
+    """下限の手前の削除（経路 (2)）の対象は変えない: 関門を通らずに終わったカードを、空きのために
+    まとめて消さない（1 歩に 1 つの保存先ずつの経路 (1) だけが消す。D70 §2.2 の 1）。"""
+    card = _card(HUMAN, EXP_H, 3, review=None, gate=False)
+    _save(rig, card)
+    _runs_of(rig, {(EXP_H, number): (_hex(f"h{number}"),) for number in (1, 2, 3)})
+    _disk_low_with_candidates(rig)
+    runs = rig.world.repo / "runs"
+    assert [(runs / _hex(f"h{number}")).exists() for number in (1, 2, 3)] == [False, True, True]
 
 
 # --- 1d: 少しずつ読んだ SHA-256 ----------------------------------------------------------------
@@ -545,9 +937,10 @@ def test_candidates_and_cards_without_a_result_survive_the_floor(
 # --- 1m: 実験をまたぐ共有の回収（D32 §3.14 の実装で閉じる 1） -----------------------------------
 
 
-def _shared_world(rig: Rig, other: CardState) -> tuple[Path, Path, Path]:
+def _shared_world(rig: Rig, other: CardState, *, recorded: bool = True) -> tuple[Path, Path, Path]:
     first = _card(HUMAN, EXP_H, 1, repro=None)
-    _save(rig, first, other)
+    _save(rig, first, other, recorded=recorded)
+    rig.world.record_finished(HUMAN)
     shared = _hex("shared")
     _runs_of(
         rig,
@@ -577,22 +970,22 @@ def test_runs_shared_across_experiments_are_collected_with_the_last_card(rig: Ri
     assert _listed(rig) == rows
 
 
-@pytest.mark.parametrize("variant", ["ADVANCE", "pending", "gate_failed", "hand_run"])
+@pytest.mark.parametrize("variant", ["ADVANCE", "pending", "unrecorded", "hand_run"])
 def test_runs_shared_with_a_kept_version_are_never_collected(rig: Rig, variant: str) -> None:
-    """共有の相手が残す版（審査が「進める」・審査の結果がまだ出ていない・関門を通らずに終わった・
+    """共有の相手が残す版（審査が「進める」・審査の結果がまだ出ていない・一巡の記録が main に無い・
     Voyager Research Engine のカードでない手で実行した実験）なら、もう片方が片づけ終えても
     回収されない（D32 §3.14 の (b)(2)、決定 10・17・18）。"""
     if variant == "ADVANCE":
         other = _card(AI, EXP_A, 1, phase="C11", review="ADVANCE")
     elif variant == "pending":
         other = _card(AI, EXP_A, 1, phase="C13", review="DEFERRED")
-    elif variant == "gate_failed":
+    elif variant == "unrecorded":
         other = _card(AI, EXP_A, 1, review=None, gate=False)
     else:
         other = _card(AI, EXP_A, 1, phase="C7", review=None, gate=False)
     if variant == "hand_run":
         other.experiment = "c_hand_run_before_the_runner"
-    shared, own_h, _ = _shared_world(rig, other)
+    shared, own_h, _ = _shared_world(rig, other, recorded=variant != "unrecorded")
     if variant == "hand_run":
         store = StateStore(rig.paths.state_dir)
         whole = store.load_global()

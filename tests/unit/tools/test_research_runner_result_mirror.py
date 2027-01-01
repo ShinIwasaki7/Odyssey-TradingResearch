@@ -615,8 +615,13 @@ def _card(
     return card
 
 
-def _save(world: World, *cards: CardState) -> None:
+def _save(world: World, *cards: CardState, recorded: bool = True) -> None:
+    """状態を置く。終わって待つ PR の無いカードは、一巡の記録が main に入った形にする。"""
     store = StateStore(world.rig.paths.state_dir)
+    if recorded:
+        world.rig.world.record_finished(
+            *(card.card_id for card in cards if card.phase == "C14" and card.pr is None)
+        )
     for card in cards:
         store.save_card(card)
     store.save_global(
@@ -626,6 +631,15 @@ def _save(world: World, *cards: CardState) -> None:
             weekly_last_week="2026-11-16",
         )
     )
+
+
+def _settled_places(world: World, card_id: str = MAC) -> set[str]:
+    """片づけ済みの記録（消した・守りで残した）のある保存先。"""
+    checks = world.rig.card(card_id)["checks"]
+    return {
+        *checks.get("deleted_places", []),
+        *(item["place"] for item in checks.get("kept_places", [])),
+    }
 
 
 def _target(**fields: Any) -> dict[str, Any]:
@@ -841,8 +855,7 @@ def test_row5_a_target_card_switches_after_its_cleanup(
     world.files(EXP, 1, RUNNING)
     world.step()  # 写しは一致したが、片づけの記録がまだ（同じ 1 歩の後の片づけで記録がそろう）
     assert not world.places.results_on_s3(MAC)
-    card = world.rig.card(MAC)
-    assert set(card["checks"]["deleted_places"]) == {"run:v1", "repro:v1"}
+    assert _settled_places(world) == {"run:v1", "repro:v1"}
     world.step()
     assert world.places.results_on_s3(MAC)
     assert (world.repo / V1 / "report.md").is_file()  # 手元の写しは消さない（仮置き 10）
@@ -879,19 +892,87 @@ def test_row6_a_target_card_with_an_open_report_pr_waits_for_the_cleanup(
 @pytest.mark.parametrize(
     "fields",
     [
-        {"review": "ADVANCE", "checks": {"gate_passed": True}, "outcome": "FINAL_DONE"},
-        {"review": "ADVANCE", "checks": {"gate_passed": True}, "outcome": "HUMAN_DECLINED"},
         {"review": "DEFERRED", "checks": {"gate_passed": True}, "outcome": "HUMAN_END"},
         {"review": None, "checks": {"gate_passed": True}},
         {"review": None, "checks": {}},
     ],
-    ids=["advance-final", "advance-declined", "deferred-ended", "no-review", "gate-not-passed"],
+    ids=["deferred-ended", "no-review", "gate-not-passed"],
+)
+def test_row5_every_ending_that_is_not_a_candidate_switches_after_its_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fields: dict[str, Any]
+) -> None:
+    """D70-1 = A で片づけの対象に入ったカードも、片づけの後に切り替える（先に切り替えると、人間が
+    手元の版のディレクトリを消した後に、消す run を見つけられない）。"""
+    world = _world(tmp_path, monkeypatch)
+    _save(world, _card(world, MAC, EXP, phase="C14", **fields))
+    files = {**RUNNING, "search/trial_units.parquet": f"{RUN_A}\n".encode()}
+    world.files(EXP, 1, files)
+    detail = world.repo / "runs" / RUN_A / "trades.parquet"
+    detail.parent.mkdir(parents=True)
+    detail.write_bytes(b"t")
+    world.step()
+    assert not world.places.results_on_s3(MAC) and not detail.exists()
+    world.step()
+    assert world.places.results_on_s3(MAC)
+
+
+def test_a_card_waiting_for_the_review_ledger_does_not_switch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """審査台帳が無くて片づけを待つカードは、切り替えも待つ（D70 の仮決定 22・23）。"""
+    world = _world(tmp_path, monkeypatch)
+    _save(world, _card(world, MAC, EXP, phase="C14", review=None, checks={}))
+    world.files(EXP, 1, RUNNING)
+    ledger = world.rig.world.exec_dir / "research/adoption_reviews.jsonl"
+    ledger.unlink()
+    runner = world.rig.runner()
+    card = StateStore(world.rig.paths.state_dir).load_card(MAC)
+    state = StateStore(world.rig.paths.state_dir).load_global()
+    assert state is not None
+    ctx = _Context(state, {MAC: card}, world.rig.clock.now(), world.rig.world.main)
+    assert not runner._switch_ready(ctx, card)
+    ledger.write_bytes(b"")
+    runner._tidy(ctx)
+    assert runner._switch_ready(ctx, card)
+
+
+def test_a_switched_card_without_its_local_copy_is_kept_not_marked_deleted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """この変更の前に正本を S3 に切り替え、人間が手元の版のディレクトリを消した終わったカード:
+    使った run を見つけられないので、run の詳細を消さず、「残した」と記録する（D70 §3.1）。"""
+    world = _world(tmp_path, monkeypatch)
+    _save(world, _card(world, MAC, EXP, phase="C14", review=None, checks={}))
+    world.places.switch_results(MAC, "2026-12-12T00:00:00Z")
+    detail = world.repo / "runs" / RUN_A / "trades.parquet"
+    detail.parent.mkdir(parents=True)
+    detail.write_bytes(b"t")
+    world.step()
+    (kept,) = world.rig.card(MAC)["checks"]["kept_places"]
+    assert (kept["place"], kept["reason"]) == ("run:v1", "NO_SEARCH_RECORD")
+    assert detail.exists()
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"review": "ADVANCE", "checks": {"gate_passed": True}, "outcome": "FINAL_DONE"},
+        {"review": "ADVANCE", "checks": {"gate_passed": True}, "outcome": "HUMAN_DECLINED"},
+        {"review": None, "checks": {}},
+    ],
+    ids=["advance-final", "advance-declined", "not-recorded-on-main"],
 )
 def test_row7_a_card_outside_the_cleanup_switches_without_waiting(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fields: dict[str, Any]
 ) -> None:
+    """片づけが起きないカード（候補のカードと、一巡の記録が main に無いまま待つ PR も無いカード）
+    は、片づけを待たずに切り替わる（待つと永久に切り替わらない）。"""
     world = _world(tmp_path, monkeypatch)
-    _save(world, _card(world, MAC, EXP, phase="C14", **fields))
+    _save(
+        world,
+        _card(world, MAC, EXP, phase="C14", **fields),
+        recorded=fields["review"] == "ADVANCE",
+    )
     world.files(EXP, 1, RUNNING)
     world.step()
     assert world.places.results_on_s3(MAC)
@@ -1043,6 +1124,7 @@ def test_a_card_with_a_pending_reproduction_does_not_switch(
     card.reservations = [item for item in card.reservations if item != "reproduce"]
     card.procs.pop("reproduce", None)
     store.save_card(card)  # 再現が終わって拾われた後の形
+    world.step()  # 片づけの記録がそろう（D70-1 = A で、棄却で終わったカードも片づけの対象）
     world.step()
     assert world.places.results_on_s3(MAC)
 
@@ -1339,7 +1421,7 @@ def test_rows5_and_6_a_target_card_in_mx_never_switches(
     memory_store(world.client).write(f"{V1}/report.md", b"foreign")
     world.step()  # MX に入る。同じ 1 歩の片づけで記録がそろう
     assert world.mx(MAC) and not world.places.results_on_s3(MAC)
-    assert set(world.rig.card(MAC)["checks"]["deleted_places"]) == {"run:v1", "repro:v1"}
+    assert _settled_places(world) == {"run:v1", "repro:v1"}
     world.step()
     world.step()
     assert world.mx(MAC) and not world.places.results_on_s3(MAC)
@@ -1886,6 +1968,7 @@ def test_flow5_a_mac_card_is_mirrored_and_switches_after_it_ends(
     card.checks["gate_passed"] = True
     card.run, card.procs, card.pr, card.sending = None, {}, None, None
     store.save_card(card)
+    world.rig.world.record_finished(CARD_ID)
     step()  # 片づけの記録がそろう
     assert not world.places.results_on_s3(CARD_ID)
     step()

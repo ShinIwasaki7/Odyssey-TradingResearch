@@ -37,6 +37,7 @@ from tests.fixtures.runner_ci import trial_ledger
 from tests.fixtures.spread_table import write_spread_version
 from tools.ops.baselines.prereg import EXPERIMENT_PREFIX
 from tools.ops.hypothesis_cards.generate import PreregChecks
+from tools.ops.hypothesis_cards.queue import card_path, outcome_path
 from tools.ops.hypothesis_cards.repo import (
     EXPERIMENTS_DIR,
     DirView,
@@ -384,6 +385,17 @@ class World:
                 merged[path] = data
         self.main = self._commit((self.main,), merged)
         return self.main
+
+    def record_finished(self, *card_ids: str) -> None:
+        """一巡の記録が main に入った形にする（カードを `done/` に移す PR が書く 2 つのファイル。
+        中身は人工）。"""
+        self.put_on_main(
+            {
+                path: b"schema_version: 1\n"
+                for card_id in card_ids
+                for path in (card_path("done", card_id), outcome_path(card_id))
+            }
+        )
 
     def derive(self, base: str, files: Mapping[str, bytes | None]) -> str:
         merged = dict(self.files(base))

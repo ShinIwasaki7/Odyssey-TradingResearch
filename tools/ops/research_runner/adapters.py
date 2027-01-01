@@ -1072,7 +1072,11 @@ class LocalEvaluation:
         import polars as pl
 
         found: set[str] = set()
-        for table in sorted((version_dir / "search").rglob("trial_units.parquet")):
+        try:
+            tables = sorted((version_dir / "search").rglob("trial_units.parquet"))
+        except OSError as exc:
+            raise RunIdsUnreadable(f"search: {type(exc).__name__}") from exc
+        for table in tables:
             try:
                 column = pl.read_parquet(table, columns=["run_id"])["run_id"]
             except (OSError, pl.exceptions.PolarsError) as exc:

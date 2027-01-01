@@ -280,11 +280,11 @@ def test_an_unreadable_record_is_never_cleaned(tmp_path: Path) -> None:
     card = _card(BROKEN, EXP_BROKEN, 2)
     _save(rig, card)
     runner = rig.runner()
-    assert runner._cleanable(card, low_disk=False) == [1, 2]
+    assert runner._cleanable(_ctx(rig), card, low_disk=False) == [1, 2]
     _break(rig)
     ctx = _ctx(rig)
-    assert runner._cleanable(card, low_disk=False, ctx=ctx) == []
-    assert runner._cleanable(card, low_disk=True, ctx=ctx) == []
+    assert runner._cleanable(ctx, card, low_disk=False) == []
+    assert runner._cleanable(ctx, card, low_disk=True) == []
     assert len(_unread_notes(tuple(ctx.notes))) == 1
 
 

@@ -115,6 +115,8 @@ NON_REASON_LITERALS = frozenset(
         # ディスクの片付けの残した理由。
         "LINK_OR_SPECIAL_FILE",
         "RUN_IDS_UNREADABLE",
+        "NO_SEARCH_RECORD",
+        "REPRO_NOT_MATCHED",
         # 定数の名前の文字列。
         "VARIANT_MODES",
         # 図の作成の記録の結果の識別子（D41 の仮置き 27。止まり理由ではない。図の作成の失敗は
