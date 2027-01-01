@@ -6270,8 +6270,8 @@ class Runner:
             return
         ending = card.ending or "HUMAN_ENDED"
         # もう終わっているカードの終わりの PR の作り直し（D33 §3.9 の行 3「同じ中身の終わりの PR を
-        # 作り直す」。答えた止まりは `MERGE_STALLED` か `CI_FAILED`）では、元の終わり方の理由と時刻を
-        # 保つ。止まりの理由で書き換えると、棄却などの本当の理由が記録から消える。
+        # 作り直す」。答えた止まりは `MERGE_STALLED` か `CI_FAILED`）では、元の終わり方の理由と
+        # 時刻を保つ。止まりの理由で書き換えると、棄却などの本当の理由が記録から消える。
         ended_before = card.outcome is not None and _finished(card)
         first = _first_outcome(card) if ended_before and ending in _REDO_STOPS else None
         outcome = first or ending
