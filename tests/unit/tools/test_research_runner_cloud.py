@@ -422,7 +422,8 @@ def test_parse_done_reads_only_the_listed_items() -> None:
         conflicts=("VERSION_DIR_CONFLICT",),
     )
     ok = cloud.parse_done(_done_json(status=STATUS_OK, exit_code=True, timed_out="yes"), "j")
-    assert (ok.status, ok.exit_code, ok.timed_out, ok.failures) == (STATUS_OK, 1, False, ())
+    assert (ok.status, ok.exit_code, ok.timed_out, ok.failures) == (STATUS_OK, None, False, ())
+    assert cloud.parse_done(_done_json(status=STATUS_OK), "j").exit_code is None
 
 
 @pytest.mark.parametrize(

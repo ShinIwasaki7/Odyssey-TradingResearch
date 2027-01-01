@@ -52,7 +52,7 @@ ANSWER_THREE = (
 )
 
 
-def _conflict_stop(tmp_path: Path, *, exit_code: int = 0) -> AwsWorld:
+def _conflict_stop(tmp_path: Path, *, exit_code: int | None = 0) -> AwsWorld:
     """版 1 の再現の仕事 a1 が版のフォルダの食い違いで終わって止まり、2 回目 a2 は仕事の書式
     だけが置かれた（起こす前。J0）、という #386 の形を作る。"""
     world = _aws_card(tmp_path, "C7", checks={"repro_wanted": True}, repro=None)
@@ -423,8 +423,8 @@ def test_a_refusal_tells_the_next_answers(tmp_path: Path) -> None:
 
 def test_a_missing_exit_code_is_not_taken(tmp_path: Path) -> None:
     """終了の値の無い記録は「確かめられない」ので当てない（仮置き 6 の人間の決定）。"""
-    world = _conflict_stop(tmp_path)
-    _edit_first(world, exit_code=None)
+    world = _conflict_stop(tmp_path, exit_code=None)  # 終了コードの欠けた `done.json` から読む
+    assert world.job(FIRST)["exit_code"] is None
     _answer(world, "3")
     notes = world.rig.step()
     _assert_untouched(world)

@@ -249,13 +249,14 @@ class AwsWorld:
 
 def _done_bytes(
     job_id: str,
-    exit_code: int = 0,
+    exit_code: int | None = 0,
     timed_out: bool = False,
     conflicts: Iterable[str] = (),
     status: str | None = "ok",
     failures: Iterable[str] = (),
 ) -> bytes:
-    """計算機の係（PR #324）が書く形の `done.json`（`status` が None なら項目を書かない）。"""
+    """計算機の係（PR #324）が書く形の `done.json`（`status`・`exit_code` が None なら項目を
+    書かない）。"""
     done: dict[str, object] = {
         "job_id": job_id,
         "failures": [
@@ -269,6 +270,8 @@ def _done_bytes(
     }
     if status is not None:
         done["status"] = status
+    if exit_code is None:
+        del done["exit_code"]
     return json.dumps(done).encode()
 
 
@@ -405,6 +408,19 @@ def test_mac_slots_and_memory_do_not_hold_back_an_aws_run(tmp_path: Path) -> Non
     world.rig.system.disk = 0
     _to_c4(world)
     assert world.machines.launched
+
+
+def test_a_done_mark_without_an_exit_code_is_still_a_run_failure(tmp_path: Path) -> None:
+    """終了コードの欠けた `done.json`: 記録には `None` のまま持ち、ふつうの終わりの読み方は 1 のまま
+    （D37 §5.8.1 の表）。"""
+    world = _aws_world(tmp_path)
+    _to_c4(world)
+    world.finish(exit_code=1)
+    world.put(f"jobs/{JOB}/done.json", _done_bytes(JOB, None))
+    world.rig.step()
+    assert world.job()["exit_code"] is None
+    assert world.phase() == "C13" and world.reasons() == ["RUN_FAILED"]
+    assert "終了コード 1" in world.rig.card(CARD_ID)["reasons"][0]["detail"]
 
 
 def test_a_timed_out_run_fails_and_the_rerun_gets_a_longer_limit(tmp_path: Path) -> None:
