@@ -15,6 +15,7 @@
       "Read(//Users/sanchez/Desktop/Odyssey-TradingResearch/data/raw/tfx_click365/**)",
       "Read(//Users/sanchez/Desktop/Odyssey-TradingResearch/data/raw/bis_cbpol/**)",
       "Read(//Users/sanchez/Desktop/Odyssey-TradingResearch/data/raw/market/**)",
+      "Read(//Users/sanchez/Desktop/Odyssey-TradingResearch/data/raw/oanda_mt5/*/fetch_log.jsonl)",
       "Read(//Users/sanchez/Desktop/Odyssey-TradingResearch/data/snapshots/**/HOLDOUT_SINCE_2024/**)",
       "Read(//Users/sanchez/Desktop/Odyssey-TradingResearch/data/snapshots/**/FORWARD_HOLDOUT/**)",
       "Read(//Users/sanchez/Desktop/Odyssey-TradingResearch/data/snapshots/**/LEGACY_HOLDOUT/**)",

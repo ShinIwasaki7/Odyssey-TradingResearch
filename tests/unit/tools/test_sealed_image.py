@@ -17,10 +17,10 @@ from typing import Any, Final
 
 import pytest
 
-from tests.fixtures.git_origin import publish_repo
+from tests.fixtures.git_origin import git, isolate_git, publish_repo
 from tools.ops.sealed_image import cli
 from tools.ops.sealed_image.copying import RECORD_FILE, file_sha256, load_record
-from tools.ops.sealed_image.deny import load_deny_rules
+from tools.ops.sealed_image.deny import load_deny_rules, settings_at_main
 from tools.ops.sealed_image.image import AttachedImage, attached_image
 from tools.ops.sealed_image.places import (
     SealedImageError,
@@ -35,6 +35,10 @@ SWAP: Final = "b" * 64
 SPREAD: Final = "c" * 64
 _APPROVAL: Final = {"by": "人工の承認者", "at_utc": "2030-01-01T00:00:00Z"}
 SERIES: Final = f"data/snapshots/{SNAPSHOT}/USDJPY_1m_bid"
+#: 研究期間と確かめられない月のファイル（固定の規則では断れない）。
+FETCH_2024: Final = "2026-10-16/USDJPY/USDJPY_2024-01_m1.csv.gz"
+#: 固定の規則で断れない 2 つの物を断る行の場所。
+LEAKS: Final = (f"data/raw/oanda_mt5/{FETCH_2024}", "data/new_store/**")
 MARKET: Final = "data/raw/market/USDJPY_1h_merged.csv"
 SPREAD_SEALED: Final = f"data/spread_tables/{SPREAD}/sealed"
 TRACKED: Final = (
@@ -81,6 +85,8 @@ class _World:
     attached: bool = True
     #: 今のコミットに入っているファイル（名前 → 中身）。
     committed: dict[str, bytes] = field(default_factory=dict)
+    #: main に入っている、Claude に読ませない設定（`None` は、取得できない）。
+    main_settings: bytes | None = None
 
     def record_spread(self, version: str, approval: object, *, committed: bool = True) -> None:
         """幅の表の版の記録（承認の欄つき）を置く。"""
@@ -157,11 +163,29 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(cli, "tracked_files", lambda repo: frozenset({*TRACKED, *made.committed}))
     monkeypatch.setattr(cli, "load_sealed_mount", lambda repo: made.mount)
     monkeypatch.setattr(cli, "committed_file", lambda repo, name: made.committed.get(name))
-    # 本物の設定の断りの行を、人工の場所に読み替えて置く。
-    text = (REPO_ROOT / ".claude/settings.json").read_text(encoding="utf-8")
-    text = text.replace("//Users/sanchez/Desktop/Odyssey-TradingResearch", f"/{made.repo}")
-    _put(made.repo, ".claude/settings.json", text.replace("//Users/sanchez", f"/{made.home}"))
+
+    def at_main(repo: Path) -> bytes:
+        if made.main_settings is None:
+            raise SealedImageError("人工の取得の失敗")
+        return made.main_settings
+
+    monkeypatch.setattr(cli, "settings_at_main", at_main)
+    _write_settings(made, *LEAKS)
     return made
+
+
+def _write_settings(world: _World, *more: str, at_main: bool = True) -> None:
+    """本物の設定の断りの行を、人工の場所に読み替えて置く（`more` は、足す断りの場所）。
+
+    `at_main` が偽なら、手元だけに置く（main の設定は変えない）。
+    """
+    text = (REPO_ROOT / ".claude/settings.json").read_text(encoding="utf-8")
+    text = text.replace("//Users/sanchez/Desktop/Odyssey-TradingResearch", f"/{world.repo}")
+    payload = json.loads(text.replace("//Users/sanchez", f"/{world.home}"))
+    payload["permissions"]["deny"] += [f"Read(/{world.repo}/{name})" for name in more]
+    _put(world.repo, ".claude/settings.json", json.dumps(payload))
+    if at_main:
+        world.main_settings = json.dumps(payload).encode("utf-8")
 
 
 # --- (a) 一覧 --------------------------------------------------------------------------------
@@ -179,10 +203,12 @@ def _listed(world: _World, tmp_path: Path) -> dict[str, Any]:
 def test_everything_that_is_not_confirmed_goes_into_the_image(
     world: _World, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    _write_settings(world)
     before = world.tree()
     assert world.run("list") == 1  # Claude に読ませない設定に無い物がある
     payload = _listed(world, tmp_path)
     assert set(payload["readable_by_claude"]) == NOT_DENIED
+    assert set(payload["readable_by_claude_at_main"]) == NOT_DENIED
     assert {item["name"]: item["linked"] for item in payload["units"]} == EXPECTED
     assert payload["stops"] == []
     assert world.tree() == before
@@ -352,6 +378,102 @@ def test_a_file_lost_from_the_image_is_noticed(world: _World) -> None:
 def test_a_link_inside_a_source_stops_the_copy(world: _World) -> None:
     (world.repo / "data/raw/oanda/USDJPY/link.csv").symlink_to(world.repo / MARKET)
     assert world.run("copy") == 2
+
+
+def test_nothing_is_copied_while_claude_could_read_the_original(
+    world: _World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """読ませない設定に無い物が 1 つでもあれば、何も写さずに、名前と次にすることを出す。"""
+    _write_settings(world, "data/new_store/**")
+    before = world.tree()
+    assert world.run("copy") == 2
+    printed = capsys.readouterr()
+    assert f"data/raw/oanda_mt5/{FETCH_2024}" in printed.err and "data/new_store" not in printed.err
+    assert "何も写していない" in printed.err and "行を足す PR を先に main に入れ" in printed.err
+    assert list(world.mount.iterdir()) == [] and world.tree() == before
+    # 設定を読めなければ、断られているとは見なさない。
+    (world.repo / ".claude/settings.json").unlink()
+    assert world.run("copy") == 2
+    assert list(world.mount.iterdir()) == []
+    # 行を足せば写せる。
+    _write_settings(world, *LEAKS)
+    assert world.run("copy") == 0
+
+
+def test_a_row_that_is_only_here_or_only_on_main_is_not_enough(
+    world: _World, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """手元で行を足しただけでは写せない。main にあっても、手元に無ければ写せない（仮決定 100）。"""
+    full = world.main_settings
+    for here, there, told in (
+        (LEAKS, LEAKS[:1], "data/new_store（手元の設定: ある、main の設定: 無い）"),
+        (LEAKS[:1], LEAKS, "data/new_store（手元の設定: 無い、main の設定: ある）"),
+    ):
+        _write_settings(world, *there)
+        _write_settings(world, *here, at_main=False)
+        capsys.readouterr()
+        assert world.run("copy") == 2
+        assert told in capsys.readouterr().err
+        assert list(world.mount.iterdir()) == []
+        assert world.run("list") == 1
+        assert told in capsys.readouterr().out
+    # main を取得できない・main の設定が壊れているときは、確かめられたことにしない。
+    _write_settings(world, *LEAKS)
+    for broken in (None, b"not json", b"{}"):
+        world.main_settings = broken
+        assert world.run("copy") == 2
+        assert list(world.mount.iterdir()) == []
+        capsys.readouterr()
+        assert world.run("list") == 1
+        assert "main の設定では確かめられない" in capsys.readouterr().out
+        assert _listed(world, tmp_path)["readable_by_claude_at_main"] is None
+    world.main_settings = full
+    assert world.run("list") == 0
+    assert world.run("copy") == 0
+
+
+def test_an_unreadable_main_is_never_shown_as_denied(
+    world: _World, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """手元に無い物があり、main も読めないとき、main の設定に「ある」と出さない。"""
+    _write_settings(world, *LEAKS[:1])
+    world.main_settings = None
+    capsys.readouterr()
+    assert world.run("list") == 1
+    printed = capsys.readouterr().out
+    assert "main の設定では確かめられない: 人工の取得の失敗" in printed
+    assert "data/new_store（手元の設定: 無い、main の設定: 確かめられない）" in printed
+    assert "main の設定: ある" not in printed
+    payload = _listed(world, tmp_path)
+    assert payload["readable_by_claude"] == ["data/new_store"]
+    assert payload["readable_by_claude_at_main"] is None
+    capsys.readouterr()
+    assert world.run("copy") == 2
+    assert "main の設定: ある" not in capsys.readouterr().err
+    assert list(world.mount.iterdir()) == []
+
+
+def test_the_settings_of_main_are_fetched_from_origin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    isolate_git(monkeypatch, tmp_path / "githome")
+    repo = tmp_path / "repo"
+    _put(repo, ".claude/settings.json", "on main")
+    origin = publish_repo(repo, tmp_path / "origin.git")
+    # 手元の変更と、手元だけのコミットは、main の中身に入らない。
+    _put(repo, ".claude/settings.json", "only here")
+    git(repo, "commit", "--quiet", "-am", "local")
+    assert settings_at_main(repo) == b"on main"
+    # ほかの所から main に入った変更は、取り直して読む。
+    other = tmp_path / "other"
+    git(tmp_path, "clone", "--quiet", str(origin), str(other))
+    _put(other, ".claude/settings.json", "newer")
+    git(other, "-c", "user.name=a", "-c", "user.email=a@example.invalid", "commit", "-qam", "n")
+    git(other, "push", "--quiet", "origin", "main")
+    assert settings_at_main(repo) == b"newer"
+    origin.rename(tmp_path / "gone")
+    with pytest.raises(SealedImageError, match="main の Claude に読ませない設定を読めない"):
+        settings_at_main(repo)
 
 
 # --- (d) S3 との照合 --------------------------------------------------------------------------
@@ -821,7 +943,7 @@ def test_the_status_names_what_is_left_outside_and_broken_links(
 
 #: 固定の規則で書けないので、設定では断れない物（D71 第7.4節の 78 に書いてある）。
 NOT_DENIED: Final = {
-    "data/raw/oanda_mt5/2026-10-16/USDJPY/USDJPY_2024-01_m1.csv.gz",
+    f"data/raw/oanda_mt5/{FETCH_2024}",
     "data/new_store",
 }
 
@@ -842,8 +964,10 @@ def test_what_the_tool_puts_into_the_image_is_what_claude_cannot_read(
         "data/raw/histdata/USDJPY/one.csv",
         "data/raw/market/notes.txt",
         f"data/snapshots/_pending/{SNAPSHOT}/USDJPY_1m_bid/FORWARD_HOLDOUT/w/bars.parquet",
+        "data/raw/oanda_mt5/2026-10-16/fetch_log.jsonl",
     ):
         _put(world.repo, name)
+    _write_settings(world)
     assert set(_listed(world, tmp_path)["readable_by_claude"]) == NOT_DENIED
     for name in NOT_DENIED:
         path = world.repo / name
@@ -866,6 +990,7 @@ def test_what_the_tool_puts_into_the_image_is_what_claude_cannot_read(
                 "data/raw/histdata/USDJPY/x.csv",
                 MARKET,
                 "data/raw/oanda_mt5_probe/2026-10-15/x.json",
+                "data/raw/oanda_mt5/2026-10-16/fetch_log.jsonl",
                 f"{SERIES}/HOLDOUT_SINCE_2024/20300107T0000Z/bars.parquet",
                 f"{SERIES}/FORWARD_HOLDOUT/20300107T0000Z/bars.parquet",
                 f"{SERIES}/LEGACY_HOLDOUT/bars.parquet",
@@ -880,5 +1005,9 @@ def test_what_the_tool_puts_into_the_image_is_what_claude_cannot_read(
 def test_claude_is_denied_the_sealed_places(path: str) -> None:
     rules = load_deny_rules(REPO_ROOT)
     assert rules.covers(Path(path)), path
-    research = f"/Users/sanchez/Desktop/Odyssey-TradingResearch/{SERIES}/RESEARCH_HISTORY/x"
-    assert not rules.covers(Path(research))
+    for research in (
+        f"{SERIES}/RESEARCH_HISTORY/x",
+        "data/raw/oanda_mt5/2026-10-16/manifest.json",
+        "data/raw/oanda_mt5/2026-10-16/USDJPY/USDJPY_2023-12_m1.csv.gz",
+    ):
+        assert not rules.covers(Path("/Users/sanchez/Desktop/Odyssey-TradingResearch", research))
