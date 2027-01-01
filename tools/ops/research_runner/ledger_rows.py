@@ -47,10 +47,16 @@ def _rows(data: bytes) -> Iterator[Mapping[str, Any]]:
     for line in data.splitlines():
         try:
             item = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
         if isinstance(item, dict):
             yield item
+
+
+def _result(row: Mapping[str, Any]) -> str | None:
+    """審査台帳の行の結果の語彙（語彙に無い・文字列でないなら `None`）。"""
+    value = _body(row).get("result")
+    return value if isinstance(value, str) and value in REVIEW_RESULTS else None
 
 
 def _body(row: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -79,9 +85,9 @@ def _review_results(data: bytes | None, experiment_id: str, execution: int) -> l
     if not data:
         return []
     return [
-        str(_body(row)["result"])
+        result
         for row in _rows(data)
-        if _matches(row, experiment_id, execution) and _body(row).get("result") in REVIEW_RESULTS
+        if _matches(row, experiment_id, execution) and (result := _result(row)) is not None
     ]
 
 
@@ -134,7 +140,7 @@ def _readable_review(line: bytes) -> bool:
     return (
         isinstance(body.get("experiment_id"), str)
         and type(body.get("execution")) is int
-        and body.get("result") in REVIEW_RESULTS
+        and _result(row) is not None
     )
 
 

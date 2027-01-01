@@ -20,9 +20,10 @@ from typing import Any
 import pytest
 
 from tests.fixtures.research_runner import START, FakeSystem, Rig, _Crash, _kill, make_rig
+from tools.ops.hypothesis_cards.repo import OverlayView, ToolFailure
 from tools.ops.research_runner import runner as runner_module
 from tools.ops.research_runner.disk import file_digest, tree_size
-from tools.ops.research_runner.ledger_rows import review_proceeded
+from tools.ops.research_runner.ledger_rows import review_proceeded, review_result, review_row_count
 from tools.ops.research_runner.ports import RunIdsUnreadable
 from tools.ops.research_runner.state import (
     CardState,
@@ -31,6 +32,7 @@ from tools.ops.research_runner.state import (
     StateStore,
     format_time,
 )
+from tools.ops.runner_ci.model import GitError, GitSnapshot
 
 pytestmark = pytest.mark.repo_inputs(
     "docs/data/oanda_mt5_full_fetch_2026-10-16/",
@@ -364,6 +366,180 @@ def test_the_latest_readable_review_row_decides() -> None:
     assert read(_review_row("DEFERRED"), _review_row("PROCEED", "f")) is False
     assert read(_review_row("PROCEED", "f"), '{"entry": {"result": "PROCEED"}}\n') is None
     assert read("[]\n") is None and review_proceeded(None, mine) is None
+
+
+@pytest.mark.parametrize("value", [[], {}, {"a": 1}, None, 1, True, "", "proceed", ["PROCEED"]])
+def test_a_review_row_with_a_strange_result_is_unreadable_not_a_crash(value: Any) -> None:
+    """`result` が文字列でない・語彙に無い行は「読めない行」。行を探す実行が無くても、例外を出さずに
+    「決められない」になり、ほかの読み方は今までどおりその行を飛ばす。"""
+    entry = {"experiment_id": "e" * 64, "execution": 1, "result": value}
+    data = (_review_row("DEFERRED") + json.dumps({"entry": entry}) + "\n").encode()
+    assert review_proceeded(data, []) is None
+    assert review_proceeded(data, [("e" * 64, 1)]) is None
+    assert review_result(data, "e" * 64, 1) == "DEFERRED"
+    assert review_row_count(data, "e" * 64, 1) == 1
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "[" * 100_000,
+        "\x00",
+        "null",
+        "1",
+        "{}",
+        '{"entry": []}',
+        '{"entry": {"experiment_id": [], "execution": 1, "result": "PROCEED"}}',
+        '{"entry": {"experiment_id": "x", "execution": "1", "result": "PROCEED"}}',
+        '{"entry": {"experiment_id": "x", "execution": true, "result": "PROCEED"}}',
+        '{"entry": {"experiment_id": "x", "result": "PROCEED"}}',
+    ],
+)
+def test_review_rows_of_any_other_shape_are_unreadable(line: str) -> None:
+    data = (_review_row("DEFERRED") + line + "\n").encode()
+    assert review_proceeded(data, [("e" * 64, 1)]) is None
+    assert review_result(data, "e" * 64, 1) == "DEFERRED"
+    assert review_proceeded(b"\xff\xfe\n", []) is None
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"executions": {"1": None}},
+        {"executions": {"1": {}}},
+        {"executions": {"1": {"experiment_id": "e" * 64, "execution": "x"}}},
+        {"executions": {"1": {"experiment_id": "e" * 64, "execution": None}}},
+        {"executions": []},
+        {"review": []},
+        {"review": {"a": 1}},
+    ],
+    ids=str,
+)
+def test_a_card_state_of_a_strange_shape_waits_and_the_step_goes_on(
+    rig: Rig, fields: dict[str, Any]
+) -> None:
+    """カードの状態の審査の結果・実行の記録の形が違っても、そのカードを消さずに 1 歩が最後まで進み、
+    ほかのカードの片づけは続く。"""
+    strange = _card(HUMAN, EXP_H, 1, review=None, gate=False, repro=None)
+    for key, value in fields.items():
+        setattr(strange, key, value)
+    _save(rig, strange, _card(AI, EXP_A, 1, repro=None))
+    _runs_of(rig, {(EXP_H, 1): (_hex("h"),), (EXP_A, 1): (_hex("a"),)})
+    rig.step()
+    runs = rig.world.repo / "runs"
+    assert (runs / _hex("h")).exists() and not (runs / _hex("a")).exists()
+    assert rig.state()["last_step_at"] == format_time(rig.clock.now())
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        GitError("git ls-tree failed"),
+        ToolFailure("試験"),
+        FileNotFoundError("git"),
+        UnicodeDecodeError("utf-8", b"\xff", 0, 1, "試験"),
+    ],
+    ids=lambda error: type(error).__name__,
+)
+def test_an_unreadable_list_of_main_waits_and_the_step_goes_on(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    """main の `done/` の一覧を読めない 1 歩（実物の git の失敗は `GitError`）は、消さずに待ち、
+    1 歩は最後まで進む。読めた後の 1 歩で消える（D70 の仮決定 19）。"""
+    _save(rig, _card(HUMAN, EXP_H, 1, review=None, gate=False, repro=None))
+    _runs_of(rig, {(EXP_H, 1): (_hex("h"),)})
+    runner = rig.runner()
+    store = StateStore(rig.paths.state_dir)
+    state = store.load_global()
+    assert state is not None
+    card = store.load_card(HUMAN)
+
+    def refused(self: OverlayView, prefix: str) -> tuple[str, ...]:
+        raise error
+
+    detail = rig.world.repo / "runs" / _hex("h")
+    with monkeypatch.context() as patch:
+        patch.setattr(OverlayView, "list", refused)
+        ctx = runner_module._Context(state, {HUMAN: card}, rig.clock.now(), rig.world.main)
+        runner._tidy(ctx)
+        assert not runner._switch_ready(ctx, card)
+    assert detail.exists() and not card.checks.get("deleted_places")
+    assert sum("main の done/ の一覧を読めない" in note for note in ctx.notes) == 1
+    rig.step()
+    assert not detail.exists()
+
+
+def test_the_real_git_view_raises_git_error_for_an_unknown_commit(tmp_path: Path) -> None:
+    """上のテストの前提: 実物の `GitSnapshot.list` の失敗の型。"""
+    with pytest.raises(GitError):
+        GitSnapshot(tmp_path, "0" * 40).list("research/hypotheses/done/")
+
+
+def test_an_unreadable_search_folder_waits_without_a_record(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """探索の記録があるかを確かめられない（フォルダを読めない）ときは、「残した」とも「消した」とも
+    記録せずに待つ。"""
+    _save(rig, _card(HUMAN, EXP_H, 1, review=None, gate=False, repro=None))
+    _runs_of(rig, {(EXP_H, 1): ()})
+
+    def refused(version_dir: Path) -> bool:
+        raise OSError(5, "試験: 読めない")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(runner_module, "has_search_record", refused)
+        notes = rig.step()
+    assert any("探索の記録があるかを確かめられない" in note for note in notes)
+    assert "run:v1" not in str(_load(rig, HUMAN).checks)
+    rig.step()
+    assert _load(rig, HUMAN).checks["kept_places"][0]["reason"] == "NO_SEARCH_RECORD"
+
+
+def test_the_adapter_reports_an_unreadable_search_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tools.ops.research_runner.adapters import LocalEvaluation
+
+    def refused(self: Path, pattern: str) -> Any:
+        raise OSError(5, "試験: 読めない")
+
+    monkeypatch.setattr(Path, "rglob", refused)
+    with pytest.raises(RunIdsUnreadable):
+        LocalEvaluation(snapshots=tmp_path).run_ids(tmp_path / "v1")
+
+
+@pytest.mark.parametrize("where", ["reserved", "running"])
+def test_the_reproduction_output_waits_while_a_reproduction_is_pending(
+    rig: Rig, where: str
+) -> None:
+    """終わったカードに再現の予約か実行中の再現がある間は、再現の出力を消さず、「残した」とも記録せず
+    に待つ。結果が決まった後に、一致なら消え、不一致なら「残した」と記録される（仮決定 21）。"""
+    runner = rig.runner()
+    for result in ("MATCH", "MISMATCH"):
+        card = _card(HUMAN, EXP_H, 1, review=None, gate=False, repro=None)
+        card.checks["deleted_places"] = ["run:v1"]
+        if where == "reserved":
+            card.reservations = ["reproduce"]
+        else:
+            card.procs = {"reproduce": {"slots": 1}}
+        _save(rig, card)
+        report, copy = _repro(rig, EXP_H)
+        _runs_of(rig, {(EXP_H, 1): ()})
+        state = StateStore(rig.paths.state_dir).load_global()
+        assert state is not None
+
+        def tidy(state: GlobalState = state, card: CardState = card) -> None:
+            ctx = runner_module._Context(state, {HUMAN: card}, rig.clock.now(), rig.world.main)
+            runner._tidy(ctx)
+
+        tidy()
+        assert copy.exists() and report.exists()
+        assert card.checks == {"deleted_places": ["run:v1"]}
+        card.reservations, card.procs, card.repro = [], {}, result
+        tidy()
+        assert report.exists() and copy.exists() is (result == "MISMATCH")
+        kept = [item["reason"] for item in card.checks.get("kept_places", [])]
+        assert kept == ([] if result == "MATCH" else ["REPRO_NOT_MATCHED"])
 
 
 #: 候補でない終わり方（D70 §2.2 の 2 の (1)(2)(3)。関門の合格・審査の結果・終わり方の識別子）。

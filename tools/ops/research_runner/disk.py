@@ -95,7 +95,7 @@ def is_run_id(name: str) -> bool:
 
 def has_search_record(version_dir: Path) -> bool:
     """版のディレクトリに探索の記録の表があるか（中身は読まない。評価の口の `run_ids` が読む場所と
-    同じ）。"""
+    同じ）。フォルダを読めなければ `OSError`。"""
     return any((version_dir / "search").rglob("trial_units.parquet"))
 
 

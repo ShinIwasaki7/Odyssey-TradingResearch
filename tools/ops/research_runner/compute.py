@@ -337,7 +337,7 @@ class PlaceStore:
             return None
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, RecursionError) as exc:
             raise ToolFailure(f"{path} を読めない: {exc}") from exc
         if not isinstance(data, dict):
             raise ToolFailure(f"{path} が対応表でない")

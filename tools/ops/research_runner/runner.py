@@ -49,7 +49,7 @@ import re
 import shutil
 import signal
 import stat
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -547,6 +547,7 @@ from tools.ops.research_runner.workcopy import (
 
 # バイト列のハッシュの補助は `tools/ops/runner_ci/model.py` の `sha256_hex` に寄せた
 # （D35 の PR 3-4）。元の名前を別名で残す。
+from tools.ops.runner_ci.model import GitError
 from tools.ops.runner_ci.model import sha256_hex as _sha
 
 __all__ = ["CloudPorts", "Paths", "Ports", "Runner", "StepOutcome"]
@@ -647,7 +648,7 @@ _EXPERIMENT_NAME: Final = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]*")
 _DISK_RECORDS: Final = ("deleted_places", "kept_places", "deleted_versions")
 #: 採用審査が「進める」でない終わり方の、審査の結果（結果なし・「進めない」・保留。D70 §3.1）。
 #: ここに無い値は読めない結果として、片づけの対象にしない（D70 §4.2）。
-_NOT_CANDIDATE: Final = frozenset({None, "NOT_ADVANCE", "DEFERRED"})
+_NOT_CANDIDATE: Final = (None, "NOT_ADVANCE", "DEFERRED")
 #: 消すと作り直せなくなるもの（D32 §3.1 の表の列の名前。候補の一覧の短い区分）。
 _REBUILD_RUN: Final = "レポートの作り直し・審査のやり直し・トレードの図示（再実行が要る）"
 _REBUILD_REPRO: Final = "実行し直した run の詳細（照合の報告は残る。元の run の詳細の写し）"
@@ -9585,19 +9586,19 @@ class Runner:
 
     def _proceeded_in_ledger(self, card: CardState) -> bool | None:
         """審査台帳の、このカードのどれかの版の最新の行が「進める」か。台帳のファイルが無い・
-        読めない・読めない行があるときは `None`。"""
+        読めない・読めない行があるときと、カードの状態の実行の記録の形が違って行を探せないときは
+        `None`。"""
+        executions: list[tuple[str, int]] = []
         try:
+            for info in card.executions.values():
+                experiment_id, execution = info["experiment_id"], info["execution"]
+                if not isinstance(experiment_id, str) or type(execution) is not int:
+                    return None
+                executions.append((experiment_id, execution))
             ledger = self._exec_file(REVIEW_LEDGER)
-        except OSError:
-            ledger = None
-        return review_proceeded(
-            ledger,
-            [
-                (str(info["experiment_id"]), int(info.get("execution", 0)))
-                for info in card.executions.values()
-                if info.get("experiment_id")
-            ],
-        )
+        except (OSError, AttributeError, KeyError, TypeError):
+            return None
+        return review_proceeded(ledger, executions)
 
     @staticmethod
     def _settled(card: CardState) -> bool:
@@ -9612,7 +9613,8 @@ class Runner:
         if ctx.origin not in ctx.done_files:
             try:
                 found = frozenset(self._view(ctx).list(f"{HYPOTHESES_DIR}/done/"))
-            except ToolFailure as exc:
+            except (ToolFailure, GitError, OSError, UnicodeDecodeError) as exc:
+                # 実物の `GitSnapshot.list` は、git の失敗を `GitError` で返す。
                 ctx.notes.append(f"main の done/ の一覧を読めないので、片づけを待つ: {exc}")
                 ctx.done_files[ctx.origin] = None
             else:
@@ -9828,12 +9830,20 @@ class Runner:
                 self.store.save_card(card)
                 return "free"
             where = ctx.version_dirs.get((card.experiment, version))
-            if (
-                not ids
-                and where is not None
-                and not has_search_record(where)
-                and (where.is_dir() or self.places.results_on_s3(card.card_id))
-            ):
+            try:
+                unfound = (
+                    not ids
+                    and where is not None
+                    and not has_search_record(where)
+                    and (where.is_dir() or self.places.results_on_s3(card.card_id))
+                )
+            except (OSError, ToolFailure) as exc:
+                ctx.notes.append(
+                    f"{card.card_id}: {place} の探索の記録があるかを確かめられないので、記録を"
+                    f"変えずに待つ: {type(exc).__name__}"
+                )
+                return "wait"
+            if unfound and where is not None:
                 # 探索の記録が無い版（失敗した版）か、正本を S3 に切り替えた後に手元の版の
                 # ディレクトリが消された版: 使った run を見つけられない。「消した」と記録せず、
                 # 残したと記録する（D70 §3.1、仮決定 17・20）。
@@ -10031,18 +10041,36 @@ class Runner:
             (active if key in ongoing else others).update(ids or ())
         return active - others
 
-    def _storage_config_broken(self, ctx: _Context, view: RepoView, detail: str) -> None:
+    def _forget_notices(self, ctx: _Context, name: str, keys: Collection[str] | None) -> bool:
+        """知らせの記録から、収まった出来事の鍵を外す（`None` なら全部。次に起きたら新しく 1 行
+        書く）。記録を書けなければ、1 歩のログに書いて偽（次の 1 歩でやり直す。`_place_notices` と
+        同じ）。"""
+        path = self.paths.notices_dir / f"{name}.json"
+        issue, written = self._notice_record(path)
+        left = set() if keys is None else written - set(keys)
+        if left != written:
+            try:
+                write_json(path, {"issue": issue, "written": sorted(left)})
+            except OSError as exc:
+                ctx.notes.append(
+                    f"ディスクの量の知らせの記録を書けない（次の 1 歩でやり直す）: {exc}"
+                )
+                return False
+        return True
+
+    def _storage_config_broken(self, ctx: _Context, raw: bytes, detail: str) -> None:
         """目安の設定の形が違う: 測れないことを、答えを求めない知らせの issue に 1 行書く（同じ
         中身の間は 1 回だけ。黙って知らせが止まらないように。D70 の仮決定 26。事前スクリーニングの
         設定の前例 `_screening_config_broken` と同じ形）。研究は止めない。書けなければ次の 1 歩で
         やり直す。"""
+        detail = " ".join(detail.split())  # YAML の誤りの文は複数行になりうる
         ctx.notes.append(f"研究が使うディスクの量を測れない: {detail}")
         try:
             self._notice_once(
                 name=_STORAGE_CONFIG_NOTICE,
                 title=STORAGE_CONFIG_NOTICE_TITLE,
                 intro=STORAGE_CONFIG_NOTICE_INTRO,
-                key=_sha(view.read(STORAGE_PATH) or b""),
+                key=_sha(raw),
                 line=f"- {detail}・{format_time(ctx.now)}",
             )
         except ToolFailure as exc:
@@ -10057,18 +10085,20 @@ class Runner:
         書けなかった 1 歩の次は、測り直さずに書くだけをやり直す。測れなかった項目も 1 行書く
         （知らせが無いことを「超えていない」と読み違えないため）。目安の下に戻った項目は、次に
         超えたときにまた 1 行書く。"""
-        view = self._view(ctx)
         try:
-            limits = storage_limits(view)
+            raw = self._view(ctx).read(STORAGE_PATH)
+        except OSError as exc:
+            ctx.notes.append(f"目安の設定を読めない（次の 1 歩でやり直す）: {type(exc).__name__}")
+            return
+        if raw is None:
+            return
+        try:
+            limits = storage_limits(raw)
         except ToolFailure as exc:
-            self._storage_config_broken(ctx, view, str(exc))
+            self._storage_config_broken(ctx, raw, str(exc))
             return
-        broken = self.paths.notices_dir / f"{_STORAGE_CONFIG_NOTICE}.json"
-        issue, written = self._notice_record(broken)
-        if written:  # 形が直った: また違ったら、新しく 1 行書く
-            write_json(broken, {"issue": issue, "written": []})
-        if limits is None:
-            return
+        # 形が直った: また違ったら、新しく 1 行書く。
+        self._forget_notices(ctx, _STORAGE_CONFIG_NOTICE, None)
         day = ctx.now.astimezone(JST).strftime("%Y-%m-%d")
         usage = load_usage(self.paths.storage_usage_path)
         if usage is None or usage.day != day:
@@ -10078,7 +10108,14 @@ class Runner:
                 active=self._active_runs(ctx),
                 limit_seconds=limits.measure_seconds,
             )
-            save_usage(self.paths.storage_usage_path, usage)
+            try:
+                save_usage(self.paths.storage_usage_path, usage)
+            except OSError as exc:
+                ctx.notes.append(
+                    "測ったディスクの量を残せないので、知らせない（次の 1 歩でやり直す）: "
+                    f"{type(exc).__name__}"
+                )
+                return
         items: tuple[tuple[str, str, int | None, int, Callable[[int], str]], ...] = (
             ("total", "研究全体の大きさ", usage.total, limits.total, gb),
             (
@@ -10123,10 +10160,8 @@ class Runner:
                 at=format_time(ctx.now),
             )
             lines.append((unread if used is None else name, line))
-        path = self.paths.notices_dir / f"{_STORAGE_NOTICE}.json"
-        issue, written = self._notice_record(path)
-        if written & settled:
-            write_json(path, {"issue": issue, "written": sorted(written - settled)})
+        if not self._forget_notices(ctx, _STORAGE_NOTICE, settled):
+            return
         for key, line in lines:
             self._notice_once(
                 name=_STORAGE_NOTICE,
@@ -10295,9 +10330,12 @@ class Runner:
                 )
                 self.store.save_card(card)
                 return "free"
-            if not ids and not has_search_record(
-                self._workcopy_root() / INDEX_DIR / version_prefix(card.experiment, version)
-            ):
+            copied = self._workcopy_root() / INDEX_DIR / version_prefix(card.experiment, version)
+            try:
+                unfound = not ids and not has_search_record(copied)
+            except OSError as exc:
+                raise ToolFailure(f"探索の記録の写しを読めない: {type(exc).__name__}") from exc
+            if unfound:
                 # 探索の記録が無い版（失敗した版など）: 手元と同じく「残した」と記録する
                 # （D70 §3.1）。
                 mark_kept(

@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Final
 
 from odyssey_fx.app.config.loader import ConfigError, load_yaml_mapping
-from tools.ops.hypothesis_cards.repo import RepoView, ToolFailure
+from tools.ops.hypothesis_cards.repo import ToolFailure
 from tools.ops.research_runner.disk import is_run_id
 from tools.ops.research_runner.state import write_json
 
@@ -50,6 +50,8 @@ _KEYS: Final = ("total_gb", "run_details_gb", "version_dirs", "measure_seconds")
 _VERSION_DIR: Final = re.compile(r"v[1-9][0-9]*")
 #: `st_blocks` の 1 つの大きさ（POSIX の慣習。macOS・Linux とも 512 バイト）。
 _BLOCK: Final = 512
+#: 設定の値の上の端（書き誤りの大きすぎる値を断る）。
+_MAX: Final = 1_000_000_000
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,22 +80,21 @@ class _TimeUp(Exception):
     """測る時間の上限を超えた。"""
 
 
-def storage_limits(view: RepoView) -> StorageLimits | None:
-    """`configs/runner/storage.yaml` の目安（無ければ `None`）。形が違えば `ToolFailure`。"""
-    raw = view.read(STORAGE_PATH)
-    if raw is None:
-        return None
+def storage_limits(raw: bytes) -> StorageLimits:
+    """`configs/runner/storage.yaml` の中身の目安。形が違えば `ToolFailure`。"""
     try:
         data = load_yaml_mapping(Path(STORAGE_PATH), text=raw.decode("utf-8"))
-    except (ConfigError, UnicodeDecodeError) as exc:
+    except (ConfigError, ValueError, TypeError, RecursionError) as exc:
+        # 実在しない日付・長すぎる整数・深すぎる入れ子は、YAML の誤りとは別の型で返る。
         raise ToolFailure(f"{STORAGE_PATH} を読めない: {exc}") from exc
-    if set(data) != {"schema_version", *_KEYS} or data["schema_version"] != 1:
+    version = data["schema_version"]
+    if set(data) != {"schema_version", *_KEYS} or type(version) is not int or version != 1:
         raise ToolFailure(f"{STORAGE_PATH} の項目が違う")
     values: list[int] = []
     for key in _KEYS:
         value = data[key]
-        if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-            raise ToolFailure(f"{STORAGE_PATH} の {key} が 1 以上の整数でない")
+        if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= _MAX:
+            raise ToolFailure(f"{STORAGE_PATH} の {key} が 1〜{_MAX:,} の整数でない")
         values.append(value)
     total, details, versions, seconds = values
     return StorageLimits(total * 1000**3, details * 1000**3, versions, seconds)
@@ -106,17 +107,17 @@ def _no_limit() -> None:
 def _tree(path: Path, check: Callable[[], None]) -> Iterator[os.stat_result]:
     """`path` とその下の全部の `lstat`（リンクの先はたどらない）。途中で消えた物は飛ばし、読めない
     物は `OSError` のまま上げる。1 つごとに時間の上限（`check`）を見る。"""
-    check()
-    try:
-        info = path.lstat()
+    left = [path]
+    while left:
+        check()
+        current = left.pop()
+        try:
+            info = current.lstat()
+            names = os.listdir(current) if stat.S_ISDIR(info.st_mode) else []
+        except (FileNotFoundError, NotADirectoryError):
+            continue
         yield info
-        if not stat.S_ISDIR(info.st_mode):
-            return
-        names = os.listdir(path)
-    except (FileNotFoundError, NotADirectoryError):
-        return
-    for name in names:
-        yield from _tree(path / name, check)
+        left += [current / name for name in names]
 
 
 def allocated_bytes(path: Path, check: Callable[[], None] = _no_limit) -> int:
@@ -209,10 +210,10 @@ def load_usage(path: Path) -> StorageUsage | None:
         data = json.loads(path.read_text(encoding="utf-8"))
         late = data.pop("timed_out")
         usage = StorageUsage(**data, timed_out=tuple(str(name) for name in late))
-    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
         return None
     values = (usage.total, usage.run_details, usage.version_dirs)
-    good = all(value is None or type(value) is int for value in values)
+    good = all(value is None or (type(value) is int and 0 <= value < 2**63) for value in values)
     return usage if good and isinstance(usage.day, str) else None
 
 

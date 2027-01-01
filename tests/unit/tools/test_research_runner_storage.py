@@ -8,11 +8,12 @@ from __future__ import annotations
 import hashlib
 import os
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from tests.fixtures.research_runner import START, FakeIssue, Rig, make_rig
-from tools.ops.hypothesis_cards.repo import DirView, ToolFailure
+from tools.ops.hypothesis_cards.repo import OverlayView, ToolFailure
 from tools.ops.research_runner import runner as runner_module
 from tools.ops.research_runner.state import CardState, GlobalState, StateStore, format_time
 from tools.ops.research_runner.storage import (
@@ -59,11 +60,9 @@ def _put(path: Path, size: int = 1) -> Path:
 
 
 def test_the_shipped_settings_are_the_approved_values() -> None:
-    assert storage_limits(DirView(REPO)) == StorageLimits(150 * GB, 50 * GB, 4000, 120)
-
-
-def test_without_the_file_there_are_no_limits(tmp_path: Path) -> None:
-    assert storage_limits(DirView(tmp_path)) is None
+    assert storage_limits((REPO / STORAGE_PATH).read_bytes()) == StorageLimits(
+        150 * GB, 50 * GB, 4000, 120
+    )
 
 
 def _config(**changes: str | None) -> str:
@@ -84,15 +83,28 @@ def _config(**changes: str | None) -> str:
         _config(measure_seconds="0"),
         _config(total_gb="true"),
         _config(total_gb="1.5"),
+        _config(schema_version="true"),
+        _config(total_gb="9" * 400),
+        _config(total_gb="9" * 5000),
+        _config(total_gb="null"),
+        _config(total_gb="[1]"),
+        _config(total_gb="2026-02-31"),
+        "[" * 5000,
+        "? [1]\n: 1\n",
+        "\x00",
+        "",
         "- 1\n",
     ],
 )
-def test_broken_settings_fail_loudly(tmp_path: Path, text: str) -> None:
-    path = tmp_path / STORAGE_PATH
-    path.parent.mkdir(parents=True)
-    path.write_text(text, encoding="utf-8")
+def test_broken_settings_fail_loudly(text: str) -> None:
+    """どの形の違いも `ToolFailure` になる（YAML の読み取りが別の型の例外を出す物を含む）。"""
     with pytest.raises(ToolFailure):
-        storage_limits(DirView(tmp_path))
+        storage_limits(text.encode("utf-8"))
+
+
+def test_settings_that_are_not_utf8_fail_loudly() -> None:
+    with pytest.raises(ToolFailure):
+        storage_limits(b"\xff\xfe")
 
 
 # --- 測り方 -------------------------------------------------------------------------------------
@@ -144,6 +156,21 @@ def test_what_cannot_be_measured_is_none_not_small(
     monkeypatch.setattr(os, "listdir", refused)
     usage = measure(plain, day="d", active=set(), limit_seconds=60)
     assert usage.total is None and usage.run_details is None and usage.version_dirs == 0
+
+
+def test_a_very_deep_folder_is_measured(tmp_path: Path) -> None:
+    """深い入れ子でも、再帰の上限に当たらない。"""
+    here = tmp_path / "deep"
+    here.mkdir()
+    before = os.getcwd()
+    try:
+        os.chdir(here)
+        for _ in range(300):
+            os.mkdir("d")
+            os.chdir("d")
+    finally:
+        os.chdir(before)
+    assert allocated_bytes(here) >= 0
 
 
 def test_measuring_stops_at_the_time_limit(tmp_path: Path) -> None:
@@ -320,7 +347,7 @@ def test_broken_settings_are_told_once_and_stop_nothing(
         rig.step()
     (issue,) = _issues(rig, STORAGE_CONFIG_NOTICE_TITLE)
     assert issue.label == NOTICE_LABEL and len(_lines(issue)) == 1
-    assert "total_gb が 1 以上の整数でない" in _lines(issue)[0]
+    assert "total_gb が 1〜1,000,000,000 の整数でない" in _lines(issue)[0]
     assert days == [] and rig.state()["reasons"] == []
     rig.world.put_on_main({STORAGE_PATH: CONFIG})
     rig.step()
@@ -330,12 +357,49 @@ def test_broken_settings_are_told_once_and_stop_nothing(
     assert len(_lines(issue)) == 2
 
 
+@pytest.mark.parametrize("target", ["usage", "notices"])
+def test_a_full_disk_waits_without_ending_the_step(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, target: str
+) -> None:
+    """測った値か知らせの記録を書けない（空きが無いなど）1 歩は、知らせずに 1 歩を終え、書けるように
+    なった後の 1 歩でやり直す。"""
+    if target == "usage":
+        _measured(monkeypatch, (152 * GB, 1, 1))
+    else:
+        _measured(monkeypatch, (151 * GB, 1, 1), (1, 1, 1), (152 * GB, 1, 1))
+        rig.step()  # 1 行目を書いた後、目安の下に戻った記録を書けない
+    full = {"on": True}
+
+    def refuse(original: Any) -> Any:
+        def write(path: Path, *args: Any) -> None:
+            if full["on"]:
+                raise OSError(28, "試験: 空きが無い")
+            original(path, *args)
+
+        return write
+
+    name = "save_usage" if target == "usage" else "write_json"
+    monkeypatch.setattr(runner_module, name, refuse(getattr(runner_module, name)))
+    notes = rig.step(minutes=24 * 60)
+    assert any("次の 1 歩でやり直す" in note for note in notes)
+    full["on"] = False
+    rig.step()
+    rig.step(minutes=24 * 60)
+    (issue,) = _issues(rig)
+    assert "152.0 GB" in _lines(issue)[-1]
+
+
 def test_without_settings_nothing_is_measured(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     rig = make_rig(tmp_path)
     days = _measured(monkeypatch, (151 * GB, 1, 1))
-    monkeypatch.setattr(runner_module, "storage_limits", lambda view: None)
+    original = OverlayView.read
+
+    def absent(self: OverlayView, path: str) -> bytes | None:
+        return None if path == STORAGE_PATH else original(self, path)
+
+    monkeypatch.setattr(OverlayView, "read", absent)
     rig.step()
     assert days == [] and _issues(rig) == [] and not rig.paths.storage_usage_path.exists()
 
