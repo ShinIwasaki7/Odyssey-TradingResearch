@@ -11,15 +11,29 @@ D25 §4.6 の表: 「実行器が起動するコマンドは許可の一覧（�
   `ledger`・`reproduce`・`review`・`final-validate` と、D25 §6.5（D25-17 (a)、PR #190）で
   Voyager Research Engine が起動する固定のコマンド `fix`、D46（事前スクリーニング。実装 PR 4）で
   Voyager Research Engine が起動する `screen`。
+- 仮説カードのツール（`python -m tools.ops.hypothesis_cards`）は、段の比較の 2 つの固定の形だけを
+  許す（D45 §21.1 の 1 = A、§22）: 段 1 つを実行する `run-stage <カード> --stage <番号>` と、表を
+  作る `write-stage-table <カード>`。引数の並びまで一致したときだけ通し、`--card-rerun` と、同じ
+  ツールのほかの命令は断る。`run-stage` に付ける `--ledger-switched`（試行台帳の版の切り替えの手順を
+  踏んだ印）は、台帳の版の機械の検査に通った起動（`ledger_checked`）だけに許す。
 - 中身は読まない（コマンドの形だけを見る）。費用を発生させない・外に問い合わせない。
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from typing import Final
 
-__all__ = ["ALLOWED_EXPERIMENT_COMMANDS", "ALLOWED_PROGRAMS", "unlisted_command"]
+__all__ = [
+    "ALLOWED_EXPERIMENT_COMMANDS",
+    "ALLOWED_PROGRAMS",
+    "CARD_TOOL",
+    "PYTHON",
+    "run_stage_command",
+    "stage_table_command",
+    "unlisted_command",
+]
 
 #: `odyssey-fx experiment` の許可した部分命令（D25 §2.2・§6.5、D46 §8.2）。
 ALLOWED_EXPERIMENT_COMMANDS: Final = frozenset(
@@ -27,16 +41,90 @@ ALLOWED_EXPERIMENT_COMMANDS: Final = frozenset(
 )
 #: `odyssey-fx` の外で許可したプログラム（D25 §4.6 の表の `git`・`gh`・`claude`）。
 ALLOWED_PROGRAMS: Final = frozenset({"git", "gh", "claude"})
+#: Python を実行するコマンドの頭と、仮説カードのツールの呼び方。
+PYTHON: Final = ("uv", "run", "--frozen", "python")
+CARD_TOOL: Final = ("-m", "tools.ops.hypothesis_cards")
+#: 台帳の版の切り替えの手順を踏んだ印（D45 §20.6.3）。
+_LEDGER_SWITCHED: Final = "--ledger-switched"
+_CARD_ID: Final = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
+_UNAVAILABLE: Final = re.compile(r"[0-2]=[A-Z_]+")
 
 
-def unlisted_command(command: Sequence[str], odyssey: Sequence[str]) -> str | None:
+def run_stage_command(card_id: str, number: int, *, snapshots: str, out: str) -> list[str]:
+    """段 1 つを実行する固定の形（段の worktree のルートディレクトリで実行する）。"""
+    return [
+        *PYTHON,
+        *CARD_TOOL,
+        "run-stage",
+        card_id,
+        "--stage",
+        str(number),
+        "--snapshots",
+        snapshots,
+        "--out",
+        out,
+        _LEDGER_SWITCHED,
+    ]
+
+
+def stage_table_command(card_id: str, *, out: str, unavailable: Sequence[str]) -> list[str]:
+    """段の比較の表を作る固定の形（実行用の worktree のルートディレクトリで実行する）。"""
+    declared = [part for item in unavailable for part in ("--unavailable", item)]
+    return [*PYTHON, *CARD_TOOL, "write-stage-table", card_id, "--out", out, *declared]
+
+
+def _is_run_stage(rest: Sequence[str]) -> bool:
+    return (
+        len(rest) == 9
+        and rest[0] == "run-stage"
+        and _CARD_ID.fullmatch(rest[1]) is not None
+        and rest[2] == "--stage"
+        and rest[3] in {"0", "1", "2"}
+        and rest[4] == "--snapshots"
+        and rest[6] == "--out"
+        and not any(value.startswith("-") for value in (rest[5], rest[7]))
+        and rest[8] == _LEDGER_SWITCHED
+    )
+
+
+def _is_stage_table(rest: Sequence[str]) -> bool:
+    declared = rest[4:]
+    return (
+        len(rest) >= 4
+        and rest[0] == "write-stage-table"
+        and _CARD_ID.fullmatch(rest[1]) is not None
+        and rest[2] == "--out"
+        and not rest[3].startswith("-")
+        and len(declared) % 2 == 0
+        and all(name == "--unavailable" for name in declared[::2])
+        and all(_UNAVAILABLE.fullmatch(value) for value in declared[1::2])
+    )
+
+
+def _unlisted_card_tool(rest: Sequence[str], *, ledger_checked: bool) -> str | None:
+    """仮説カードのツールの命令（`rest` は命令の名前から後ろ）。"""
+    if _is_stage_table(rest) or (_is_run_stage(rest) and ledger_checked):
+        return None
+    name = " ".join((*CARD_TOOL[1:], *rest[:1]))
+    if _is_run_stage(rest):
+        return f"{name}（台帳の版の検査に通っていない {_LEDGER_SWITCHED}）"
+    return name
+
+
+def unlisted_command(
+    command: Sequence[str], odyssey: Sequence[str], *, ledger_checked: bool = False
+) -> str | None:
     """`command` が許可の一覧に無ければ、その名前（問いの背景に書く短い文字列）を返す。
 
     `odyssey` は `odyssey-fx` を実行するコマンドの頭（既定 `uv run --frozen odyssey-fx`）。
-    一覧にあれば `None`。
+    `ledger_checked` は、起動の直前に台帳の版の機械の検査に通ったこと（D45 §22）。一覧にあれば
+    `None`。
     """
     parts = list(command)
     head = list(odyssey)
+    tool = [*PYTHON, *CARD_TOOL]
+    if parts[: len(tool)] == tool:
+        return _unlisted_card_tool(parts[len(tool) :], ledger_checked=ledger_checked)
     if not parts:
         return "（空のコマンド）"
     if head and parts[: len(head)] == head:

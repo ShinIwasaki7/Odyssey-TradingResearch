@@ -324,7 +324,7 @@ class Git(Protocol):
         """実行用の worktree の `prefix` の下の、追跡していないファイル（固定の記録を拾う）。"""
         ...
 
-    # 再現だけの worktree（D56 §4.1・§4.2）
+    # 再現だけ・段だけの worktree（D56 §4.1・§4.2、D45 §22）
 
     def source_digests(self, commit: str) -> SourceDigests:
         """`commit` の中身から計算した要約値（評価のコマンドが記録するのと同じ計算）。"""
@@ -336,7 +336,7 @@ class Git(Protocol):
         ...
 
     def repro_discard(self, path: Path) -> None:
-        """`path` の再現の worktree の鍵を外して消す（`--force` なし）。消せなければ鍵を掛け直して
+        """`path` の worktree の鍵を外して消す（`--force` なし）。消せなければ鍵を掛け直して
         `ToolFailure`。"""
         ...
 
@@ -363,6 +363,10 @@ class Processes(Protocol):
     def alive(self, pid: int) -> bool: ...
 
     def is_group_leader(self, pid: int) -> bool: ...
+
+    def group_alive(self, group: int) -> bool:
+        """プロセスの組に、プロセスが 1 つでも残っているか（先頭が消えた後の子も数える）。"""
+        ...
 
     def signal_group(self, group: int, signal: int) -> None: ...
 

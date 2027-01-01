@@ -65,6 +65,7 @@ DESIGNED = {
     "PENDING_JUDGMENT_NOT_CLEAR",
     "FINAL_VALIDATION_FAILED",
     "AMBIGUOUS_RULE",
+    "STAGE_FAILED_TWICE",
 }
 
 
@@ -81,6 +82,8 @@ def test_every_designed_reason_has_a_question_with_the_recommendation_first() ->
     assert REASONS["RUN_FAILED"].scope is Scope.CARD
     # 予算の止まりは「AWS の起動」だけを止める（D40 §3.3、実装 PR 2 で「全体」から変えた）。
     assert REASONS["CLOUD_BUDGET"].scope is Scope.AWS_LAUNCH
+    # 段の失敗の止まりは「段の起動」だけを止める（D45 §22）。
+    assert REASONS["STAGE_FAILED_TWICE"].scope is Scope.STAGE_LAUNCH
     assert {row.scope for row in REASONS.values()} == set(Scope)
 
 

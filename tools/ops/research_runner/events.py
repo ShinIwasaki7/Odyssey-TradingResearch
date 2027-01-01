@@ -94,6 +94,14 @@ EVENT_KINDS: Final = frozenset(
         "screening_done",
         "screening_failed",
         "screening_skipped",
+        # 段の比較（D45 §22）: 段を起動した・段が終わった（終わり方・理由の識別子・終了コード・秒・
+        # 結果のファイルの大きさ）・起動せずに「出せない」に決めた・表とレポートの作り直しが
+        # 終わった。段の成績は書かない。
+        "stage_started",
+        "stage_ended",
+        "stages_not_launched",
+        "stage_table_ended",
+        "stage_report_ended",
     }
 )
 

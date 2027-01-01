@@ -3893,6 +3893,10 @@ _UNAVAILABLE_NAMES: Final[Mapping[str, str]] = {
     UnavailableReason.RESULT_NOT_RECORDED.value: (
         "結果のファイルに合う終わりの行が、試行台帳に無い"
     ),
+    UnavailableReason.TURNED_OFF.value: "段の自動の起動を、設定で止めている",
+    UnavailableReason.LAUNCH_HALTED.value: "段の失敗が続いたので、段の起動を止めている",
+    UnavailableReason.PROGRAM_UNAVAILABLE.value: "最初の版と同じプログラムで段を実行できない",
+    UnavailableReason.TOOL_FAILED.value: "ツールの失敗で、段の結果が無い",
 }
 _DIAGNOSTIC_COLUMN_NAMES: Final[Mapping[DiagnosticColumn, str]] = {
     DiagnosticColumn.BEFORE_COSTS: "費用の前の平均（R）",

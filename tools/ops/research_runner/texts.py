@@ -48,12 +48,15 @@ __all__ = [
     "SCREENING_NOTICE_TITLE",
     "SCREENING_STUCK_NOTICE_INTRO",
     "SCREENING_STUCK_NOTICE_TITLE",
+    "STAGE_NOTICE_INTRO",
+    "STAGE_NOTICE_TITLE",
     "STEP_FAILED_NOTICE_TITLE",
     "EXEC_SEND_NOTICE_INTRO",
     "EXEC_SEND_NOTICE_TITLE",
     "LAUNCH_GIT_NOTICE_INTRO",
     "LAUNCH_GIT_NOTICE_TITLE",
     "since_line",
+    "stage_notice_line",
     "step_failed_body",
     "STRAY_TITLE",
     "PR_KIND_NAMES",
@@ -672,6 +675,18 @@ SCREENING_NOTICE_INTRO: Final = (
     "判定の値は書かない。"
 )
 
+#: 段の比較（D45 §22）の、答えの要らない知らせ（ラベルは `NOTICE_LABEL`）。
+STAGE_NOTICE_TITLE: Final = "[runner] 知らせ: 段の比較を進められない所がある"
+STAGE_NOTICE_INTRO: Final = (
+    "段の比較（カードの戦略から入る条件だけを減らした戦略を実行し、足した条件が何を変えたかを表に"
+    "並べる。判定に使わない表示だけ。設計書 D45）で、次のどれかが起きた知らせ: 段を 2 時間より長く"
+    "起動できずに待っている・段を起動する設定（configs/runner/stages.yaml）を読めない・止めた段が終わら"
+    "ない・作業用のフォルダを消せない・表かレポートを作れなかった。待っている間、そのカードの分析は"
+    "始まらない。表を作れなかったカードは、表なしで分析へ進めた。答えは要らない（Voyager Research "
+    "Engine はこの issue のコメントを読まない）。開いている間は同じ issue に追記する。成績の数値・"
+    "判定の値は書かない。"
+)
+
 
 #: 終わったカードの再現の知らせの行の「何が起きたか」（D40 §0.5.12、D56 §5.9 の決定 11）。
 REPRO_NOTICE_VANISHED: Final = "途中で消えた（未記録のまま）"
@@ -1131,3 +1146,8 @@ def screening_notice_line(*, card: str, detail: str, at: str) -> str:
     """事前スクリーニングなしで起動待ちへ進めた知らせの 1 行（カードの名前・理由・時刻だけ。
     形は再現の失敗の知らせの行 `repro_notice_line` にそろえる）。"""
     return f"- カード {card}・{detail}・{at}"
+
+
+def stage_notice_line(*, card: str, what: str, at: str) -> str:
+    """段の比較の知らせの 1 行（カードの名前・起きたこと・時刻だけ）。"""
+    return f"- カード {card}・{what}・{at}"

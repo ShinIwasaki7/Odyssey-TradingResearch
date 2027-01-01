@@ -167,9 +167,11 @@ def test_the_source_digests_of_a_commit_match_the_recorded_calculation(
         local.source_digests("f" * 40)
 
 
-def test_a_reproduction_worktree_is_made_reused_and_made_again(local: LocalGit) -> None:
+@pytest.mark.parametrize("name", ["runner-repro-h-card", "runner-stage-h-card"])
+def test_a_reproduction_worktree_is_made_reused_and_made_again(local: LocalGit, name: str) -> None:
+    """再現だけの worktree と、段だけの worktree（D45 §22）。"""
     first, second = _source_commit(local, b"x = 1\n"), _source_commit(local, b"x = 2\n")
-    path = local.exec_worktree.parent / "runner-repro-h-card"
+    path = local.exec_worktree.parent / name
     local.repro_checkout(path, first)
     assert git(path, "rev-parse", "HEAD") == first
     assert git(path, "rev-parse", "--abbrev-ref", "HEAD") == "HEAD"  # ブランチを作らない
@@ -1065,3 +1067,22 @@ def test_reading_the_comments_of_a_missing_issue_says_it_is_gone(
     answers["comments"] = _done(0, out=json.dumps(body))
     (comment,) = github.comments(12)
     assert (comment.identifier, comment.body) == ("7", "1")
+
+
+def test_a_process_group_is_alive_while_a_child_remains() -> None:
+    """先頭のプロセスが終わっても、同じ組の子が残っている間は「残っている」と読む（D45 §22）。"""
+    procs = LocalProcesses()
+    leader = subprocess.Popen(
+        ["/bin/sh", "-c", "sleep 30 & echo ready"],
+        stdout=subprocess.PIPE,
+        start_new_session=True,
+    )
+    assert leader.stdout is not None and leader.stdout.readline() == b"ready\n"
+    leader.wait()
+    assert procs.group_alive(leader.pid)
+    procs.signal_group(leader.pid, signal.SIGKILL)
+    deadline = time.monotonic() + 10
+    while procs.group_alive(leader.pid) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not procs.group_alive(leader.pid)
+    leader.stdout.close()
