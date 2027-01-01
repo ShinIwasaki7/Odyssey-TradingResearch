@@ -420,6 +420,7 @@ from tools.ops.research_runner.stage_runs import (
     stage_rows,
 )
 from tools.ops.research_runner.state import (
+    BASELINE_STATE_PREFIX,
     FAIL_CI,
     FAIL_LEDGER,
     FAIL_PREREG,
@@ -656,6 +657,10 @@ _BASELINE_CARD_STOPS: Final = frozenset(
 BASELINE_COPY_TRIES: Final = 3
 #: 写しの試みの回数を数えるカードの `checks` の項目（`{"version": 版, "count": 失敗の回数}`）。
 _BASELINE_COPY_TRIES_CHECK: Final = "baseline_copy_tries"
+
+
+#: カードの run の出来事の種類（基準の試みは `baseline_` を付けた種類。D45 §15.2 の A2-Q9）。
+_RUN_EVENTS: Final = frozenset({"run_done", "run_failed", "run_paused"})
 
 
 def _is_baseline(card: CardState) -> bool:
@@ -3458,8 +3463,14 @@ class Runner:
             self.ports.procs.signal_group(pid, signal.SIGSTOP)
             run["paused_since"] = format_time(ctx.now)
             card.phase = CardPhase.C5.name
-            self.events.add(ctx.now, "run_paused", card=card.card_id, version=card.version)
+            self._run_event(ctx, card, "run_paused")
             self._stop_card(ctx, card, "RUN_OVER_ESTIMATE")
+
+    def _run_event(self, ctx: _Context, card: CardState, kind: str, **fields: Any) -> None:
+        """run の出来事を書く。基準の試みの run は別の種類（`baseline_` を付けた名前）にして、週の
+        要約の件数と時間に数えない（D45 §15.2 の A2-Q9。終わりの出来事と同じ分け方）。"""
+        kind = f"baseline_{kind}" if _is_baseline(card) else kind
+        self.events.add(ctx.now, kind, card=card.card_id, version=card.version, **fields)
 
     def _run_finished(self, ctx: _Context, card: CardState, code: int) -> None:
         run = card.run or {}
@@ -3477,7 +3488,7 @@ class Runner:
         binding = self.ports.evaluation.binding(self._working_dir(self._run_dir(card)))
         hours = max(0, self._active_seconds(card, ctx.now)) / 3600
         run["finished"] = True
-        self.events.add(ctx.now, "run_done", card=card.card_id, version=card.version, hours=hours)
+        self._run_event(ctx, card, "run_done", hours=hours)
         if not _is_baseline(card):
             # 基準の試みは全体の失敗の連続の数えに触れない（数えるのは基準の記録。仮置き A2-Q4）。
             self._clear_failure(ctx, FAIL_RUN)
@@ -3497,7 +3508,7 @@ class Runner:
         run = card.run or {}
         run["finished"] = True
         self._drop_baseline_copy(card)  # 基準の実験の使い捨ての写し（D45 第18節の仮置き A3a-10）
-        self.events.add(ctx.now, "run_failed", card=card.card_id, version=card.version)
+        self._run_event(ctx, card, "run_failed")
         if _phase(card) is CardPhase.C5:
             item = card.find_reason("RUN_OVER_ESTIMATE")
             if item is not None:
@@ -12044,6 +12055,9 @@ class Runner:
         taken_places: dict[str, int] = {}
         for item in self.events.between(start, end):
             kind = str(item["kind"])
+            if kind in _RUN_EVENTS and str(item.get("card")).startswith(BASELINE_STATE_PREFIX):
+                # 種類を分ける前に書いた行: 基準の試みの run は識別子の頭で見分けて数えない。
+                continue
             tally[kind] = tally.get(kind, 0) + 1
             if kind == "stop_new":
                 stops[str(item.get("reason"))] = stops.get(str(item.get("reason")), 0) + 1
