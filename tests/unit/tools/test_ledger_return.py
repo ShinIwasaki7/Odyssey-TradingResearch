@@ -20,6 +20,7 @@ from tests.fixtures.runner_ci import trial_ledger
 from tools.ops import ledger_return as tool
 from tools.ops.ledger_return import Relation, Verdict, compare, main, relation
 from tools.ops.research_runner.cli import EXEC_WORKTREE
+from tools.ops.research_runner.state import GlobalState, OpenReason, StateStore
 
 DECLARATION = """schema_version: 1
 store: s3
@@ -29,6 +30,12 @@ s3:
 """
 #: 人工の台帳の行に必ず入る文字列。画面に出たら、行の中身が漏れている。
 ROW_TEXT = ('"entry"', '"digest"', '"prev"', "execution_nonce")
+
+
+def _engine(repo: Path, *reasons: str) -> None:
+    """Voyager Research Engine の全体の状態（未解除の理由だけを持つ人工の値）。"""
+    opened = [OpenReason(reason, 1, "", "2027-01-01T00:00:00Z") for reason in reasons]
+    StateStore(repo / "runs/runner/state").save_global(GlobalState(reasons=opened))
 
 
 @dataclass(frozen=True)
@@ -68,8 +75,9 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
         (repo / path).parent.mkdir(parents=True)
         (repo / path).write_bytes(data)
     publish_repo(repo, tmp_path / "origin.git")
-    executing = repo / tool.EXEC_WORKTREE
+    executing = repo / EXEC_WORKTREE
     git(repo, "worktree", "add", "-q", "-b", "runner/exec", str(executing), "main")
+    _engine(repo, "HUMAN_PAUSE")
     return World(repo=repo, executing=executing, outside=tmp_path / "outside")
 
 
@@ -99,7 +107,7 @@ TWO, FOUR, OTHER = trial_ledger(2), trial_ledger(4), trial_ledger(4, name="z")
     [
         pytest.param(FOUR, FOUR, FOUR, Verdict.SAME, id="same"),
         pytest.param(FOUR, TWO, TWO, Verdict.S3_LONGER, id="s3-longer"),
-        pytest.param(FOUR, TWO, FOUR, Verdict.S3_LONGER, id="s3-longer-already-mirrored"),
+        pytest.param(FOUR, TWO, FOUR, Verdict.S3_LONGER, id="s3-longer-already-committed"),
         pytest.param(FOUR, FOUR, TWO, Verdict.EXEC_BEHIND, id="worktree-behind"),
         pytest.param(TWO, FOUR, TWO, Verdict.STOP, id="main-longer"),
         pytest.param(TWO, TWO, FOUR, Verdict.STOP, id="worktree-longer"),
@@ -112,14 +120,29 @@ TWO, FOUR, OTHER = trial_ledger(2), trial_ledger(4), trial_ledger(4, name="z")
 def test_the_three_ledgers_are_compared(
     s3: bytes, on_main: bytes, executing: bytes, expected: Verdict
 ) -> None:
-    assert compare(s3, on_main, executing).verdict is expected
+    assert compare(s3, on_main, executing, executing).verdict is expected
+
+
+@pytest.mark.parametrize(
+    ("s3", "on_main", "executing", "exec_head", "expected"),
+    [
+        pytest.param(FOUR, FOUR, FOUR, TWO, Verdict.UNCOMMITTED, id="all-same"),
+        pytest.param(FOUR, TWO, FOUR, TWO, Verdict.UNCOMMITTED, id="s3-longer-already-mirrored"),
+        pytest.param(FOUR, FOUR, TWO, FOUR, Verdict.UNCOMMITTED, id="worktree-cut-short"),
+        pytest.param(TWO, TWO, FOUR, TWO, Verdict.STOP, id="worktree-longer"),
+    ],
+)
+def test_an_uncommitted_ledger_is_never_the_same(
+    s3: bytes, on_main: bytes, executing: bytes, exec_head: bytes, expected: Verdict
+) -> None:
+    assert compare(s3, on_main, executing, exec_head).verdict is expected
 
 
 def test_a_ledger_that_fails_the_read_checks_stops_even_when_all_three_are_equal() -> None:
     broken = TWO.replace(b'"prev":null', b'"prev":"x"', 1)
     assert broken != TWO
     for data in (broken, TWO[:-1], TWO + FOUR[len(TWO) :][:20]):
-        compared = compare(data, data, data)
+        compared = compare(data, data, data, data)
         assert compared.verdict is Verdict.STOP
         assert "読込の検査に通らない" in compared.messages[0]
         _no_rows(compared.messages[0])
@@ -151,12 +174,58 @@ def test_main_is_fetched_before_it_is_compared(
 def test_an_uncommitted_row_in_the_worktree_is_told(
     world: World, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    world.push_main(FOUR)
     (world.executing / tool.LEDGER).write_bytes(FOUR)
-    assert world.run("compare", "--s3-file", world.s3(FOUR)) == 1
+    s3, out = world.s3(FOUR), world.outside / "missing.patch"
+    assert world.run("compare", "--s3-file", s3) == 1
     shown = capsys.readouterr().out
-    assert "まだコミットしていない変更がある" in shown
-    assert "origin/main: S3 より 2 行足りない" in shown
+    assert "origin/main: S3 と同じ" in shown
     assert "実行用の worktree: S3 と同じ" in shown
+    assert "実行用の worktree の HEAD の版: 2 行" in shown
+    assert "結果: 実行用の worktree にコミットしていない変更がある" in shown
+    assert world.run("patch", "--s3-file", s3, "--out", out) == 1
+    assert not out.exists()
+
+
+def test_nothing_is_compared_unless_the_engine_is_paused(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    s3, lock = world.s3(TWO), world.repo / "runs/runner/step.lock"
+    state = StateStore(world.repo / "runs/runner/state").global_path
+
+    def refused(message: str) -> None:
+        assert world.run("compare", "--s3-file", s3) == 2
+        shown = capsys.readouterr()
+        assert message in shown.err
+        assert shown.out == ""
+
+    lock.write_text("{}", encoding="utf-8")
+    refused("1 歩が実行中")
+    lock.unlink()
+    _engine(world.repo)
+    refused("全体の停止中でない")
+    # 全体を止めない範囲の理由（AWS の起動だけの止まり）は、停止中と数えない。
+    _engine(world.repo, "CLOUD_BUDGET")
+    refused("全体の停止中でない")
+    state.write_text("{", encoding="utf-8")
+    refused("状態を読めない")
+    state.unlink()
+    refused("状態を読めない")
+    _engine(world.repo, "HUMAN_PAUSE")
+    assert world.run("compare", "--s3-file", s3) == 0
+
+
+def test_an_unexpected_exception_shows_only_its_type(
+    world: World, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def explode(data: bytes) -> None:
+        raise RuntimeError(data.decode())
+
+    monkeypatch.setattr(tool, "parse_trial_ledger_bytes", explode)
+    assert world.run("compare", "--s3-file", world.s3(TWO)) == 2
+    shown = capsys.readouterr()
+    assert shown.err == "エラー: 想定外の例外で止めた（RuntimeError）\n"
+    _no_rows(shown.out)
 
 
 def test_missing_inputs_are_errors(world: World, capsys: pytest.CaptureFixture[str]) -> None:
@@ -166,10 +235,12 @@ def test_missing_inputs_are_errors(world: World, capsys: pytest.CaptureFixture[s
     assert world.run("compare", "--s3-file", world.outside / "none.jsonl") == 2
     assert world.run("compare", "--s3-file", inside) == 2
     assert "リポジトリの外" in capsys.readouterr().err
-    assert world.run("compare", "--s3-file", good, "--exec-worktree", world.outside) == 2
     git(world.repo, "remote", "set-url", "origin", str(world.outside / "gone.git"))
     assert world.run("compare", "--s3-file", good) == 2
     assert "git fetch に失敗した" in capsys.readouterr().err
+    git(world.repo, "worktree", "remove", "--force", str(world.executing))
+    assert world.run("compare", "--s3-file", good) == 2
+    assert "実行用の worktree が無い" in capsys.readouterr().err
 
 
 # --- patch -----------------------------------------------------------------------------
@@ -181,7 +252,8 @@ def test_the_patch_turns_main_into_the_s3_ledger(
 ) -> None:
     start, goal = trial_ledger(before), trial_ledger(before + 2)
     world.push_main(start) if start != TWO else None
-    (world.executing / tool.LEDGER).write_bytes(start)
+    git(world.executing, "fetch", "-q", "origin")
+    git(world.executing, "reset", "-q", "--keep", "origin/main")
     out = world.outside / "missing.patch"
     args = ("patch", "--s3-file", world.s3(goal), "--out", out)
     assert world.run(*args) == 0
@@ -288,7 +360,7 @@ def test_the_commands_use_the_declared_bucket_and_run_nothing(
     assert len(_blocks(shown)) == 4
     # zsh に貼ると落ちるので、命令の中に `#` のコメントを書かない。
     assert not [line for line in shown.splitlines() if line.lstrip().startswith("#")]
-    # 書き込みが止まったことの確かめは、物があれば必ず断られる条件つきだけで行う。
+    # 書き込みが止まったかどうかは、物があれば必ず断られる条件つきだけで確かめる。
     puts = [part for part in shown.split("aws s3api ") if part.startswith("put-object")]
     assert len(puts) == 1
     assert "--if-none-match '*'" in puts[0]
@@ -334,7 +406,3 @@ def test_no_commands_are_shown_after_the_switch(
     declared.write_text("schema_version: 1\nstore: local\ns3: null\n", encoding="utf-8")
     assert world.run("commands") == 2
     assert "もう手元のファイル" in capsys.readouterr().err
-
-
-def test_the_worktree_path_matches_the_research_engine() -> None:
-    assert EXEC_WORKTREE == tool.EXEC_WORKTREE

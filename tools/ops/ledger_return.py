@@ -6,7 +6,8 @@
 
 - 台帳の保存先（S3）の最新を、人間が下ろしたファイル
 - `origin/main` の `research/trial_ledger.jsonl`
-- 実行用の worktree（`.claude/worktrees/runner-exec`）の `research/trial_ledger.jsonl`
+- 実行用の worktree（`.claude/worktrees/runner-exec`）の `research/trial_ledger.jsonl`。コミットして
+  いない変更があれば（`HEAD` の版と違えば）、同じとは読まない
 
 部分命令（使う順）::
 
@@ -21,8 +22,12 @@
 - ``recheck``: 書き込みを止めた後に下ろし直したファイルが、前のファイルと同じで、3 つが今も同じかを
   確かめる。
 
+``commands`` のほかは、比べる前に、Voyager Research Engine が全体の停止中で、1 歩が実行中でない
+ことを確かめる。違うか、確かめられなければ、比べずに止める（終了コード 2）。
+
 終了コード: 0 = 3 つが同じ（``commands``・``patch`` は、出せた・書けた）、1 = 同じでない（宣言を
-変えてはならない）、2 = 引数か前提の誤り（ファイルが無い、git の失敗など）。
+変えてはならない）、2 = 引数か前提の誤り（ファイルが無い、停止中でない、git の失敗、
+想定外の例外など）。
 
 **AWS を呼ばない。** リポジトリの中のファイルを書き換えない（git の `origin/main` の参照だけは、
 古い版と比べないように取り直す）。台帳の行の中身は画面に出さない（行数・バイト数・SHA-256 だけ）。
@@ -33,6 +38,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import shlex
 import subprocess
 import sys
@@ -47,12 +53,13 @@ from odyssey_fx.app.config.loader import ConfigError
 from odyssey_fx.app.config.trial_ledger_store import load_trial_ledger_store
 from odyssey_fx.evaluation.adapters.fs_store import parse_trial_ledger_bytes
 from odyssey_fx.evaluation.application.ports import TrialLedgerReadFailure
+from tools.ops.research_runner.cli import EXEC_WORKTREE
+from tools.ops.research_runner.runner import Paths
+from tools.ops.research_runner.state import GlobalPhase, StateStore
 
 LEDGER: Final = "research/trial_ledger.jsonl"
 #: 台帳の保存先の物の名前（D37 第5.4.1節）。
 KEY: Final = "trial_ledger.jsonl"
-#: 実行用の worktree（`tools/ops/research_runner/cli.py` の `EXEC_WORKTREE` と同じ。テストで照合）。
-EXEC_WORKTREE: Final = Path(".claude/worktrees/runner-exec")
 #: 下ろしたファイルと差分のファイルの保存先の既定（リポジトリの外）。
 DEFAULT_FOLDER: Final = "odyssey_ledger_return"
 #: 書き込みを止めるために、バケットの決まりに足す文の名前。
@@ -81,6 +88,7 @@ class Verdict(Enum):
 
     SAME = "同じ"
     S3_LONGER = "S3 が長い（origin/main に行が足りない）"
+    UNCOMMITTED = "実行用の worktree にコミットしていない変更がある（止める）"
     EXEC_BEHIND = "実行用の worktree が古い（S3 と origin/main は同じ）"
     STOP = "止める（人間に知らせる）"
 
@@ -129,8 +137,11 @@ def _describe(name: str, s3: bytes, other: bytes, found: Relation) -> str:
     return f"{name}: S3 より {lines} 行多い"
 
 
-def compare(s3: bytes, main: bytes, executing: bytes) -> Comparison:
-    """S3 の最新・`origin/main`・実行用の worktree の 3 つを比べる（D71 第3.2節の手順 2・3）。"""
+def compare(s3: bytes, main: bytes, executing: bytes, exec_head: bytes) -> Comparison:
+    """S3 の最新・`origin/main`・実行用の worktree の 3 つを比べる（D71 第3.2節の手順 2・3）。
+
+    `exec_head` は実行用の worktree の `HEAD` の版。ファイルと違えば、コミットしていない変更がある。
+    """
     defect = read_defect(s3)
     if defect is not None:
         return Comparison(Verdict.STOP, (f"S3: 読込の検査に通らない: {defect}",))
@@ -141,6 +152,8 @@ def compare(s3: bytes, main: bytes, executing: bytes) -> Comparison:
     )
     if {to_main, to_exec} & {Relation.S3_SHORTER, Relation.DIVERGED}:
         verdict = Verdict.STOP
+    elif executing != exec_head:
+        verdict = Verdict.UNCOMMITTED
     elif to_main is Relation.S3_LONGER:
         verdict = Verdict.S3_LONGER
     elif to_exec is Relation.S3_LONGER:
@@ -155,6 +168,10 @@ _NEXT: Final = {
     Verdict.S3_LONGER: (
         "宣言を変えてはいけません。次は、patch で差分のファイルを作り、足りない行を足すだけの PR を"
         "main に入れてから、比べ直します。"
+    ),
+    Verdict.UNCOMMITTED: (
+        "宣言を変えてはいけません。何も変えずに止めて、人間に知らせてください。コミットしていない変更を"
+        "ツールの外で直してから、比べ直します（このツールは worktree を変えません）。"
     ),
     Verdict.EXEC_BEHIND: (
         "宣言を変えてはいけません。次は、実行用の worktree を origin/main まで早送りしてから、"
@@ -211,15 +228,39 @@ class Ledgers:
     s3: bytes
     main: bytes
     executing: bytes
+    #: 実行用の worktree の `HEAD` の版。
+    exec_head: bytes
     main_commit: str
-    #: 実行用の worktree のファイルに、まだコミットしていない変更があるか。
-    uncommitted: bool
+
+    def compared(self) -> Comparison:
+        return compare(self.s3, self.main, self.executing, self.exec_head)
 
 
-def read_ledgers(repo: Path, s3_file: Path, exec_worktree: Path | None) -> Ledgers:
+def require_paused(root: Path) -> None:
+    """Voyager Research Engine が全体の停止中で、1 歩が実行中でないことを確かめる。
+
+    状態が無い・読めないときも、確かめられないので止める。停止の理由や状態の中身は出さない。
+    """
+    paths = Paths(repo=root, exec_worktree=root / EXEC_WORKTREE, snapshots=root)
+    try:
+        state = StateStore(paths.state_dir).load_global()
+    except (OSError, ValueError, TypeError, AttributeError, KeyError):
+        state = None
+    if state is None:
+        raise InputError("Voyager Research Engine の状態を読めない（停止中か確かめられない）")
+    if state.phase is not GlobalPhase.G1:
+        raise InputError("Voyager Research Engine が全体の停止中でない（人間が止めてから比べる）")
+    if os.path.lexists(paths.lock_path):
+        raise InputError(
+            "Voyager Research Engine の 1 歩が実行中（step.lock がある）。終わってから比べ直す"
+        )
+
+
+def read_ledgers(repo: Path, s3_file: Path) -> Ledgers:
     roots = worktrees(repo)
+    require_paused(roots[0])
     s3 = _read(_outside(s3_file, roots), "下ろした S3 の台帳")
-    executing_root = roots[0] / EXEC_WORKTREE if exec_worktree is None else exec_worktree
+    executing_root = roots[0] / EXEC_WORKTREE
     if executing_root.resolve() not in roots:
         raise InputError(f"実行用の worktree が無い: {executing_root}")
     executing = _read(executing_root / LEDGER, "実行用の worktree の台帳")
@@ -230,8 +271,8 @@ def read_ledgers(repo: Path, s3_file: Path, exec_worktree: Path | None) -> Ledge
         s3=s3,
         main=_git(repo, "cat-file", "blob", f"{commit}:{LEDGER}"),
         executing=executing,
+        exec_head=_git(executing_root, "cat-file", "blob", f"HEAD:{LEDGER}"),
         main_commit=commit,
-        uncommitted=_git(executing_root, "cat-file", "blob", f"HEAD:{LEDGER}") != executing,
     )
 
 
@@ -246,8 +287,7 @@ def _report(ledgers: Ledgers, compared: Comparison) -> None:
     print(_sizes("S3 の最新（下ろしたファイル）", ledgers.s3))
     print(_sizes(f"origin/main（{ledgers.main_commit[:12]}）", ledgers.main))
     print(_sizes("実行用の worktree", ledgers.executing))
-    if ledgers.uncommitted:
-        print("  実行用の worktree の台帳には、まだコミットしていない変更がある")
+    print(_sizes("実行用の worktree の HEAD の版", ledgers.exec_head))
     for message in compared.messages:
         print(f"- {message}")
     print(f"結果: {compared.verdict.value}")
@@ -322,7 +362,7 @@ def _change_policy(bucket: str, program: str, after: str, check: str) -> str:
   aws s3api put-bucket-policy --bucket {bucket} --policy file://{after}
   {get} > {after}.now
   jq -e '{check}' {after}.now > /dev/null
-  echo '変えた' )"""
+  echo "変えた: $(TZ=Asia/Tokyo date '+%Y-%m-%d %H:%M:%S') JST" )"""
 
 
 def aws_commands(bucket: str, profile: str | None, folder: Path) -> str:
@@ -345,8 +385,10 @@ def aws_commands(bucket: str, profile: str | None, folder: Path) -> str:
     )
     return f"""試行台帳の正本を手元に戻す前に、人間が実行する命令（D71 第3.2節）。
 
-前提（人間が確かめる）: Voyager Research Engine が全体の停止中。探索の実行が Mac にも AWS にも
-0 本。AWS の計算機が 0 台。1 つでも違えば始めない。どの段でも、失敗したら先へ進まない。
+前提（人間が確かめる）: Voyager Research Engine が全体の停止中で、1 歩が実行中でない。探索の
+実行が Mac にも AWS にも 0 本。AWS の計算機が 0 台。実行記録の PR が 0 件。1 つでも違えば始めない。
+このうちツールが比べる前に確かめるのは、全体の停止中と、1 歩が実行中でないことだけ。
+どの段でも、失敗したら先へ進まない。
 
 ■ 1. 台帳の最新を下ろす（この Mac のターミナル）
 
@@ -360,7 +402,7 @@ def aws_commands(bucket: str, profile: str | None, folder: Path) -> str:
 ■ 2. 台帳の保存先への書き込みを止める（管理者の AWS CloudShell）
 
 今のバケットの決まりを残したまま、書き込みを断る文を 1 つ足す。管理者の書き込みも断る。最初の行に
-管理者の ARN が、最後に「変えた」が出れば成功。
+管理者の ARN が、最後に「変えた」と時刻が出れば成功。時刻は、書き込みを止めた時刻として記録する。
 
 {block}
 
@@ -373,6 +415,9 @@ AccessDenied と出れば、止まっている。PreconditionFailed なら、ま
 一度実行する）。「物が無いときだけ書く」という条件つきなので、どちらのときも台帳は変わらない。
 それ以外の結果（成功を含む）なら、止めて知らせる。
 
+台帳のバケットの決まりを持つ CloudFormation のスタックを更新すると、2 で足した文が消えるおそれが
+ある（未確認）。更新した後は、この 3 をやり直して、文が効いているかを確認する。
+
 ■ 4. 台帳の最新を下ろし直す（この Mac のターミナル。3 で AccessDenied を見た後）
 
 {_download(bucket, profile, second)}
@@ -380,6 +425,8 @@ AccessDenied と出れば、止まっている。PreconditionFailed なら、ま
 続けて、変わっていないことを確かめる。「結果: 同じ」なら、試行台帳の宣言の PR を merge してよい。
 
 {tool} recheck --first {shlex.quote(str(first))} --s3-file {shlex.quote(str(second))}
+
+この出力（行数・バイト数・SHA-256・結果）と、2 の時刻を、試行台帳の宣言の PR の本文に写す。
 
 ■ 元に戻すとき（管理者の AWS CloudShell）
 
@@ -402,8 +449,8 @@ def _commands(args: argparse.Namespace) -> int:
 
 
 def _compare(args: argparse.Namespace) -> int:
-    ledgers = read_ledgers(args.repo, args.s3_file, args.exec_worktree)
-    compared = compare(ledgers.s3, ledgers.main, ledgers.executing)
+    ledgers = read_ledgers(args.repo, args.s3_file)
+    compared = ledgers.compared()
     _report(ledgers, compared)
     print(_NEXT[compared.verdict])
     return EXIT_OK if compared.verdict is Verdict.SAME else EXIT_NOT_SAME
@@ -411,8 +458,8 @@ def _compare(args: argparse.Namespace) -> int:
 
 def _patch(args: argparse.Namespace) -> int:
     out = _outside(args.out, worktrees(args.repo))
-    ledgers = read_ledgers(args.repo, args.s3_file, args.exec_worktree)
-    compared = compare(ledgers.s3, ledgers.main, ledgers.executing)
+    ledgers = read_ledgers(args.repo, args.s3_file)
+    compared = ledgers.compared()
     _report(ledgers, compared)
     if compared.verdict is not Verdict.S3_LONGER:
         print("差分のファイルは書いていません（書くのは、S3 が長いときだけです）。")
@@ -427,19 +474,23 @@ def _patch(args: argparse.Namespace) -> int:
     except OSError as exc:
         raise InputError(f"差分のファイルを書けない: {out}（{exc.strerror}）") from None
     print(f"差分のファイルを書いた: {out}（台帳の行が入っているので、中身を開かない）")
+    print("次は、人間の go の後に、司令塔が足りない行を足すだけの PR を作る。")
     print(f"当て方: origin/main から作った worktree で git apply {shlex.quote(str(out))}")
     print(f"当てた後の {LEDGER} の SHA-256 は {hashlib.sha256(ledgers.s3).hexdigest()} になる。")
+    print(
+        "PR は、いつものレビューと CI の台帳の検査（追記だけ）を通し、人間の答えの後に merge する。"
+    )
     return EXIT_OK
 
 
 def _recheck(args: argparse.Namespace) -> int:
     first_file = _outside(args.first, worktrees(args.repo))
-    ledgers = read_ledgers(args.repo, args.s3_file, args.exec_worktree)
+    ledgers = read_ledgers(args.repo, args.s3_file)
     first = _read(first_file, "前に下ろした S3 の台帳")
     if args.s3_file.expanduser().samefile(first_file):
         raise InputError("前のファイルと同じファイルを指している（下ろし直したファイルを指定する）")
     print(_sizes("S3（書き込みを止める前に下ろしたファイル）", first))
-    compared = compare(ledgers.s3, ledgers.main, ledgers.executing)
+    compared = ledgers.compared()
     if ledgers.s3 != first:
         changed = "S3 の台帳が、書き込みを止める前に下ろしたファイルから変わっている"
         compared = Comparison(Verdict.STOP, (changed, *compared.messages))
@@ -478,9 +529,6 @@ def _parser() -> argparse.ArgumentParser:
     rechecked.set_defaults(run=_recheck)
     for command in (compared, patched, rechecked):
         command.add_argument("--s3-file", type=Path, required=True, help="下ろした S3 の台帳の最新")
-        command.add_argument(
-            "--exec-worktree", type=Path, help=f"実行用の worktree（既定 {EXEC_WORKTREE}）"
-        )
     return parser
 
 
@@ -490,6 +538,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         code: int = args.run(args)
     except (InputError, ConfigError) as exc:
         print(f"エラー: {exc}", file=sys.stderr)
+        return EXIT_INPUT
+    except Exception as exc:  # noqa: BLE001 - 例外の文は台帳の値を含みうるので、型の名前だけを出す
+        print(f"エラー: 想定外の例外で止めた（{type(exc).__name__}）", file=sys.stderr)
         return EXIT_INPUT
     return code
 
