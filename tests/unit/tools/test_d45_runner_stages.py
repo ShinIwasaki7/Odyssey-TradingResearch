@@ -435,6 +435,83 @@ def test_a_stage_over_twice_the_estimate_is_stopped_and_its_work_folder_is_clean
     _untouched(rig)
 
 
+@pytest.mark.parametrize("code", [0, 2, -9])
+def test_a_child_left_after_the_parent_ended_is_stopped_at_the_limit(rig: Rig, code: int) -> None:
+    """段のコマンドの親だけが終わり、同じ組の子が残った: 終了コードがあっても時間の上限を見て、
+    超えたら止める。組が消えるまで枠を返さず、消えてから決着と片づけをする。"""
+    _put_card(rig, CARD_ID, reasons=(None,))
+    rig.step()
+    pid = _spawned(rig, "run-stage")[0]["pid"]
+    work = rig.paths.version_dir(EXPERIMENT, 1) / "stages" / ".work-abc"
+    work.mkdir(parents=True)
+    rig.procs.orphans.add(pid)
+    if code == 0:
+        _finish_stage(rig, 0)
+    else:
+        rig.procs.finish("run-stage", code)
+    rig.step()
+    assert not rig.procs.signals  # 上限の前は止めない
+    assert rig.card(CARD_ID)["procs"]["stage"]["slots"] == 1 and _settled(rig) == [(None, None)]
+    rig.step(minutes=2 * stage_estimate_seconds(1) / 60)
+    assert (pid, signal.SIGTERM) in rig.procs.signals
+    rig.step()
+    assert work.is_dir() and _settled(rig) == [(None, None)]  # 組が消えるまで待つ
+    assert rig.procs.signals.count((pid, signal.SIGTERM)) == 1
+    rig.procs.orphans.clear()
+    rig.step()
+    assert _settled(rig) == [("result", None) if code == 0 else ("unavailable", "TOOL_FAILED")]
+    assert not work.exists() and len(_spawned(rig, "write-stage-table")) == 1
+    reason = StageStore(rig.paths.state_dir / "stages").streak().reason
+    assert reason == (None if code == 0 else "時間の上限を超えた")
+    _untouched(rig)
+
+
+@pytest.mark.parametrize("kind", ["write-stage-table", "report"])
+def test_a_child_left_by_the_table_or_the_report_is_stopped_at_the_limit(
+    rig: Rig, kind: str
+) -> None:
+    """表とレポートの作り直し（上限 2 時間）も、子だけが残った時に止める。"""
+    _put_card(rig, CARD_ID, reasons=("STAGE_SAME_AS_OTHER",))
+    rig.step()
+    if kind == "report":
+        rig.procs.finish("write-stage-table", 0)
+        rig.step()
+    pid = _spawned(rig, kind)[0]["pid"]
+    rig.procs.orphans.add(pid)
+    rig.procs.finish(kind, 1)
+    rig.step(minutes=60)
+    assert not rig.procs.signals and _phase(rig) == "CT"
+    rig.step(minutes=61)
+    assert (pid, signal.SIGTERM) in rig.procs.signals and _phase(rig) == "CT"
+    rig.procs.orphans.clear()
+    rig.step()
+    assert _phase(rig) == "C7"
+    _untouched(rig)
+
+
+def test_ending_the_card_waits_for_a_child_left_by_the_stage(rig: Rig) -> None:
+    """親が終わって子だけが残った段のカードを終える: 子の組にも合図を送り、消えるまで終えない。"""
+    _put_card(rig, CARD_ID, reasons=(None,))
+    rig.step()
+    pid = _spawned(rig, "run-stage")[0]["pid"]
+    rig.procs.orphans.add(pid)
+    rig.procs.finish("run-stage", -9)
+    runner = rig.runner()
+    store = StateStore(rig.paths.state_dir)
+    card, state = store.load_card(CARD_ID), store.load_global()
+    assert state is not None
+    ctx = runner_module._Context(state, {CARD_ID: card}, rig.clock.now(), rig.world.main)
+    assert runner._keeps_phase(ctx, card)  # 子が残る間は、理由が足されても段を変えない
+    assert runner._begin_end(ctx, card, "HUMAN_ENDED")
+    store.save_card(card)
+    assert (pid, signal.SIGTERM) in rig.procs.signals
+    rig.step()
+    assert _phase(rig) == "CT" and "stage" in rig.card(CARD_ID)["procs"]
+    rig.procs.orphans.clear()
+    rig.step()
+    assert _phase(rig) == "C14"
+
+
 def test_a_locked_first_version_waits_without_counting_or_cleaning(rig: Rig) -> None:
     """最初の版のロックをほかの処理が持っている（終了コード 3）: 失敗に数えず、待って起動し直す。"""
     _put_card(rig, CARD_ID, reasons=(None,))

@@ -2032,7 +2032,7 @@ class Runner:
             )
         if phase is CardPhase.CT:
             return any(
-                self._proc_exit(ctx, proc) is None and self._proc_alive(ctx, proc)
+                self._stage_group_left(ctx, proc)
                 for name, proc in card.procs.items()
                 if name in _STAGE_PROCS
             )
@@ -4044,16 +4044,19 @@ class Runner:
         proc["stopping_since"] = format_time(ctx.now)
         ctx.notes.append(f"{card.card_id}: 段の比較の処理が時間の上限を超えたので止めた")
 
-    def _stage_proc_running(self, ctx: _Context, card: CardState, proc: dict[str, Any]) -> bool:
-        """処理か、その組の子が残っているか（残っていれば時間の上限も見る）。"""
+    def _stage_group_left(self, ctx: _Context, proc: dict[str, Any]) -> bool:
+        """段の比較の処理か、その組の子が残っているか。親が終了コードを書いた後も、子が残る間は真。"""
         pid = self._proc_pid(proc)
-        code = self._proc_exit(ctx, proc)
+        alive = self._proc_alive(ctx, proc)  # 自分の子なら、終わったプロセスを回収する
         if pid is None:
-            running = code is None and self._proc_alive(ctx, proc)
-        else:
-            self._proc_alive(ctx, proc)  # 自分の子なら、終わったプロセスを回収する
-            running = self.ports.procs.group_alive(pid)
-        if running and code is None:
+            return alive and self._proc_exit(ctx, proc) is None
+        return self.ports.procs.group_alive(pid)
+
+    def _stage_proc_running(self, ctx: _Context, card: CardState, proc: dict[str, Any]) -> bool:
+        """`_stage_group_left` と同じ。残っていれば、親の終了コードの有無によらず時間の上限を見る
+        （子だけが残って、枠を持ち続けないように）。"""
+        running = self._stage_group_left(ctx, proc)
+        if running:
             self._stage_over_limit(ctx, card, proc, int(proc["limit_seconds"]))
         return running
 
@@ -6022,11 +6025,17 @@ class Runner:
                 groups.append(pid)
         return groups
 
+    def _stage_groups_left(self, card: CardState) -> set[int]:
+        """段の比較の処理の組のうち、先頭か子が残っている物（D45 §22）。"""
+        pids = [self._proc_pid(card.procs[name]) for name in _STAGE_PROCS if name in card.procs]
+        return {pid for pid in pids if pid is not None and self.ports.procs.group_alive(pid)}
+
     def _terminate(self, card: CardState) -> None:
         """プロセスの組に `SIGTERM` の後に `SIGCONT` を送る（止まっている組も終わる。
         仮置き 35）。"""
+        left = self._stage_groups_left(card)
         for group in self._groups(card):
-            if self.ports.procs.alive(group):
+            if self.ports.procs.alive(group) or group in left:
                 self.ports.procs.signal_group(group, signal.SIGTERM)
                 self.ports.procs.signal_group(group, signal.SIGCONT)
         if self._aws(card):
@@ -6042,6 +6051,8 @@ class Runner:
         再現の終わりに、書けずに残った物が無い）。"""
         if any(self.ports.procs.alive(group) for group in self._groups(card)):
             return  # 終わったことを確かめられるまで C13 のまま
+        if self._stage_groups_left(card):
+            return  # 段の比較の処理の子が残っている間も待つ（枠を返さない）
         if self._aws(card) and not self._cloud_end(card):
             return  # 計算機を消し終えるまで（e10。届かなければ次の 1 歩でやり直す）
         if isinstance(card.procs.get("worker"), dict):
