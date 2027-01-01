@@ -124,7 +124,7 @@ def _list(args: argparse.Namespace) -> int:
         at_main = _readable_by_claude(plan, args, _rules_at_main(args.repo_root))
     except SealedImageError as error:
         print(f"main の設定では確かめられない: {error}")
-    readable = _where_readable(local, at_main or [])
+    readable = _where_readable(local, at_main)
     print(f"入れる物のうち、Claude に読ませない設定に無い物: {len(readable)} 件")
     for line in readable:
         print(f"  {line}")
@@ -150,12 +150,17 @@ def _rules_at_main(repo: Path) -> DenyRules:
     return parse_deny_rules(settings_at_main(repo), f"main の {SETTINGS_PATH}")
 
 
-def _where_readable(local: Sequence[str], at_main: Sequence[str]) -> list[str]:
-    """断られていない物の名前と、手元と main のどちらの設定に無いか。"""
+def _where_readable(local: Sequence[str], at_main: Sequence[str] | None) -> list[str]:
+    """断られていない物の名前と、どちらの設定に無いか（`None` は、main を読めなかった）。"""
+
+    def state(name: str, missing: Sequence[str] | None) -> str:
+        if missing is None:
+            return "確かめられない"
+        return "無い" if name in missing else "ある"
+
     return [
-        f"{name}（手元の設定: {'無い' if name in local else 'ある'}、"
-        f"main の設定: {'無い' if name in at_main else 'ある'}）"
-        for name in sorted({*local, *at_main})
+        f"{name}（手元の設定: {state(name, local)}、main の設定: {state(name, at_main)}）"
+        for name in sorted({*local, *(at_main or ())})
     ]
 
 

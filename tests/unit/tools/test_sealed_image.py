@@ -432,6 +432,27 @@ def test_a_row_that_is_only_here_or_only_on_main_is_not_enough(
     assert world.run("copy") == 0
 
 
+def test_an_unreadable_main_is_never_shown_as_denied(
+    world: _World, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """手元に無い物があり、main も読めないとき、main の設定に「ある」と出さない。"""
+    _write_settings(world, *LEAKS[:1])
+    world.main_settings = None
+    capsys.readouterr()
+    assert world.run("list") == 1
+    printed = capsys.readouterr().out
+    assert "main の設定では確かめられない: 人工の取得の失敗" in printed
+    assert "data/new_store（手元の設定: 無い、main の設定: 確かめられない）" in printed
+    assert "main の設定: ある" not in printed
+    payload = _listed(world, tmp_path)
+    assert payload["readable_by_claude"] == ["data/new_store"]
+    assert payload["readable_by_claude_at_main"] is None
+    capsys.readouterr()
+    assert world.run("copy") == 2
+    assert "main の設定: ある" not in capsys.readouterr().err
+    assert list(world.mount.iterdir()) == []
+
+
 def test_the_settings_of_main_are_fetched_from_origin(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
