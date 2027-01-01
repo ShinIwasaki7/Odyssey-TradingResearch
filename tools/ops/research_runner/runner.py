@@ -595,6 +595,9 @@ _MERGE_KINDS: Final = frozenset({"prereg", "report", "done", "final"})
 #: 分析役の止まりで受け取った足りない部品の文の記録（カードの `checks` の鍵。問い直しで同じ行を
 #: 出すため。D49 実装 PR 2 の選択 3）。古い状態に無くても読める（無ければ文の行を出さない）。
 _MISSING_COMPONENT_CHECK: Final = "missing_component"
+#: 退けた変更の提案と止まった理由の識別子の記録（カードの `checks` の鍵。`change` は base64。T40 の
+#: 分析役に渡す。D25 §4.7）。古い状態に無くても読める（無ければ渡さない）。
+_REJECTED_CHANGE_CHECK: Final = "rejected_change"
 JST: Final = ZoneInfo("Asia/Tokyo")
 RUNNER_BY: Final = "research_runner"
 #: 最終検証の終了コード（D09 §9.10.6）: 状態 A（消費の行が無い）、B（ロックが残る）、C（消費の後）。
@@ -2300,7 +2303,13 @@ class Runner:
                 return False
             if identifier == "AMBIGUOUS_RULE" and card.return_phase != CardPhase.C7.name:
                 return False  # 分析・改善の段で止まったときだけ選べる
-            card.redo_note = f"{identifier}: 前の変更の提案は規則で決められなかった"
+            rejected = card.checks.get(_REJECTED_CHANGE_CHECK)
+            if isinstance(rejected, dict) and rejected.get("reason") == identifier:
+                card.redo_note = f"{identifier}: 前の変更の提案は規則で決められなかった"
+            else:
+                # この止まりで退けた提案が無い（前の止まりの提案を渡さない）。
+                card.checks.pop(_REJECTED_CHANGE_CHECK, None)
+                card.redo_note = identifier
             self._discard_worker(card)
             card.checks.pop("pending_change", None)
             self._release_card(ctx, card, identifier, to=CardPhase.C7.name)
@@ -5109,7 +5118,12 @@ class Runner:
             # 分析役を起動し直さずに同じ提案から続ける。
             self._improve(ctx, card, base64.b64decode(pending))
             return
-        extra = {"note": card.redo_note} if card.redo_note else None
+        extra: dict[str, str] = {"note": card.redo_note} if card.redo_note else {}
+        rejected = card.checks.get(_REJECTED_CHANGE_CHECK)
+        if card.redo_note and isinstance(rejected, dict):
+            # 退けた変更の提案と止まった理由の識別子（T40。D25 §4.7）。
+            extra["rejected_change"] = str(rejected["change"])
+            extra["rejected_reason"] = str(rejected["reason"])
         poll = self._worker(ctx, card, "analyst_change", extra)
         if poll is None:
             return
@@ -5117,7 +5131,9 @@ class Runner:
             self._worker_failed(ctx, card, "analyst_change")
             return
         if poll.status is WorkerStatus.REJECTED:
-            self._stop_card(ctx, card, poll.reason or "CHANGE_OUT_OF_RULES")
+            self._reject_change(
+                ctx, card, poll.rejected_change, poll.reason or "CHANGE_OUT_OF_RULES"
+            )
             return
         output = poll.output
         if not isinstance(output, ChangeOutput):
@@ -5125,6 +5141,7 @@ class Runner:
             return
         card.retries.pop("worker:analyst_change", None)
         card.redo_note = None
+        card.checks.pop(_REJECTED_CHANGE_CHECK, None)
         card.report.setdefault("memos", {})[str(card.version)] = {
             "path": output.memo_path,
             "sha256": output.memo_sha256,
@@ -5136,9 +5153,10 @@ class Runner:
                 card.checks[_MISSING_COMPONENT_CHECK] = output.missing_component
             else:
                 card.checks.pop(_MISSING_COMPONENT_CHECK, None)
-            self._stop_card(
+            self._reject_change(
                 ctx,
                 card,
+                output.raw,
                 "AMBIGUOUS_RULE",
                 output.reason or "",
                 appendix=missing_component_lines(output.reason or "", output.missing_component),
@@ -5146,15 +5164,40 @@ class Runner:
             return
         if output.decision == "FINISH":
             if card.version < 2:
-                self._stop_card(ctx, card, "CHANGE_OUT_OF_RULES", "「終える」は版 2 の後から")
+                self._reject_change(
+                    ctx, card, output.raw, "CHANGE_OUT_OF_RULES", "「終える」は版 2 の後から"
+                )
                 return
             card.phase = CardPhase.C8.name
             return
         if card.version >= 3:
-            self._stop_card(ctx, card, "CHANGE_OUT_OF_RULES", "版 3 の後は改善しない（決定 103）")
+            self._reject_change(
+                ctx, card, output.raw, "CHANGE_OUT_OF_RULES", "版 3 の後は改善しない（決定 103）"
+            )
             return
         card.checks["pending_change"] = base64.b64encode(output.raw).decode("ascii")
         self._improve(ctx, card, output.raw)
+
+    def _reject_change(
+        self,
+        ctx: _Context,
+        card: CardState,
+        raw_change: bytes | None,
+        identifier: str,
+        detail: str = "",
+        *,
+        appendix: Sequence[str] = (),
+    ) -> None:
+        """変更の提案を退けて止める。提案と理由の識別子をカードの状態に残し、答え「別の変更を
+        選ぶ」（T40）で起動し直す分析役の入力用ディレクトリに入れる（D25 §4.7）。"""
+        if raw_change:
+            card.checks[_REJECTED_CHANGE_CHECK] = {
+                "change": base64.b64encode(raw_change).decode("ascii"),
+                "reason": identifier,
+            }
+        else:
+            card.checks.pop(_REJECTED_CHANGE_CHECK, None)
+        self._stop_card(ctx, card, identifier, detail, appendix=appendix)
 
     def _improve(self, ctx: _Context, card: CardState, raw_change: bytes) -> None:
         """段 6: 変更の提案を検査し、改善後の事前登録の定型 PR を作る（T17・T18）。
@@ -5179,14 +5222,16 @@ class Runner:
             identifier = screened.reason or "CHANGE_OUT_OF_RULES"
             if identifier == "CHANGE_PREREG_REJECTED":
                 self._count_failure(ctx, FAIL_PREREG)
-            self._stop_card(ctx, card, identifier)
+            self._reject_change(ctx, card, raw_change, identifier)
             return
         try:
             checks = self.ports.evaluation.prepare(self.paths.exec_worktree, screened.verification)
         except PrepareFailed:
             card.checks.pop("pending_change", None)
             self._count_failure(ctx, FAIL_PREREG)
-            self._stop_card(ctx, card, "CHANGE_PREREG_REJECTED", "準備の検査に通らない")
+            self._reject_change(
+                ctx, card, raw_change, "CHANGE_PREREG_REJECTED", "準備の検査に通らない"
+            )
             return
         except ToolFailure as exc:
             self._tool_failure(ctx, card, str(exc))

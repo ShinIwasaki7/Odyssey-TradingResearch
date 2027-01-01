@@ -598,6 +598,9 @@ class WorkerPoll:
     status: WorkerStatus
     output: WorkerOutput | None = None
     reason: str | None = None
+    #: 規則の外で退けた変更の提案（`REJECTED` の段 5 の分析役だけ。次の分析役に渡す。D25 §4.7 の
+    #: T40）。
+    rejected_change: bytes | None = None
 
 
 class Workers(Protocol):

@@ -263,6 +263,9 @@ def test_the_design_sections_are_cut_at_the_next_heading() -> None:
         ("records/research/loops/other/x.yaml", "repo:research/loops/h-20261101-other/x.yaml"),
         ("records/console.log", f"runs:experiments/{EXPERIMENT}/v1/console.log"),
         ("ledger/review.jsonl", "repo:research/quality_access_log.jsonl"),
+        # 作った記録は、決まった名前と出どころの組だけ（D25 §4.7 の T40）。
+        ("records/rejected_change.yaml", "made:catalog"),
+        ("records/other.yaml", "made:rejected_change"),
     ],
 )
 def test_anything_outside_the_list_stops_before_copying(dest: str, origin: str, runs: Path) -> None:
@@ -489,6 +492,16 @@ def test_anything_but_a_summary_stops_before_copying_into_knowledge(
     with pytest.raises(BundleOutOfScope):
         write_bundle(bad, target=target, agent="ideator", definition=b"d\n")
     assert not target.exists()
+
+
+@pytest.mark.parametrize("role", ["analyst_report", "verifier"])
+def test_a_rejected_change_goes_only_to_the_change_analyst(role: str, runs: Path) -> None:
+    entry = Entry("records/rejected_change.yaml", "made:rejected_change", b"kept: 1\n")
+    change = _plan("analyst_change", runs)
+    check_plan(BundlePlan(change.scope, (*change.entries, entry)))
+    good = _plan(role, runs)
+    with pytest.raises(BundleOutOfScope, match="作った記録"):
+        check_plan(BundlePlan(good.scope, (*good.entries, entry)))
 
 
 @pytest.mark.parametrize("role", ["analyst_change", "analyst_report", "verifier"])
