@@ -163,10 +163,11 @@ def remaining_problems(repo: Path, engine: Engine) -> list[str]:
 
 
 def lost_versions(
-    repo: Path, engine: Engine, ledgers: Iterable[bytes], listed: Collection[str] = ()
+    repo: Path, engine: Engine, ledgers: Iterable[bytes], listed: Collection[str] | None = None
 ) -> list[str]:
     """正本が研究の保存先のカードと比較の基準の、実行した版のうち、版のディレクトリが `listed`
-    （バケットの一覧にある版のディレクトリの名前）にも手元にも無い物。
+    （バケットの一覧にある版のディレクトリの名前）にも手元にも無い物。`listed` を渡さなければ、
+    手元だけを見る。
 
     実行した版は、カードの状態の実行の記録（`executions`）か、試行台帳（`ledgers`。実験の名前と版の
     有無だけを見る）の行がある版。どちらにも無い版（事前登録だけの版など）は数えない。台帳が無い・
@@ -175,6 +176,7 @@ def lost_versions(
     tables = list(ledgers)
     if not tables:
         return ["試行台帳を読めないので、実行した版がそろっているかを確かめられない"]
+    where = "手元に無い" if listed is None else "S3 の一覧にも手元にも無い"
     problems: list[str] = []
     rows: set[tuple[str, int]] = set()
     for data in tables:
@@ -197,9 +199,9 @@ def lost_versions(
         except (TypeError, ValueError):
             problems.append(f"{card_id}: カードの状態の実行の記録の形が違う")
         problems += [
-            f"{card_id}: 実行した版のディレクトリが、S3 の一覧にも手元にも無い: {name}"
+            f"{card_id}: 実行した版のディレクトリが、{where}: {name}"
             for version in sorted(versions)
-            if (name := version_prefix(experiment, version)) not in listed
+            if (name := version_prefix(experiment, version)) not in (listed or ())
             and not (repo / name).is_dir()
         ]
     return problems

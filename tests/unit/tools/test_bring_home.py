@@ -562,7 +562,8 @@ def test_an_executed_version_that_is_nowhere_stops(
         code, text = world.call(*args)
         assert code == 1 and f"一覧にも手元にも無い: {name}" in text, text
     assert world.tree() == before
-    assert name in world.call("check")[1]
+    text = world.call("check")[1]  # バケットの一覧を見ないので、手元のことだけを書く
+    assert f"実行した版のディレクトリが、手元に無い: {name}" in text and "一覧にも" not in text
     (world.repo / name).mkdir(parents=True)  # 手元にあれば続ける
     assert world.restore()[0] == 0
     assert world.call("check")[0] == 0
