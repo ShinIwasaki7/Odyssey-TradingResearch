@@ -16,6 +16,7 @@ from typing import Any, Final
 
 import pytest
 
+from tests.fixtures.git_origin import publish_repo
 from tools.ops.sealed_image import cli
 from tools.ops.sealed_image.copying import RECORD_FILE, file_sha256, load_record
 from tools.ops.sealed_image.deny import load_deny_rules
@@ -664,18 +665,11 @@ def test_a_spread_version_is_linked_only_after_its_approval(
 
 
 def test_the_approval_is_read_from_the_commit(tmp_path: Path) -> None:
-    from tests.fixtures.git_origin import git
-
-    home = tmp_path / "githome"
-    home.mkdir()
     repo = tmp_path / "repo"
-    repo.mkdir()
-    _put(repo, "data/one.json", "committed")
-    git(repo, "init", "--quiet", home=home)
-    git(repo, "add", "-A", home=home)
-    git(repo, "commit", "--quiet", "-m", "one", home=home)
-    _put(repo, "data/one.json", "changed")
-    assert committed_file(repo, "data/one.json") == b"committed"
+    _put(repo, NEW_RECORD, "committed")
+    publish_repo(repo, tmp_path / "origin.git", home=tmp_path / "githome")
+    _put(repo, NEW_RECORD, "changed")
+    assert committed_file(repo, NEW_RECORD) == b"committed"
     assert committed_file(repo, "data/other.json") is None
 
 
