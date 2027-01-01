@@ -2960,7 +2960,15 @@ def _screening_lines(inputs: _Inputs) -> list[str]:
 
 def _diagnosis_lines(inputs: _Inputs) -> list[str]:
     if inputs.rejected:
-        return [_NOT_SEARCHED, *_screening_lines(inputs)]
+        # 棄却された版にも、取引の診断の小見出しと理由の 1 行を出す（D44 §6.2 の S0 × E10）。
+        return [
+            _NOT_SEARCHED,
+            "",
+            _TRADE_DIAGNOSTICS_HEADING,
+            "",
+            _TRADE_DIAGNOSTICS_REJECTED,
+            *_screening_lines(inputs),
+        ]
     lines = ["判定には使わない表示である（D09 §8・§7.10）。", ""]
     if inputs.stopped:
         lines.append(f"頑健性の表（fold 間のばらつき・近傍）: {_STOPPED}。頑健性の表は出さない。")
@@ -2984,7 +2992,7 @@ def _diagnosis_lines(inputs: _Inputs) -> list[str]:
     lines.extend(_selection_rows(inputs))
     lines.extend(["", _INDEPENDENT_RUN_NOTE])
     # 取引の診断は局面の小見出しの前に置く（D44 §6.1、見本 `D44_mockup/diagnostics_sample.html`）。
-    lines.extend(["", "### 取引の診断（判定に使わない）", ""])
+    lines.extend(["", _TRADE_DIAGNOSTICS_HEADING, ""])
     whole = inputs.whole
     candidate_ran = whole is None or whole.variants.candidate is not None
     lines.extend(_trade_diagnostics_lines(inputs, candidate_ran=candidate_ran))
@@ -3004,6 +3012,11 @@ def _diagnosis_lines(inputs: _Inputs) -> list[str]:
 
 # --- 順9 診断の小見出し「取引の診断」（D44 §3・§5.3・§6.1。実装 PR 1）--------------------------
 
+_TRADE_DIAGNOSTICS_HEADING: Final = "### 取引の診断（判定に使わない）"
+#: 事前検査で棄却された版の、取引の診断が無い理由（D44 §6.2）。
+_TRADE_DIAGNOSTICS_REJECTED: Final = (
+    "この版には取引の診断が無い（事前検査で棄却した版。探索を行っていない。D44 §6.2）"
+)
 #: 取引の診断の小見出しの定型の注記（D44 §5.1・§5.3、決定 D44-4）。
 _TRADE_DIAGNOSTICS_NOTE: Final = (
     "取引の診断は、負けた原因を切り分けて次の仮説を作る材料で、判定には使わない。表と決まりの値"
