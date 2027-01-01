@@ -153,7 +153,7 @@ uv run python -m tools.ops.mac_migration plan \
 2. リモートログインと「リモートユーザにフルディスクアクセスを許可」を入れ直す。
 3. 今の Mac から `rsync` で写す。一覧にある物を写し直したときは、7.4 の照合が合格するまでやり直す。
 4. 両方を切る。
-5. イメージを開き、7.5 の写した後の検査をもう一度実行する。終わったらイメージを閉じる。
+5. イメージを開き、7.5 の 4 の写した後の検査をもう一度実行する（`--after` に渡す一覧も、そこに書いたとおり）。終わったらイメージを閉じる。
 
 ### 7.4 照合する【人間か Claude・Mac Studio】
 
@@ -175,6 +175,8 @@ uv run python -m tools.ops.mac_migration compare --before $D/before.json --after
    ```
    uv run python -m tools.ops.mac_migration postcheck --before $D/before.json --after $D/after.json
    ```
+
+   **`--after` には、7.4 の照合が合格した方の一覧を渡す。** 写し直して `hash` をやり直したときは、別の名前になっている。
 
 5. イメージを閉じる。
 
