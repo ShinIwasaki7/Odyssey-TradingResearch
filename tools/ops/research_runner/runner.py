@@ -7982,7 +7982,9 @@ class Runner:
             return free >= DISK_FLOOR_BYTES
         card, kind = queue[0]
         extra = 0
-        if kind == "run":
+        if kind == "run" and self._place(ctx, card) != PLACE_AWS:
+            # 写しを取るのは Mac のカードだけ（D45 §18.5 の A3a-19。場所の記録を読めないカードは
+            # Mac の側に数える）。
             # 解除の検査は大きさを見るだけで起動しないので、「基準の実験を渡さずに起動する」の
             # 知らせの行は出さない（起動の段の同じ検査が出す。PR #517 の残りの小さい指摘）。
             copy = self._baseline_copy_plan(ctx, card, quiet=True)

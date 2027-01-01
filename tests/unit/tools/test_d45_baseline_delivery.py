@@ -71,7 +71,7 @@ from tools.ops.research_runner.cloud_tidy import (
     repro_runs_prefix,
     run_prefix,
 )
-from tools.ops.research_runner.compute import COMPUTE_PATH
+from tools.ops.research_runner.compute import COMPUTE_PATH, PLACE_AWS, PLACE_MAC, PlaceStore
 from tools.ops.research_runner.disk import BYTES_PER_TRIAL, is_run_id
 from tools.ops.research_runner.resources import DISK_FLOOR_BYTES
 from tools.ops.research_runner.runner import Runner, _Context
@@ -443,6 +443,33 @@ def test_the_disk_release_check_does_not_print_the_launch_without_baseline_line(
     assert [note for note in ctx.notes if "渡さずに起動する" in note] == [
         f"{CARD_ID}: 比較の基準の実験を渡さずに起動する（カードの実験設定を読めない（人工））"
     ]
+
+
+@pytest.mark.parametrize("place", [PLACE_MAC, PLACE_AWS])
+def test_the_disk_release_check_counts_the_copy_only_for_a_mac_card(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, place: str
+) -> None:
+    """ディスク不足の止まりの解除の検査は、先頭が Mac のカードのときだけ基準の写しの大きさを足す
+    （写しを取るのは Mac のカードだけ。D45 §18.5 の A3a-19）。"""
+    world, experiment = _baseline_world(tmp_path, place="aws")
+    PlaceStore(world.rig.paths.cloud_dir).fix(CARD_ID, place, format_time(world.rig.clock.now()))
+    runner = world.rig.runner()
+    card = CardState(card_id=CARD_ID, mouth="human", phase="C3", taken_at="t", experiment="x")
+    state = GlobalState(cards=[CARD_ID])
+    ctx = _Context(
+        state=state, cards={CARD_ID: card}, now=world.rig.clock.now(), origin=world.rig.world.main
+    )
+    copy = runner_module._BaselineCopy(experiment=experiment, runs=(), size=COPY_BYTES)
+    monkeypatch.setattr(Runner, "_baseline_copy_plan", lambda *args, **kwargs: copy)
+    need = runner._disk_need(ctx, card, "run", 0)
+    for free, mac_answer, aws_answer in (
+        (need - 1, False, False),
+        (need, False, True),
+        (need + COPY_BYTES, True, True),
+    ):
+        world.rig.system.disk = free
+        expected = mac_answer if place == PLACE_MAC else aws_answer
+        assert runner._disk_enough_for_head(ctx) is expected
 
 
 # --- 3. Voyager Research Engine の 1 歩の中で上げる（仮置き A3a-3 = B） -----------------------
