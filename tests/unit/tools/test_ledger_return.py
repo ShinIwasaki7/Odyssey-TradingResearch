@@ -182,9 +182,45 @@ def test_an_uncommitted_row_in_the_worktree_is_told(
     assert "origin/main: S3 と同じ" in shown
     assert "実行用の worktree: S3 と同じ" in shown
     assert "実行用の worktree の HEAD の版: 2 行" in shown
+    assert "今のファイルは S3 と origin/main と同じ: 4 行" in shown
     assert "結果: 実行用の worktree にコミットしていない変更がある" in shown
     assert world.run("patch", "--s3-file", s3, "--out", out) == 1
     assert not out.exists()
+
+
+def test_rows_mirrored_but_not_committed_do_not_block_the_patch(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (world.executing / tool.LEDGER).write_bytes(FOUR)
+    s3, out = world.s3(FOUR), world.outside / "missing.patch"
+    assert world.run("compare", "--s3-file", s3) == 1
+    shown = capsys.readouterr().out
+    assert f"今のファイルは S3 と同じ: 4 行、{len(FOUR)} バイト" in shown
+    assert "HEAD の版に戻し" in shown
+    assert world.run("patch", "--s3-file", s3, "--out", out) == 0
+    assert "コミットしていない変更がある" in capsys.readouterr().out
+    git(world.repo, "apply", str(out))
+    assert (world.repo / tool.LEDGER).read_bytes() == FOUR
+
+
+def test_an_uncommitted_ledger_unlike_both_is_told(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # HEAD と main は 2 行、S3 は 4 行。実行用の worktree は、途中が違うか、3 行だけ写した形。
+    s3 = world.s3(FOUR)
+    for data, lines, result in (
+        (OTHER, 4, "止める"),
+        (trial_ledger(3), 3, "実行用の worktree にコミットしていない変更がある"),
+    ):
+        (world.executing / tool.LEDGER).write_bytes(data)
+        assert world.run("compare", "--s3-file", s3) == 1
+        shown = capsys.readouterr().out
+        assert f"今のファイルは S3 とも origin/main とも違う: {lines} 行" in shown
+        assert f"結果: {result}" in shown
+        _no_rows(shown)
+        out = world.outside / f"missing_{lines}.patch"
+        assert world.run("patch", "--s3-file", s3, "--out", out) == 0
+        capsys.readouterr()
 
 
 def test_nothing_is_compared_unless_the_engine_is_paused(

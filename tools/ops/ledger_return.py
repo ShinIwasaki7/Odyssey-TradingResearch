@@ -18,7 +18,8 @@
 
 - ``commands``: 人間が実行する AWS の命令（下ろす、書き込みを止める、下ろし直す、元に戻す）を出す。
 - ``compare``: 下ろしたファイルに読込の検査（D09 §10.12.2 の L1〜L10）を当て、3 つを比べる。
-- ``patch``: S3 が `origin/main` より長いときだけ、足りない行を足す差分のファイルを書く。
+- ``patch``: S3 が `origin/main` より長いときだけ、足りない行を足す差分のファイルを書く。実行用の
+  worktree の状態では止めない（差分は S3 と `origin/main` だけで決まる）。
 - ``recheck``: 書き込みを止めた後に下ろし直したファイルが、前のファイルと同じで、3 つが今も同じかを
   確かめる。
 
@@ -124,6 +125,13 @@ def read_defect(data: bytes) -> str | None:
     return "末尾が行の終わりでない（書きかけか、下ろす途中で切れた）" if read.torn_tail else None
 
 
+def _sizes(name: str, data: bytes) -> str:
+    return (
+        f"{name}: {data.count(b'\n')} 行、{len(data)} バイト、"
+        f"SHA-256 {hashlib.sha256(data).hexdigest()}"
+    )
+
+
 def _describe(name: str, s3: bytes, other: bytes, found: Relation) -> str:
     if found is Relation.SAME:
         return f"{name}: S3 と同じ"
@@ -137,6 +145,15 @@ def _describe(name: str, s3: bytes, other: bytes, found: Relation) -> str:
     return f"{name}: S3 より {lines} 行多い"
 
 
+def _uncommitted(s3: bytes, main: bytes, executing: bytes) -> str:
+    """コミットしていない変更のある台帳が、ほかのどれと同じバイト列か。"""
+    same = [name for name, data in (("S3", s3), ("origin/main", main)) if data == executing]
+    found = f"{' と '.join(same)} と同じ" if same else "S3 とも origin/main とも違う"
+    return _sizes(
+        f"実行用の worktree にコミットしていない変更がある。今のファイルは {found}", executing
+    )
+
+
 def compare(s3: bytes, main: bytes, executing: bytes, exec_head: bytes) -> Comparison:
     """S3 の最新・`origin/main`・実行用の worktree の 3 つを比べる（D71 第3.2節の手順 2・3）。
 
@@ -146,10 +163,12 @@ def compare(s3: bytes, main: bytes, executing: bytes, exec_head: bytes) -> Compa
     if defect is not None:
         return Comparison(Verdict.STOP, (f"S3: 読込の検査に通らない: {defect}",))
     to_main, to_exec = relation(s3, main), relation(s3, executing)
-    messages = (
+    messages: tuple[str, ...] = (
         _describe("origin/main", s3, main, to_main),
         _describe("実行用の worktree", s3, executing, to_exec),
     )
+    if executing != exec_head:
+        messages += (_uncommitted(s3, main, executing),)
     if {to_main, to_exec} & {Relation.S3_SHORTER, Relation.DIVERGED}:
         verdict = Verdict.STOP
     elif executing != exec_head:
@@ -170,12 +189,14 @@ _NEXT: Final = {
         "main に入れてから、比べ直します。"
     ),
     Verdict.UNCOMMITTED: (
-        "宣言を変えてはいけません。何も変えずに止めて、人間に知らせてください。コミットしていない変更を"
-        "ツールの外で直してから、比べ直します（このツールは worktree を変えません）。"
+        "宣言を変えてはいけません。今のファイルが S3 か origin/main と同じと出たときだけ、人間の go"
+        "の後に、司令塔がそのファイルを HEAD の版に戻し、足りない行の PR が main に入った後に早送り"
+        "してから、比べ直します。どちらとも違うときは、戻さずに止めて、人間に知らせてください"
+        "（このツールは worktree を変えません）。"
     ),
     Verdict.EXEC_BEHIND: (
-        "宣言を変えてはいけません。次は、実行用の worktree を origin/main まで早送りしてから、"
-        "比べ直します（このツールは worktree を変えません）。"
+        "宣言を変えてはいけません。次は、人間の go の後に、司令塔が実行用の worktree を"
+        "origin/main まで早送りしてから、比べ直します（このツールは worktree を変えません）。"
     ),
     Verdict.STOP: "宣言を変えてはいけません。何も変えずに止めて、人間に知らせてください。",
 }
@@ -273,13 +294,6 @@ def read_ledgers(repo: Path, s3_file: Path) -> Ledgers:
         executing=executing,
         exec_head=_git(executing_root, "cat-file", "blob", f"HEAD:{LEDGER}"),
         main_commit=commit,
-    )
-
-
-def _sizes(name: str, data: bytes) -> str:
-    return (
-        f"{name}: {data.count(b'\n')} 行、{len(data)} バイト、"
-        f"SHA-256 {hashlib.sha256(data).hexdigest()}"
     )
 
 
@@ -459,10 +473,13 @@ def _compare(args: argparse.Namespace) -> int:
 def _patch(args: argparse.Namespace) -> int:
     out = _outside(args.out, worktrees(args.repo))
     ledgers = read_ledgers(args.repo, args.s3_file)
-    compared = ledgers.compared()
-    _report(ledgers, compared)
-    if compared.verdict is not Verdict.S3_LONGER:
-        print("差分のファイルは書いていません（書くのは、S3 が長いときだけです）。")
+    _report(ledgers, ledgers.compared())
+    # 差分は S3 と origin/main だけで決まるので、実行用の worktree の状態では止めない。
+    defect = read_defect(ledgers.s3)
+    if defect is not None or relation(ledgers.s3, ledgers.main) is not Relation.S3_LONGER:
+        print(
+            "差分のファイルは書いていません（書くのは、S3 が origin/main より長いときだけです）。"
+        )
         return EXIT_NOT_SAME
     patch = append_patch(ledgers.main, ledgers.s3)
     try:
