@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import stat
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -1714,6 +1715,8 @@ def _before_permit(
         raise _reason(FinalReason.OUTPUT_NOT_EMPTY, f"{ctx.final_dir} is not empty")
     # (e) 実行前のデータ能力検査（戦略によらない部分。manifest と検査報告だけ。仮置き R2-11）
     _capability(ctx, window)
+    # 読む封印の足のファイルが全部あること（中身は読まない。D71 第3.12節の 4、ADR-0051 第5項の 4）
+    _require_sealed_files(ctx, window)
     # (g) run の予測
     plan = runner.plan(facts, window, prepared)
     if isinstance(plan, WindowRefusal):
@@ -1823,6 +1826,31 @@ def _capability(ctx: _Context, window: FinalWindow) -> None:
             "仮置き C1-15）: "
             + "、".join(f"{name} {count}" for name, count in long_unrecorded.items())
         )
+
+
+def _require_sealed_files(ctx: _Context, window: FinalWindow) -> None:
+    """段 2 (e) の続き: 読む封印の partition の足のファイルが、手元に全部あるか（D71 第3.12節の 4、
+    ADR-0051 第5項の 4）。
+
+    消費の対象と、換算用の読み取りの対象の両方を見る。有無・種類・空でないことだけを見て、**中身は
+    読まない**。封印のデータを入れた暗号化したディスクイメージが閉じていると、リンクの先が無いので、
+    ここで断る（消費を記録した後に読めずに失敗するのを防ぐ）。どのファイルが無いか・いくつ無いかは
+    書かない。
+    """
+    store = ParquetSnapshotStore(root=Path(ctx.request.snapshots_root))
+    for snapshot_id, partition in (*window.targets, *window.conversion):
+        try:
+            found = store.partition_file(snapshot_id, partition).stat()
+            present = stat.S_ISREG(found.st_mode) and found.st_size > 0
+        except OSError:
+            present = False
+        if not present:
+            raise _reason(
+                FinalReason.DATA_CAPABILITY_NOT_MET,
+                "a sealed price file the run reads is not on this machine; nothing was read and"
+                " nothing was consumed by this command. If the sealed data is in the encrypted disk"
+                " image, open the image and run the same command again (D71 §3.12)",
+            )
 
 
 def _consume(ctx: _Context, permit: FinalEvaluationPermit, lock: Path) -> str:

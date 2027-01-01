@@ -27,6 +27,7 @@ from tools.ops.research_runner.runs import move_attempt, probe_contract, read_ru
 from tools.ops.research_runner.state import CardState, GlobalState, OpenReason, StateStore
 from tools.ops.research_runner.texts import (
     WeeklyCounts,
+    fix_pull,
     parse_answer,
     question_body,
     question_title,
@@ -108,6 +109,33 @@ def test_the_question_has_the_protocol_shape_and_no_scores() -> None:
     assert lines[2].startswith("1. ") and "（推奨）" in lines[2]
     assert lines[-1].startswith("返信は番号だけで可。")
     assert question_title("TOOL_FAILURE_GLOBAL", None) == "[runner] 止まった: TOOL_FAILURE 全体"
+
+
+def test_the_final_validation_question_and_the_fix_pull_ask_to_open_the_disk_image() -> None:
+    """D71 の仮決定 29: 止まり方は変えず、文だけを足す。ほかの理由の問いには足さない。"""
+
+    def lines(identifier: str) -> list[str]:
+        return question_body(
+            question=REASONS[identifier].question,
+            reason=identifier,
+            card="h-20261120-card",
+            stage="C13 停止中",
+            version=2,
+            at="2026-11-24T01:00:00Z",
+            options=options_for(identifier),
+        ).splitlines()
+
+    body = lines("FINAL_VALIDATION_FAILED")
+    assert "暗号化したイメージを開いて" in body[2] and body[3].startswith("1. ")
+    assert not any("イメージ" in line for line in lines("RUN_FAILED"))
+    pull = fix_pull(
+        card="h-20261120-card",
+        experiment="artificial",
+        execution=1,
+        at="2026-11-24T01:00:00Z",
+        check_lines=["検査: 合格"],
+    )
+    assert "暗号化したイメージを開く" in pull.body
 
 
 @pytest.mark.parametrize(

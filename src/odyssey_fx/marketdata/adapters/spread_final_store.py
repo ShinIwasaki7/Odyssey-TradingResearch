@@ -13,6 +13,10 @@
 
 形はスワップ（`swap_table_store` の `final_successor_problems`・`load_final_swap_table`）と同じ。理
 由の文には、通貨・週・日付・値・件数を書かない（第6.3.1節の B4）。
+
+封印の部分のフォルダ `sealed/` がリンクのときは、リンクを解いた先が、暗号化したディスクイメージの開
+く場所（`image_mount`。呼び手が設定から渡す）の下のときだけ読む（D71-8 = A、D71 第3.12節の 4）。
+`image_mount` が `None`・ほかの場所を指すリンク・`sealed/` の中のリンクは断る。
 """
 
 from __future__ import annotations
@@ -22,7 +26,7 @@ from collections.abc import Iterable
 from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.time import Interval, UtcTime
@@ -94,22 +98,53 @@ def read_successor_record(tables_root: Path, ref: SpreadTableRef) -> IngestedSpr
     return part
 
 
+def _sealed_folder(directory: Path, image_mount: Path | None) -> Path:
+    """封印の部分のフォルダの、リンクを解いたパス（読んではいけないリンクなら例外。D71-8 = A）。"""
+    folder = directory / SEALED_DIRECTORY
+    try:
+        if not folder.is_symlink():
+            return folder.resolve()
+        if image_mount is None:
+            raise SealedSpreadStop("the folder of the sealed part is a symbolic link")
+        target = folder.resolve()
+        if image_mount.is_symlink() or image_mount.resolve() not in target.parents:
+            raise SealedSpreadStop(
+                "the folder of the sealed part is a symbolic link to a place outside the encrypted"
+                " disk image"
+            )
+        if not target.is_dir():
+            raise SealedSpreadStop(
+                "the folder of the sealed part is in the encrypted disk image, which is not open;"
+                " open the image and run the command again"
+            )
+    except (OSError, RuntimeError) as error:  # 循環するリンクは RuntimeError
+        raise SealedSpreadStop(
+            f"the folder of the sealed part cannot be resolved ({type(error).__name__})"
+        ) from None
+    return target
+
+
 def _read_series(
-    directory: Path, part: IngestedSpreadPart, weeks: Iterable[SpreadWeekKey]
+    directory: Path,
+    part: IngestedSpreadPart,
+    weeks: Iterable[SpreadWeekKey],
+    image_mount: Path | None,
 ) -> list[bytes]:
     """`weeks` のファイルだけを、記録のハッシュと照らして読む（合わなければ例外）。"""
     recorded = {(item.symbol, item.access_class, item.week_start): item for item in part.files}
     out: list[bytes] = []
-    if (directory / SEALED_DIRECTORY).is_symlink():
-        raise SealedSpreadStop("the folder of the sealed part is a symbolic link")
+    folder = _sealed_folder(directory, image_mount)
     for key in weeks:
         entry = recorded.get(key)
         if entry is None:
             raise SealedSpreadStop("the record of the sealed part lacks a file the run reads")
         path = directory / entry.relative_path
+        inner = PurePosixPath(entry.relative_path).relative_to(SEALED_DIRECTORY)
         try:
+            if path.parent.resolve() != (folder / inner).parent:
+                raise SealedSpreadStop("a folder inside the sealed part is a symbolic link")
             data = b"" if path.is_symlink() else path.read_bytes()
-        except OSError as error:
+        except (OSError, RuntimeError) as error:
             raise SealedSpreadStop(
                 f"a series file the run reads cannot be read ({type(error).__name__})"
             ) from None
@@ -120,11 +155,15 @@ def _read_series(
 
 
 def series_files_problem(
-    directory: Path, part: IngestedSpreadPart, weeks: Iterable[SpreadWeekKey]
+    directory: Path,
+    part: IngestedSpreadPart,
+    weeks: Iterable[SpreadWeekKey],
+    *,
+    image_mount: Path | None = None,
 ) -> str | None:
     """run が読む予定のファイルの有無とハッシュ（合えば `None`。中身は解釈しない）。"""
     try:
-        _read_series(Path(directory), part, weeks)
+        _read_series(Path(directory), part, weeks, image_mount)
     except SealedSpreadStop as stopped:
         return str(stopped)
     return None
@@ -138,6 +177,7 @@ def load_final_spread_table(
     symbol: str,
     point: Decimal,
     exclude: Iterable[PartitionId] = (),
+    image_mount: Path | None = None,
 ) -> SpreadTable | SpreadTableUnavailable:
     """最終検証の run の表（研究期間の部分 ＋ 許可の週から集計した封印の期間の部分）。
 
@@ -157,7 +197,7 @@ def load_final_spread_table(
         if not weeks or symbol not in research.partitions:
             raise SealedSpreadStop("the grant reads no week of a currency pair of the table")
         part = read_successor_record(tables_root, ref)
-        files = _read_series(Path(tables_root) / ref.version_id, part, weeks)
+        files = _read_series(Path(tables_root) / ref.version_id, part, weeks, image_mount)
         cells = cell_values(
             (series_rows(data) for data in files),
             kind_set=research.partitions[symbol].kind_set,

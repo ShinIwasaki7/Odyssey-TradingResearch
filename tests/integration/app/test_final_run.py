@@ -1182,6 +1182,73 @@ def test_a_spread_table_candidate_runs_with_the_successor_and_the_granted_weeks(
         assert result["spread_table_materials"] == {"tick": 0, "column": 5 * 96, "both": 0}
 
 
+_PROTECTED = ("HOLDOUT_SINCE_2024", "FORWARD_HOLDOUT", "LEGACY_HOLDOUT", "QUARANTINED_UNASSIGNED")
+
+
+def _move_into_image(folder: Path, image: Path) -> None:
+    target = image.joinpath(*folder.parts[-4:])
+    target.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(folder, target)
+    folder.symlink_to(target, target_is_directory=True)
+
+
+def test_the_final_validation_reads_the_sealed_data_through_links_into_the_disk_image(
+    env: _Env, spread_base: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D71 第3.12節の 3・4: 封印の足と幅の表の封印の部分が、イメージの中を指すリンクでも、最後まで
+    通る。イメージの開く場所の設定が main と違えば、封印を使う前に止まる。"""
+    from odyssey_fx.app import final_run as module
+    from odyssey_fx.app.config.sealed_image import SEALED_IMAGE_PATH
+
+    root, directory, tables, ref = _spread_case(env, spread_base, tmp_path, monkeypatch)
+    image = tmp_path / "image"
+    _move_into_image(tables / ref.version_id / "sealed", image)
+    for folder in sorted((root / "repo/data/snapshots").glob("*/*/*")):
+        if folder.name in _PROTECTED:
+            _move_into_image(folder, image)
+    setting = root / "repo" / SEALED_IMAGE_PATH
+    setting.parent.mkdir(parents=True)
+    setting.write_text("schema_version: 1\nmount_point: null\n", encoding="utf-8")
+    _publish(root)
+    refused = _spread_validate(root, directory, env.facts, tables)
+    assert refused.reason is FinalReason.SPREAD_SEALED_PART_MISSING
+    assert any("symbolic link" in line for line in refused.lines), refused.lines
+    # 設定の形は `/Volumes/<名前>` だけなので、人工の場所は読み込みの関数を差し替えて渡す。
+    monkeypatch.setattr(module, "load_sealed_mount", lambda repo_root: image)
+    setting.write_text(setting.read_text(encoding="utf-8") + "# 手元だけ\n", encoding="utf-8")
+    local = _spread_validate(root, directory, env.facts, tables)
+    assert local.reason is FinalReason.SPREAD_SEALED_PART_MISSING
+    assert any("設定のファイルが main と違う" in line for line in local.lines), local.lines
+    assert not final_directory(directory, 1).exists()
+    _publish(root)
+    outcome = _spread_validate(root, directory, env.facts, tables)
+    assert outcome.exit_code == EXIT_OK, (outcome.detail, outcome.lines)
+
+
+def test_a_search_runs_while_the_disk_image_is_closed(env: _Env, tmp_path: Path) -> None:
+    """D71 第9節の 10: 探索の実行は、2024 年以降の区分のリンクの先が無くても、同じように動く。"""
+    from odyssey_fx.app.cli.main import main
+
+    root, directory = _pristine_copy(env, tmp_path, "search")
+    repo = root / "repo"
+    links = 0
+    for folder in sorted((repo / "data/snapshots").glob("*/*/*")):
+        if folder.name in _PROTECTED:
+            shutil.rmtree(folder)
+            folder.symlink_to(tmp_path / "closed" / folder.name, target_is_directory=True)
+            links += 1
+    assert links > 0
+    argv = ["experiment", "run", "--snapshots", str(repo / "data/snapshots")]
+    argv += ["--experiment", str(next(repo.rglob("final_case.yaml")))]
+    argv += ["--out", str(root / "again"), "--repo-root", str(repo)]
+    with pytest.MonkeyPatch.context() as patch:
+        isolate_git(patch, root / "githome")
+        assert main(argv) == 0
+    again = root / "again/runs/experiments/final_case/v1"
+    assert ExperimentCandidates(repo).read(again, 2).combined is SearchVerdict.MEETS_STANDARD
+    assert directory.exists()
+
+
 def test_a_retry_after_the_seal_does_not_say_the_seal_is_closed(
     env: _Env, spread_base: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

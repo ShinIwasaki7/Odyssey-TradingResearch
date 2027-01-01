@@ -464,6 +464,89 @@ def _load(case: _Case, grant: FinalReadGrant | None, symbol: str = "USDJPY") -> 
     return load_final_spread_table(case.repo.tables, case.ref, grant, symbol=symbol, point=POINT)
 
 
+def _into_image(case: _Case, image: Path) -> Path:
+    """封印の部分のフォルダを、人工のイメージの場所へ移し、リンクに置き換える（移した先を返す）。"""
+    folder = case.directory / "sealed"
+    target = image / "data" / "spread_tables" / case.ref.version_id / "sealed"
+    target.parent.mkdir(parents=True)
+    shutil.move(folder, target)
+    folder.symlink_to(target, target_is_directory=True)
+    return target
+
+
+def _problem(case: _Case, image_mount: Path | None) -> str | None:
+    found = case.confirm()
+    assert isinstance(found, SpreadSuccessor)
+    return series_files_problem(case.directory, found.part, _weeks(3), image_mount=image_mount)
+
+
+def test_a_linked_sealed_part_is_read_only_inside_the_disk_image(
+    case: _Case, tmp_path: Path
+) -> None:
+    """D71-8 = A: フォルダのリンクは、解いた先がイメージの開く場所の下のときだけ通す。"""
+    plain = _problem(case, None)
+    assert plain is None and _problem(case, tmp_path / "image") is None  # 実体のフォルダ
+    image = tmp_path / "image"
+    _into_image(case, image)
+    grant = _grant(_read("USDJPY", periods(1)[0].start))
+
+    def load(mount: Path | None) -> object:
+        return load_final_spread_table(
+            case.repo.tables, case.ref, grant, symbol="USDJPY", point=POINT, image_mount=mount
+        )
+
+    assert _problem(case, image) is None
+    assert isinstance(load(image), SpreadTable)
+    # 場所が決まっていなければ、どこを指すリンクも断る。
+    assert _problem(case, None) == "the folder of the sealed part is a symbolic link"
+    refused = load(None)
+    assert isinstance(refused, SpreadTableUnavailable) and "symbolic link" in refused.cause
+    # ほかの場所（名前の頭が同じだけの場所を含む）を指すリンクは断る。
+    for other in (tmp_path / "other", tmp_path / "imag", image / "data" / "swap_tables"):
+        assert "outside the encrypted disk image" in str(_problem(case, other))
+    # 開く場所そのものがリンクなら断る。
+    alias = tmp_path / "alias"
+    alias.symlink_to(image, target_is_directory=True)
+    assert "outside the encrypted disk image" in str(_problem(case, alias))
+
+
+def test_a_closed_image_a_changed_file_and_inner_links_are_refused(
+    case: _Case, tmp_path: Path
+) -> None:
+    image = tmp_path / "image"
+    target = _into_image(case, image)
+    week = _weeks(3)[1]
+    file = target / week[0] / week[1] / f"{week[2]}.csv"
+    body = file.read_bytes()
+    # ファイルごとの SHA-256 の照合は変わらない。
+    file.write_bytes(body + b" ")
+    assert "does not match the record" in str(_problem(case, image))
+    # ファイルごとのリンクは、イメージの中を指していても断る。
+    file.unlink()
+    (image / "copy.csv").write_bytes(body)
+    file.symlink_to(image / "copy.csv")
+    assert "does not match the record" in str(_problem(case, image))
+    file.unlink()
+    file.write_bytes(body)
+    assert _problem(case, image) is None
+    # 中のフォルダのリンクも断る。
+    inner = target / week[0]
+    shutil.move(inner, image / "moved")
+    inner.symlink_to(image / "moved", target_is_directory=True)
+    assert "a folder inside the sealed part is a symbolic link" in str(_problem(case, image))
+    # イメージが閉じている（リンクの先が無い）。
+    shutil.rmtree(image)
+    closed = str(_problem(case, image))
+    assert "not open" in closed and "USDJPY" not in closed and "2024" not in closed
+
+
+def test_a_folder_inside_a_plain_sealed_part_is_not_a_link(case: _Case, tmp_path: Path) -> None:
+    inner = case.directory / "sealed" / "USDJPY"
+    shutil.move(inner, tmp_path / "moved")
+    inner.symlink_to(tmp_path / "moved", target_is_directory=True)
+    assert "a folder inside the sealed part is a symbolic link" in str(_problem(case, None))
+
+
 def test_a_read_without_the_grant_opens_nothing(case: _Case, opened: list[str]) -> None:
     with pytest.raises(HoldoutAccessViolation):
         _load(case, None)
