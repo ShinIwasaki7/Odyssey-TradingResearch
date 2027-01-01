@@ -327,13 +327,23 @@ def test_a_fixation_pr_that_failed_ci_resolves_when_it_is_merged(rig: Rig) -> No
     assert "fix_pr" not in rig.card(CARD_ID)["checks"]
 
 
-@pytest.mark.parametrize("reason", ["CI_FAILED", "REPRO_MISMATCH"])
-@pytest.mark.parametrize("fix_state", ["open", "merged", "closed"])
-def test_ending_a_c11_card_closes_only_an_open_fixation_pr(
-    rig: Rig, reason: str, fix_state: str
+@pytest.mark.parametrize(
+    ("reason", "failed_ci", "fix_state", "closes"),
+    [
+        ("CI_FAILED", True, "open", True),
+        ("CI_FAILED", True, "merged", False),
+        ("CI_FAILED", True, "closed", False),
+        ("CI_FAILED", False, "open", False),  # CI に落ちたのは、ほかの PR
+        ("REPRO_MISMATCH", True, "open", False),
+        ("REPRO_MISMATCH", False, "open", False),
+    ],
+)
+def test_ending_a_card_closes_the_fixation_pr_only_when_its_ci_failed(
+    rig: Rig, reason: str, failed_ci: bool, fix_state: str, closes: bool
 ) -> None:
-    """「このカードを終える」は、どの理由の止まりからでも、開いている候補の固定の記録の PR を閉じる
-    （D25 §4.7 の T41）。人間が merge した・閉じた PR には触らない。"""
+    """候補の固定の記録の PR を閉じるのは、その PR の CI の落ちで止まったカードを終えるときだけ
+    （D25 §4.7 の `CI_FAILED` の行）。ほかの理由で終えるときと、人間が merge した・閉じた PR には
+    触らない（D33 §3.9 の行 7）。"""
     _inject(rig, "C11")
     branch = f"candidate-fix/{CARD_ID}"
     rig.world.branches[branch] = rig.world.main
@@ -345,6 +355,7 @@ def test_ending_a_c11_card_closes_only_an_open_fixation_pr(
     store = StateStore(rig.paths.state_dir)
     card = store.load_card(CARD_ID)
     card.checks["fix_pr"] = number
+    card.checks["ci_failed_prs"] = [number] if failed_ci else []
     card.ending, card.return_phase, card.phase = reason, "C11", "C13"
     store.save_card(card)
     closed: list[int] = []
@@ -358,10 +369,9 @@ def test_ending_a_c11_card_closes_only_an_open_fixation_pr(
         patch.setattr(type(rig.github), "close_pr", close)
         rig.step()
     assert _phase(rig) == "C14" and rig.card(CARD_ID)["outcome"] == reason
-    assert closed == ([number] if fix_state == "open" else [])
-    wanted = PrState.MERGED if fix_state == "merged" else PrState.CLOSED
-    assert rig.world.prs[number].state is wanted
-    assert "fix_pr" not in rig.card(CARD_ID)["checks"]
+    assert closed == ([number] if closes else [])
+    kept = {"merged": PrState.MERGED, "closed": PrState.CLOSED, "open": PrState.OPEN}[fix_state]
+    assert rig.world.prs[number].state is (PrState.CLOSED if closes else kept)
 
 
 def test_the_answer_to_end_closes_the_fixation_pr_that_failed_ci(rig: Rig) -> None:

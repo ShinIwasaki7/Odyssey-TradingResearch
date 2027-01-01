@@ -6137,6 +6137,7 @@ class Runner:
             # 仮置き 9・10）。
             return
         outcome = card.ending or "HUMAN_ENDED"
+        causes = [int(item) for item in card.checks.get("ci_failed_prs", [])]
         self._resend_failed_exec(ctx, card)
         self._drop_baseline_copy(card)  # 基準の実験の使い捨ての写し（D45 第18節の仮置き A3a-10）
         self._stage_card_ended(ctx, card)
@@ -6157,9 +6158,10 @@ class Runner:
             self._close_if_open(ctx, int(card.pr["number"]))
             card.pr = None
         fix_pr = card.checks.get("fix_pr")
-        if isinstance(fix_pr, int):
-            # 候補の固定の記録の PR（関所 1）も閉じる（D25 §4.7 の T41）。開いたまま残すと、終えた
-            # カードの固定の記録が後から main に入りうる。人間が merge した PR は変えない。
+        if isinstance(fix_pr, int) and outcome == "CI_FAILED" and fix_pr in causes:
+            # CI の落ちで止まった原因が候補の固定の記録の PR（関所 1）なら、それを閉じる
+            # （D25 §4.7 の `CI_FAILED` の行「その PR を閉じる」）。ほかの理由で終えるときは
+            # 閉じない（人間が閉じる。D33 §3.9 の行 7）。人間が merge した PR は変えない。
             self._close_if_open(ctx, fix_pr)
             card.checks.pop("fix_pr")
         if source is not None:
