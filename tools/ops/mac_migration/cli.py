@@ -14,7 +14,8 @@ Mac Studio::
     uv run python -m tools.ops.mac_migration postcheck --before … --after …
 
 終了コード: 0 = 済んだ・合格、1 = 止める理由がある・合わない物がある・不合格の項目がある、
-2 = 引数か一覧の誤り・確かめられなかった（合格と読まない）。
+2 = 引数か一覧の誤り・確かめられなかった（合格と読まない）、3 = 不合格は無いが、人間が目で
+確かめる項目が残っている（合格と読まない）。
 """
 
 from __future__ import annotations
@@ -43,6 +44,7 @@ __all__ = ["main"]
 OK: Final = 0
 STOPPED: Final = 1
 ERROR: Final = 2
+LOOK: Final = 3
 DEFAULT_TARGET: Final = "sanchez@<Mac Studio の名前>.local"
 
 
@@ -386,11 +388,18 @@ def _compare(
 
 
 def _show(results: Sequence[checks.Check], stream: TextIO) -> int:
+    failed = waiting = 0
     for item in results:
+        word = "不合格" if item.problems else "人間が目で確かめる" if item.human else "合格"
+        failed += bool(item.problems)
+        waiting += not item.problems and bool(item.human)
         tail = f"（{item.detail}）" if item.detail else ""
-        stream.write(f"{'合格' if item.ok else '不合格'}: {item.name}{tail}\n")
+        stream.write(f"{word}: {item.name}{tail}\n")
         for problem in item.problems:
             stream.write(f"  - {problem}\n")
-    failed = sum(not item.ok for item in results)
-    stream.write(f"\n{len(results)} 項目のうち、不合格 {failed} 項目\n")
-    return STOPPED if failed else OK
+        for look in item.human:
+            stream.write(f"  - 目で確かめる: {look}\n")
+    stream.write(
+        f"\n{len(results)} 項目のうち、不合格 {failed} 項目、人間が目で確かめる {waiting} 項目\n"
+    )
+    return STOPPED if failed else LOOK if waiting else OK

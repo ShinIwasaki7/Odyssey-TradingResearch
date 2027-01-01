@@ -48,6 +48,15 @@ SEALED_NAMES = {
 }
 
 
+def _spread_record(version: str, status: str = "NOT_INGESTED") -> dict[str, Any]:
+    return {
+        "id": version,
+        "identity": {"research_part_digest": "9" * 64, "sealed_part": {"status": status}},
+        "table": {"file": "table.csv"},
+        "correction": {"file": "correction.json"},
+    }
+
+
 def _sealed_list(path: Path, names: dict[str, bool], stops: int = 0) -> Path:
     payload = {
         "units": [{"name": name, "folder": True, "linked": flag} for name, flag in names.items()],
@@ -91,6 +100,8 @@ class FakeHost:
             return Reply(113, err=b'Could not find service "x" in domain')
         if key[:2] == ("hdiutil", "isencrypted"):
             return Reply(0, err=b"encrypted: YES\n")
+        if key[0] == "defaults":
+            return Reply(0, b"0\n")
         if key[:2] == ("aws", "configure"):
             return Reply(0, b"odyssey-mt5-probe\n")
         return Reply(0)
@@ -189,12 +200,13 @@ def world(tmp_path: Path) -> World:
         ".gitignore": b"/data/raw/\n/data/*/*/*\n!/data/*/*/manifest.json\n.DS_Store\nruns/\n"
         b".claude/worktrees/\n",
         ".python-version": b"3.12.13\n",
+        checks.MOUNT_CONFIG: f"mount_point: {tmp_path / 'Volumes' / 'sealed'}\n".encode(),
         ".claude/settings.json": json.dumps({"permissions": {"deny": deny}}).encode(),
         "research/trial_ledger.jsonl": LEDGER,
         "research/adoption_reviews.jsonl": b"",
         f"data/snapshots/{SNAP}/manifest.json": b"{}",
         f"data/swap_tables/{SWAP}/manifest.json": json.dumps(swap).encode(),
-        f"data/spread_tables/{SPREAD}/manifest.json": b"{}",
+        f"data/spread_tables/{SPREAD}/manifest.json": json.dumps(_spread_record(SPREAD)).encode(),
         "research/hypotheses/done/dropped.yaml": b"x",
         "research/hypotheses/done/dropped.outcome.yaml": b"x",
     }
@@ -292,8 +304,42 @@ def world(tmp_path: Path) -> World:
 def test_data_is_copied_only_when_its_name_proves_the_research_period(
     name: str, kind: Kind
 ) -> None:
-    records = Records(frozenset({f"data/spread_tables/{SPREAD}/manifest.json"}))
+    records = Records(
+        frozenset({f"data/spread_tables/{SPREAD}/manifest.json"}),
+        lambda _: json.dumps(_spread_record(SPREAD)).encode(),
+    )
     assert classify_data(f"data/{name}", records=records) is kind
+
+
+def test_spread_table_is_copied_only_when_the_record_proves_the_research_period() -> None:
+    base, child = SPREAD, "d" * 64
+
+    def kind(**changes: Any) -> Kind:
+        record = {
+            **_spread_record(child, status="INGESTED"),
+            "base": {"id": base},
+            **changes,
+        }
+        files = {base: _spread_record(base), child: record}
+        records = Records(
+            frozenset(f"data/spread_tables/{version}/manifest.json" for version in files),
+            lambda name: json.dumps(files[name.split("/")[2]]).encode(),
+        )
+        kinds = {
+            classify_data(f"data/spread_tables/{child}/{name}", records=records)
+            for name in ("table.csv", "correction.json")
+        }
+        assert len(kinds) == 1
+        return kinds.pop()
+
+    assert kind() is Kind.COPY
+    assert kind(base=None) is Kind.UNDECIDED
+    assert kind(base={"id": child}) is Kind.UNDECIDED  # 元の版も封印の部分を持つ
+    assert kind(base={"id": "e" * 64}) is Kind.UNDECIDED
+    assert kind(id=base) is Kind.UNDECIDED
+    changed = {"research_part_digest": "0" * 64, "sealed_part": {"status": "INGESTED"}}
+    assert kind(identity=changed) is Kind.UNDECIDED
+    assert kind(identity=None) is Kind.UNDECIDED
 
 
 def test_swap_table_is_copied_only_when_the_record_ends_in_the_research_period() -> None:
@@ -449,10 +495,44 @@ def test_plan_stops_when_a_ledger_row_is_not_on_main(world: World) -> None:
 
 
 def test_plan_stops_at_final_validation_outputs(world: World) -> None:
-    _write(world.repo / "runs/experiments/kept/v1/final/1/permit.json")
-    code, text, _ = world.plan()
+    for folder in (world.repo, world.home / "odyssey_s3_return/bucket"):
+        path = folder / "runs/experiments/kept/v1/final/1/permit.json"
+        _write(path)
+        code, text, _ = world.plan(f"out_{folder.name}")
+        assert code == 1
+        assert "最終検証の出力が 1 か所" in text
+        path.unlink()
+
+
+def test_plan_stops_when_a_data_record_is_not_on_main(world: World) -> None:
+    path = world.repo / f"data/snapshots/{SNAP}/manifest.json"
+    original = path.read_bytes()
+    path.write_bytes(b'{"x": "secret-value"}')
+    code, text, _ = world.plan("changed")
     assert code == 1
-    assert "最終検証の出力が 1 か所" in text
+    assert f"{SNAP}/manifest.json" in text
+    assert "secret-value" not in text
+    path.write_bytes(original)
+    _write(world.repo / f"data/snapshots/{'f' * 64}/manifest.json")  # まだ git に入れていない
+    code, text, _ = world.plan("new")
+    assert code == 1
+    assert "main に無い" in text
+
+
+def test_plan_needs_the_sealed_list(world: World) -> None:
+    folder = world.home / "out"
+    code, text = world.main("plan", "--out", str(folder), "--image", str(world.image))
+    assert code == 1
+    assert "--sealed-list" in text
+
+
+def test_local_claude_settings_are_listed_but_not_copied(world: World) -> None:
+    _write(world.repo / ".claude/settings.local.json", b"secret-value")
+    code, text, folder = world.plan()
+    assert code == 0, text
+    assert "secret-value" not in text
+    assert ".claude/settings.local.json" in (folder / "not_copied.tsv").read_text(encoding="utf-8")
+    assert not [name for name in _entries(folder) if "settings.local" in name]
 
 
 def test_plan_stops_unless_the_image_is_proven_encrypted_and_closed(world: World) -> None:
@@ -663,7 +743,7 @@ def test_everything_passes_after_a_complete_copy(moved: Moved) -> None:
     assert code == 0, text
     results = moved.post()
     assert [name for name, item in results.items() if not item.ok] == []
-    assert len(results) == 8
+    assert len(results) == 9
 
 
 def test_compare_finds_missing_and_changed_files(moved: Moved) -> None:
@@ -722,6 +802,45 @@ def test_postcheck_fails_when_research_data_needs_the_image(moved: Moved) -> Non
     assert "2 個" in found.problems[0]
 
 
+def test_postcheck_needs_the_configured_mount_point(moved: Moved) -> None:
+    name = "封印のリンクの先がイメージの中にある（イメージを開いて実行する）"
+    config = moved.world.repo / checks.MOUNT_CONFIG
+    other = moved.volumes / "another"
+    for text in (f"mount_point: {other}", "mount_point: null", "mount_point: /tmp/x", "[", "- x"):
+        config.write_text(text, encoding="utf-8")
+        assert not moved.post()[name].ok
+    config.unlink()
+    assert "決まっていない" in moved.post()[name].problems[0]
+
+
+def test_postcheck_looks_at_remote_login(moved: Moved) -> None:
+    key = ("launchctl", "print", "system/com.openssh.sshd")
+    moved.world.host.replies[key] = Reply(0)
+    assert _failed(moved) == {"リモートログインが切れている"}
+    moved.world.host.replies[key] = Reply(1)
+    found = moved.post()["リモートログインが切れている"]
+    assert found.human and not found.problems and not found.ok
+
+
+def test_preflight_reads_update_and_icloud_settings(world: World) -> None:
+    for keys in (checks.UPDATE_KEYS, checks.ICLOUD_KEYS[1]):
+        key = next(iter(keys))
+        domain = (
+            checks.ICLOUD_KEYS[0]
+            if keys is checks.ICLOUD_KEYS[1]
+            else "/Library/Preferences/com.apple.SoftwareUpdate"
+        )
+        for reply, code, word in (
+            (Reply(0, b"1\n"), 1, "オンになっている"),
+            (Reply(1), 3, "人間が目で確かめる"),
+            (Reply(0, b"maybe\n"), 3, "人間が目で確かめる"),
+        ):
+            world.host.replies = {("defaults", "read", domain, key): reply}
+            found, text = world.main("preflight", "--copy-bytes", "1")
+            assert found == code
+            assert word in text
+
+
 def test_postcheck_fails_for_links_outside_the_image(moved: Moved) -> None:
     link = moved.world.repo / "data/raw/oanda_mt5_sealed"
     outside = moved.world.home / "outside"
@@ -751,6 +870,7 @@ def test_postcheck_fails_for_seen_files_ledger_and_launchd(moved: Moved) -> None
         "実行用の worktree と試行台帳",
         "今の Mac の launchd の登録が外れている（一覧を作った時点）",
         "この Mac の launchd にまだ登録していない",
+        "リモートログインが切れている",
     }
 
 
@@ -761,7 +881,7 @@ def test_preflight_fails_only_for_the_place_on_a_moved_clone(moved: Moved) -> No
     code, text = moved.world.main("preflight", "--copy-bytes", "1")
     # clone した側の設定は、今の Mac のホームフォルダを指している（場所が違えば不合格になる）。
     assert code == 1
-    assert "8 項目のうち、不合格 1 項目" in text
+    assert "10 項目のうち、不合格 1 項目" in text
     assert "ホームフォルダ" in text
 
 

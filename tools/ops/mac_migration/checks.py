@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
+import yaml
+
 from tools.ops.mac_migration.data_rules import (
     Kind,
     Records,
@@ -43,6 +45,21 @@ REFUSED_PROFILES: Final = ("odyssey-runner", "odyssey-migrator")
 FREE_MINIMUM: Final = 150 * 1000**3
 #: 写した後に残したい空き（D70 第3.3節「空きに 100 GB 以上」）。
 FREE_AFTER_COPY: Final = 100 * 1000**3
+#: 自動で macOS を変える設定（D71-7 = A）。見つけるだけ・下ろすだけの設定は見ない。
+UPDATE_KEYS: Final = {
+    "AutomaticallyInstallMacOSUpdates": "macOS アップデートの自動インストール",
+    "CriticalUpdateInstall": "セキュリティ対応の自動インストール",
+}
+#: iCloud の「デスクトップと書類」の同期。公開の仕様ではない（2027-01-01 に、macOS 14 の今の Mac で
+#: 値があることを見た）。無ければ人間が見る。
+ICLOUD_KEYS: Final = (
+    "com.apple.finder",
+    {"FXICloudDriveDesktop": "デスクトップの同期", "FXICloudDriveDocuments": "書類の同期"},
+)
+#: イメージの開く場所の設定（封印のイメージの PR（D71 第6節の順 8）が足す。形は
+#: `src/odyssey_fx/app/config/sealed_image.py`。その PR の merge の後に、その読み方に替える）。
+MOUNT_CONFIG: Final = "configs/sealed/disk_image.yaml"
+_MOUNT_NAME: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}")
 SEEN_FILES: Final = ("pending_judgments.md", "seen_conversations.md")
 _DENY: Final = re.compile(r"Read\(/(/[^)]*)\)")
 VOLUMES: Final = Path("/Volumes")
@@ -50,15 +67,17 @@ VOLUMES: Final = Path("/Volumes")
 
 @dataclass(frozen=True, slots=True)
 class Check:
-    """検査 1 項目。`problems` が空なら合格。"""
+    """検査 1 項目。`problems`（不合格）と `human`（ツールでは確かめられず、人間が目で確かめる物）が
+    どちらも空なら合格。"""
 
     name: str
     problems: tuple[str, ...] = ()
     detail: str = ""
+    human: tuple[str, ...] = ()
 
     @property
     def ok(self) -> bool:
-        return not self.problems
+        return not self.problems and not self.human
 
 
 def _check(name: str, problems: list[str], detail: str = "") -> Check:
@@ -120,7 +139,29 @@ def preflight(roots: Roots, host: Host, settings: Any, *, copy_bytes: int) -> li
             f"{free:,} バイト",
         ),
         _check("launchd に登録していない", launchd_problems(host)),
+        _switches(
+            "macOS の自動の更新が切れている",
+            host,
+            "/Library/Preferences/com.apple.SoftwareUpdate",
+            UPDATE_KEYS,
+        ),
+        _switches("iCloud の「デスクトップと書類」の同期が切れている", host, *ICLOUD_KEYS),
     ]
+
+
+def _switches(name: str, host: Host, domain: str, keys: Mapping[str, str]) -> Check:
+    """macOS の設定の値を読む（`defaults read`。書かない）。1 なら不合格、0 なら合格、読めないか
+    ほかの値なら、合格にせず人間に任せる。"""
+    on: list[str] = []
+    unknown: list[str] = []
+    for key, text in keys.items():
+        reply = host.run(["defaults", "read", domain, key])
+        value = reply.out.strip()
+        if reply.code == 0 and value == b"1":
+            on.append(f"{text} がオンになっている")
+        elif reply.code != 0 or value != b"0":
+            unknown.append(f"{text}（設定 {key} を読めない）")
+    return Check(name, tuple(on), human=tuple(unknown))
 
 
 def _clone_problems(roots: Roots, host: Host) -> list[str]:
@@ -220,6 +261,7 @@ def postcheck(
             [] if source == [] else ["写す前の一覧に、外れていたことの記録が無い"],
         ),
         _check("この Mac の launchd にまだ登録していない", launchd_problems(host)),
+        _remote_login(host),
     ]
 
 
@@ -243,11 +285,38 @@ def _exec_problems(roots: Roots, host: Host) -> list[str]:
     return problems
 
 
+def _remote_login(host: Host) -> Check:
+    """リモートログイン（sshd）が切れているか（仮決定 88）。"""
+    name = "リモートログインが切れている"
+    reply = host.run(["launchctl", "print", "system/com.openssh.sshd"])
+    if reply.code == 0:
+        return Check(name, ("オンになっている。写しが全部終わったら切る",))
+    if b"Could not find service" in reply.out + reply.err:
+        return Check(name)
+    return Check(name, human=("システム設定 → 一般 → 共有 → リモートログイン",))
+
+
+def _mount_point(roots: Roots, volumes: Path) -> Path:
+    """git で管理する設定の、イメージの開く場所。決まっていない・形が違えば `ValueError`。"""
+    try:
+        config = yaml.safe_load((roots.repo / MOUNT_CONFIG).read_text(encoding="utf-8"))
+        mount = Path(config["mount_point"])
+    except (OSError, yaml.YAMLError, KeyError, TypeError) as exc:
+        raise ValueError(f"イメージの開く場所が決まっていない（{MOUNT_CONFIG}）") from exc
+    if mount.parent != volumes or not _MOUNT_NAME.fullmatch(mount.name):
+        raise ValueError(f"イメージの開く場所の形が違う（{MOUNT_CONFIG}）")
+    return mount
+
+
 def _sealed_problems(roots: Roots, sealed: Any, volumes: Path) -> list[str]:
     """今の Mac にあった封印の物が、リンクを通して、イメージの中に同じ大きさであるか。名前と大きさ
     だけを見る。"""
     if not isinstance(sealed, list) or not sealed:
         return ["写す前の一覧に、封印の物の記録が無い"]
+    try:
+        mount = _mount_point(roots, volumes)
+    except ValueError as exc:
+        return [str(exc)]
     counts = {"リンクを通らない": 0, "リンクの先が無い": 0, "イメージの外": 0, "大きさが違う": 0}
     example: dict[str, str] = {}
 
@@ -264,7 +333,7 @@ def _sealed_problems(roots: Roots, sealed: Any, volumes: Path) -> list[str]:
             add("リンクを通らない", name)
             continue
         target = (base / name).resolve()
-        if not target.is_relative_to(volumes.resolve()):
+        if not target.is_relative_to(mount.resolve()):
             add("イメージの外", name)
         elif not target.exists():
             add("リンクの先が無い", name)

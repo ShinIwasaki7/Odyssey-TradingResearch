@@ -66,7 +66,11 @@ REQUIRED_HOME: Final = (
 SEALED_HOME: Final = "odyssey_d50_spread"
 #: 今の Mac にだけ残る物として、大きさを出すフォルダ（写さない。D71 第3.6節の 3・4）。
 _LEFT_HOME: Final = (".cache/odyssey-research-store",)
-_LEFT_REPO: Final = (".venv",)
+_LEFT_REPO: Final = (
+    (".venv", "作り直す（.venv は x86_64 用）"),
+    # git で管理していないので clone では来ない（仮決定 86）。中身は読まない。
+    (".claude/settings.local.json", "手元だけの設定。要る物を人間が入れ直す"),
+)
 #: 認証の値が入りうる名前（写さない。`.gitignore` の「鍵・秘密の設定」と同じ形）。
 _SECRET: Final = re.compile(
     r"\.env.*|.*\.(pem|key|p12|pfx|ppk)|id_(rsa|ed25519|ecdsa|dsa).*|credentials.*\.json",
@@ -366,8 +370,8 @@ def _runs(
             parts = item.name.split("/")
             if parts[-1] == ".DS_Store":
                 continue
-            if child == "experiments" and "final" in parts[3:-1]:
-                finals.add("/".join(parts[: parts.index("final", 3) + 1]))
+            if (final := _final_folder(item.name)) is not None:
+                finals.add(final)
             if has_sealed_name(parts) or _in_list(options, REPO, item.name):
                 _seal(plan, options, REPO, item)
             elif item.kind != "file":
@@ -380,6 +384,21 @@ def _runs(
                 _leave(plan, REPO, item, REASON_REBUILT)
             else:
                 _leave(plan, REPO, item, REASON_UNKNOWN_RUNS)
+    _stop_at_finals(plan, finals)
+
+
+def _final_folder(name: str) -> str | None:
+    """最終検証の出力（`…/experiments/<実験>/v<版>/final/…`）の中なら、その `final` までの名前。"""
+    parts = name.split("/")
+    folded = [part.casefold() for part in parts[:-1]]
+    if "experiments" in folded:
+        start = folded.index("experiments") + 1
+        if "final" in folded[start:]:
+            return "/".join(parts[: folded.index("final", start) + 1])
+    return None
+
+
+def _stop_at_finals(plan: Plan, finals: set[str]) -> None:
     if finals:
         # 最終検証の出力は 2024 年以降の値から作った物を含む。暗号化せずに別の Mac へ渡してよいか
         # は決まっていない（D71 第9節の 12。設計の時点では 0 件）。
@@ -410,6 +429,7 @@ def _home(
     memory = memory_dir(roots.repo)
     chosen = [*REQUIRED_HOME, memory, *(name for name in also if name.startswith("odyssey_"))]
     stopped = 0
+    finals: set[str] = set()
     for name in dict.fromkeys(chosen):
         if not (roots.home / name).is_dir():
             plan.blockers.append(f"写す物が無い: ~/{name}")
@@ -419,6 +439,8 @@ def _home(
             kind = _home_kind(item.name, records)
             if kind is Kind.JUNK:
                 continue
+            if (final := _final_folder(item.name)) is not None:
+                finals.add(f"~/{final}")
             if kind is Kind.SEALED or _in_list(options, HOME, item.name):
                 _leave(plan, HOME, item, REASON_SEALED)
                 stopped += 1
@@ -431,6 +453,7 @@ def _home(
                 stopped += 1
             else:
                 plan.copies[HOME].append(item)
+    _stop_at_finals(plan, finals)
     if stopped:
         plan.confirms.append(
             f"ホームフォルダの写す物の中に、封印の形か、2024 年以降を含まないと確かめられない物が"
@@ -458,14 +481,16 @@ def _total(plan: Plan, roots: Roots, root: str, name: str, reason: str) -> str:
     for item in walk(base, name):
         size, disk, count = size + item.size, disk + item.disk, count + 1
     if count:
-        plan.left.append(Left(root, f"{name}/", size, disk, reason))
+        label = f"{name}/" if (base / name).is_dir() else name
+        plan.left.append(Left(root, label, size, disk, reason))
     return f"{name}: {count} 個、{size:,} バイト"
 
 
 def _check_sealed_list(plan: Plan, options: Options) -> None:
     if options.sealed_list is None:
-        plan.confirms.append(
-            "封印のイメージに入れた物の一覧（--sealed-list）が無い。D71 第3.12節の表の形で除いた"
+        # 名前だけの下見では、D71 第3.12節の表の形で除いた結果を見せる。
+        (plan.confirms if options.names_only else plan.blockers).append(
+            "封印のイメージに入れた物の一覧（--sealed-list）が無い"
         )
         return
     lost = [
@@ -510,19 +535,9 @@ def _survey(plan: Plan, roots: Roots, git: Git, also: Sequence[str]) -> None:
                 branches.append(f"{path}（ブランチなし）: {count} 個のコミット")
         if path != roots.repo and path.is_relative_to(roots.repo):
             _total(plan, roots, REPO, path.relative_to(roots.repo).as_posix(), "worktree")
-    differs = [
-        name
-        for name in git.names("diff", "--name-only", "--no-renames", "-z", "origin/main", "--")
-        if name.startswith(("data/", "runs/"))
-    ]
-    if differs:
-        plan.confirms.append(
-            f"git で管理する data/ のファイルのうち {len(differs)} 個が origin/main と違う（clone "
-            f"した側には main の物が置かれる。例: {differs[0]}）。"
-            "git pull の後にやり直すか、PR にする"
-        )
-    for name in _LEFT_REPO:
-        _total(plan, roots, REPO, name, "作り直す（.venv は x86_64 用）")
+    _check_records(plan, git)
+    for name, reason in _LEFT_REPO:
+        _total(plan, roots, REPO, name, reason)
     ignored = plan.tables.setdefault("git で管理していない、リポジトリのほかの物", [])
     for name in git.names(
         "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"
@@ -535,6 +550,24 @@ def _survey(plan: Plan, roots: Roots, git: Git, also: Sequence[str]) -> None:
     for title, rows in plan.tables.items():
         if rows and not title.startswith("ほかの"):
             plan.confirms.append(f"{title}: {len(rows)} 件（下の表）")
+
+
+def _check_records(plan: Plan, git: Git) -> None:
+    """git で管理する `data/` の記録（snapshot の閲覧の記録・目録など）に、main に入っていない中身が
+    無いか。閲覧の記録は封印の消費の記録の正本なので、4 つの台帳と同じに止める。名前だけを出す。"""
+    differs = {
+        name
+        for name in git.names("diff", "--name-only", "--no-renames", "-z", "origin/main", "--")
+        if name.startswith(("data/", "runs/"))
+    }
+    # `.gitignore` が除いていない、まだ git に入れていない記録。
+    differs |= set(git.names("ls-files", "--others", "--exclude-standard", "-z", "--", "data"))
+    if differs:
+        names = sorted(differs)
+        plan.blockers.append(
+            f"git で管理する data/ の記録のうち {len(names)} 個が origin/main と違うか、main に無い"
+            f"（例: {names[0]}）。git pull するか、PR で main に入れてからやり直す"
+        )
 
 
 def _ahead(git: Git, ref: str) -> int:

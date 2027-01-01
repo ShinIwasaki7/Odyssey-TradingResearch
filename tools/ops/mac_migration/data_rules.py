@@ -20,7 +20,9 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import date
 from enum import Enum
-from typing import Final
+from typing import Any, Final
+
+from odyssey_fx.marketdata.domain.spread_table import SEALED_NOT_INGESTED
 
 __all__ = [
     "SEALED_NAMES",
@@ -85,15 +87,44 @@ class Records:
 
     def swap_in_research(self, version: str) -> bool:
         """スワップの値の版の表が、研究期間だけと確かめられるか。読む記録は値を含まない。"""
-        if not self.has_version("swap_tables", version):
-            return False
         try:
-            table = json.loads(self.read(f"data/swap_tables/{version}/manifest.json"))["table"]
+            table = self._manifest("swap_tables", version)["table"]
             return table["file"] == "table.csv" and (
                 date.fromisoformat(table["last_date"]) <= _RESEARCH_LAST
             )
         except (ValueError, KeyError, TypeError):
             return False
+
+    def spread_in_research(self, version: str) -> bool:
+        """幅の表の版の直下の値のファイルが、研究期間だけと確かめられるか。
+
+        封印の部分を取り込んでいない版か、その版を元にした後継の版で、研究期間の部分のダイジェストが
+        元の版と同じ物だけ（2024 年以降の値は `sealed/` の下に分かれる。D71 第3.12節の表）。
+        """
+        try:
+            manifest = self._manifest("spread_tables", version)
+            part = manifest["identity"]["research_part_digest"]
+            if (
+                manifest["id"] != version
+                or manifest["table"]["file"] != "table.csv"
+                or manifest["correction"]["file"] != "correction.json"
+                or not _HEX64.fullmatch(part)
+            ):
+                return False
+            if manifest["identity"]["sealed_part"] == {"status": SEALED_NOT_INGESTED}:
+                return True
+            base = self._manifest("spread_tables", manifest["base"]["id"])["identity"]
+            return bool(
+                base["sealed_part"] == {"status": SEALED_NOT_INGESTED}
+                and base["research_part_digest"] == part
+            )
+        except (ValueError, KeyError, TypeError):
+            return False
+
+    def _manifest(self, table: str, version: str) -> Any:
+        if not self.has_version(table, version):
+            raise KeyError(version)
+        return json.loads(self.read(f"data/{table}/{version}/manifest.json"))
 
 
 def has_sealed_name(parts: Sequence[str]) -> bool:
@@ -128,11 +159,7 @@ def classify_data(path: str, *, records: Records) -> Kind:
             len(parts) >= 6 and parts[4] == "RESEARCH_HISTORY"
         )
     elif parts[1] == "spread_tables":
-        allowed = (
-            len(parts) == 4
-            and name in _SPREAD_FILES
-            and records.has_version("spread_tables", parts[2])
-        )
+        allowed = len(parts) == 4 and name in _SPREAD_FILES and records.spread_in_research(parts[2])
     elif parts[1] == "swap_tables" and len(parts) == 4:
         allowed = (name in _SWAP_VALUE_FREE and records.has_version("swap_tables", parts[2])) or (
             name == "table.csv" and records.swap_in_research(parts[2])
