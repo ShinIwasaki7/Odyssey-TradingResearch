@@ -68,9 +68,13 @@ NON_REASON_LITERALS = frozenset(
         "TOOL_FAILED",
         "STOPPED_MIDWAY",
         "RESULT_NOT_RECORDED",
-        # バックテストの記録の状態と、換算のほかの原因（D25 §4.6 の `CONVERSION_STALE` の検査）。
+        # バックテストの記録の状態と、失敗の原因の種類（D25 §4.6 の `CONVERSION_STALE` の検査）。
         "FAILED_DATA_ERROR",
         "OTHER",
+        "CONVERSION_STALENESS_EXCEEDED",
+        "CONVERSION_SKEW_EXCEEDED",
+        "CONVERSION_NO_ROUTE",
+        "CONVERSION_NO_OBSERVATION",
         # エージェントの出力の値（分析役の判断・確かめ役の理由の識別子・境目の破れ）。
         "AMBIGUOUS",
         "CHANGE",

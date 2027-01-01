@@ -15,8 +15,9 @@ from pathlib import Path
 import polars as pl
 import pytest
 
+from odyssey_fx.backtest.portfolio.conversion import ConversionFailure
 from odyssey_fx.backtest.trace.result import RunStatus
-from odyssey_fx.evaluation.adapters.fs_store import OTHER_REASON_KIND
+from odyssey_fx.evaluation.adapters.fs_store import CONVERSION_REASON_PREFIX, OTHER_REASON_KIND
 from tests.fixtures.hypothesis_cards import card_bytes, card_data
 from tests.fixtures.research_runner import Rig, make_rig
 from tests.unit.tools import test_research_runner_cloud_flow as cloud_flow
@@ -34,7 +35,7 @@ from tests.unit.tools.test_research_runner_flow import (
     _until,
 )
 from tests.unit.tools.test_research_runner_stages import _inject
-from tools.ops.research_runner import adapters, runner
+from tools.ops.research_runner import adapters, runner, texts
 from tools.ops.research_runner.ports import FailedPeriod, RunIdsUnreadable
 
 pytestmark = pytest.mark.repo_inputs(
@@ -89,7 +90,11 @@ def test_one_failed_period_stops_the_card_before_the_analysis(rig: Rig) -> None:
     _launch(rig)
     body = _stopped(rig)
     assert _analysts(rig) == []
-    assert "換算が原因で失敗した期間: 1" in body and f"{STALE} 1 期間" in body
+    assert (
+        "【何を決めるか】円への換算の上限を超えて失敗したバックテストの期間が 1 ある"
+        "（レートの観測が古い 1）。この版の結果を" in body
+    )
+    assert "レートが無くて" not in body and "確かめられない" not in body
     assert not any(run in body for run in RUNS) and "fold" not in body
     assert "1. このカードを終える（推奨）" in body
     assert "2. 範囲を変えずに別の変更を選ぶ" in body
@@ -99,7 +104,7 @@ def test_the_trials_of_one_period_are_counted_once(rig: Rig) -> None:
     _fail(rig, STALE, STALE, "CONVERSION_SKEW_EXCEEDED", same_period=True)
     _launch(rig)
     body = _stopped(rig)
-    assert "期間: 1（" in body and f"{STALE} 1 期間" in body
+    assert "期間が 1 ある（レートの観測が古い 1、2 つのレートの観測の時刻がずれている 1）" in body
 
 
 def test_another_change_goes_on_without_stopping_again_for_the_same_version(rig: Rig) -> None:
@@ -158,7 +163,42 @@ def test_a_record_without_the_kind_is_counted(rig: Rig) -> None:
     """理由の種類を書く前のプログラムで実行した run は、換算が原因かもしれない物として止める。"""
     _fail(rig, None)
     _launch(rig)
-    assert "記録なし 1 期間" in _stopped(rig)
+    body = _stopped(rig)
+    assert (
+        "【何を決めるか】データの誤りで失敗したバックテストの期間が 1 あり、原因の記録が無いので、"
+        "円への換算が原因かを確かめられない。" in body
+    )
+    assert "上限を超えて" not in body and "レートが無くて" not in body
+
+
+def test_a_missing_rate_is_not_called_a_limit(rig: Rig) -> None:
+    _fail(rig, "CONVERSION_NO_ROUTE", "CONVERSION_NO_OBSERVATION")
+    _launch(rig)
+    body = _stopped(rig)
+    assert (
+        "円への換算のレートが無くて失敗したバックテストの期間が 2 ある"
+        "（換算の経路が無い 1、レートの観測が無い 1）。" in body
+    )
+    assert "上限" not in body
+
+
+def test_a_deleted_question_is_asked_again_with_the_same_words(rig: Rig) -> None:
+    _fail(rig, STALE, "CONVERSION_NO_ROUTE", None)
+    _launch(rig)
+    first = _stopped(rig)
+    issue = rig.world.issue_for("CONVERSION_STALE")
+    rig.world.gone_issues.add(issue.number)
+    rig.step()
+    again = rig.card(CARD_ID)["reasons"][0]["issue"]
+    assert again != issue.number
+    asked = [line for line in first.splitlines() if line.startswith("【何を決めるか】")]
+    assert asked[0] in rig.world.issues[again].body
+    assert all(word in asked[0] for word in ("上限を超えて", "レートが無くて", "確かめられない"))
+
+
+def test_every_conversion_failure_has_its_own_words() -> None:
+    known = {*texts._CONVERSION_LIMITS, *texts._CONVERSION_NO_RATE}
+    assert known == {f"{CONVERSION_REASON_PREFIX}{item.value}" for item in ConversionFailure}
 
 
 @pytest.mark.parametrize("broken", ["table", "no_manifest", "bad_manifest", "bad_kind", "bad_id"])

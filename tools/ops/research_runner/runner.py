@@ -488,6 +488,7 @@ from tools.ops.research_runner.texts import (
     baseline_question_title,
     card_reason_lines,
     cards_pull,
+    conversion_question,
     exec_pull,
     final_pull,
     fix_pull,
@@ -2184,13 +2185,16 @@ class Runner:
             appendix += missing_component_lines(
                 item.detail, missing if isinstance(missing, str) else None
             )
+        question = BOUNDARY_QUESTION if item.hold else None
+        if item.reason == "CONVERSION_STALE" and item.detail:
+            question = item.detail  # 原因の種類ごとの文（最初の問いと同じ文）
         try:
             issue = self._ask(
                 ctx,
                 item.reason,
                 card,
                 item.detail,
-                question=BOUNDARY_QUESTION if item.hold else None,
+                question=question,
                 appendix=appendix,
                 variant=item.variant,
                 new_stop=False,
@@ -5163,10 +5167,9 @@ class Runner:
             if kind != _OTHER_REASON_KIND:
                 periods.setdefault(kind, set()).add(item.period)
         if periods:
-            shown = "、".join(f"{kind} {len(periods[kind])} 期間" for kind in sorted(periods))
-            total = len(set().union(*periods.values()))
-            detail = f"換算が原因で失敗した期間: {total}（理由の種類ごと: {shown}）"
-            self._stop_card(ctx, card, "CONVERSION_STALE", detail, appendix=(detail,))
+            # 止まりの細部にも問いの文を持つ（issue が消されて問い直すとき、同じ文を出す）。
+            question = conversion_question(periods)
+            self._stop_card(ctx, card, "CONVERSION_STALE", question, question=question)
         card.checks.pop(_CONVERSION_CHECK)
         return bool(periods)
 

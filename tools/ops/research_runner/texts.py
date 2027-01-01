@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping, Sequence, Set
 from dataclasses import dataclass
 from typing import Any, Final
 from zoneinfo import ZoneInfo
@@ -85,6 +85,7 @@ __all__ = [
     "merge_hold_text",
     "mirror_body",
     "mirror_line",
+    "conversion_question",
     "missing_component_lines",
     "notice_body",
     "notice_line",
@@ -368,6 +369,53 @@ def fix_pull(
 
 def question_title(reason: str, card: str | None) -> str:
     return f"[runner] 止まった: {shown_identifier(reason)} {card if card is not None else '全体'}"
+
+
+#: 換算が原因の失敗の種類（記録票の `reason_kind`）の言葉。上限の超過と、レートが無い物。
+_CONVERSION_LIMITS: Final = {
+    "CONVERSION_STALENESS_EXCEEDED": "レートの観測が古い",
+    "CONVERSION_SKEW_EXCEEDED": "2 つのレートの観測の時刻がずれている",
+}
+_CONVERSION_NO_RATE: Final = {
+    "CONVERSION_NO_ROUTE": "換算の経路が無い",
+    "CONVERSION_NO_OBSERVATION": "レートの観測が無い",
+}
+
+
+def conversion_question(periods: Mapping[str, Set[str]]) -> str:
+    """`CONVERSION_STALE` の問い（D25 §4.6・§4.7）。`periods` は理由の種類ごとの期間の集まり。
+
+    原因を、上限の超過・レートが無い・記録が無く確かめられない、に分けて言う。書くのは種類と期間の
+    数だけ（日付・値・識別子は書かない）。
+    """
+
+    def part(words: Mapping[str, str]) -> tuple[int, str]:
+        found = [(words[kind], periods[kind]) for kind in words if periods.get(kind)]
+        total = len(set().union(*(names for _, names in found)))
+        return total, "、".join(f"{word} {len(names)}" for word, names in found)
+
+    lines = []
+    count, kinds = part(_CONVERSION_LIMITS)
+    if count:
+        lines.append(
+            f"円への換算の上限を超えて失敗したバックテストの期間が {count} ある（{kinds}）"
+        )
+    count, kinds = part(_CONVERSION_NO_RATE)
+    if count:
+        lines.append(
+            f"円への換算のレートが無くて失敗したバックテストの期間が {count} ある（{kinds}）"
+        )
+    known = {*_CONVERSION_LIMITS, *_CONVERSION_NO_RATE}
+    unknown = set().union(*(names for kind, names in periods.items() if kind not in known))
+    if unknown:
+        lines.append(
+            f"データの誤りで失敗したバックテストの期間が {len(unknown)} あり、原因の記録が"
+            "無いので、円への換算が原因かを確かめられない"
+        )
+    return (
+        "。".join(lines) + "。この版の結果を分析・報告に使う前に止めた（失敗したバックテストも"
+        "試行に数える）。このカードをどうするか"
+    )
 
 
 def missing_component_lines(reason_id: str, missing: str | None) -> list[str]:
