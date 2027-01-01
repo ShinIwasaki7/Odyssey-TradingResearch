@@ -72,7 +72,7 @@ from odyssey_fx.evaluation.domain.search import (
     CandidateStatus,
     FoldSelection,
     LedgerRowKind,
-    TrialLedgerEntryV4,
+    TrialLedgerEntryV6,
     TrialLedgerEvent,
     TrialPhase,
     TrialUnitKey,
@@ -209,9 +209,9 @@ def test_the_ledger_rows_are_of_the_version_written_now(setup: _Setup) -> None:
     contents = read_trial_ledger_file(setup.workspace.repo / "research" / "trial_ledger.jsonl")
     assert isinstance(contents, TrialLedgerContents), contents
     started, finished = (line.entry for line in contents.lines[:2])
-    assert started.schema_version == TRIAL_LEDGER_SCHEMA_VERSION == 4
+    assert started.schema_version == TRIAL_LEDGER_SCHEMA_VERSION == 6
     # これから書く本番の実験の行にも種類の欄が付く（人間の決定 2026-12-24。D46 の決定 D46-R1）。
-    assert isinstance(started, TrialLedgerEntryV4) and isinstance(finished, TrialLedgerEntryV4)
+    assert isinstance(started, TrialLedgerEntryV6) and isinstance(finished, TrialLedgerEntryV6)
     assert started.kind is finished.kind is LedgerRowKind.SEARCH
     assert finished.screening_result is None and finished.screening_artifact_digest is None
     assert started.event is TrialLedgerEvent.STARTED and finished.event is TrialLedgerEvent.FINISHED

@@ -112,7 +112,7 @@ from odyssey_fx.evaluation.domain.search import (
     SearchPlan,
     TrialLedgerBinding,
     TrialLedgerEntry,
-    TrialLedgerEntryV4,
+    TrialLedgerEntryV6,
     TrialLedgerEvent,
     TrialLedgerLine,
     TrialPhase,
@@ -662,7 +662,7 @@ class RunExperiment:
             if isinstance(built, str):
                 raise TrialLedgerStop(f"{built}; {stopped}")
             written = built
-        entry = TrialLedgerEntryV4(
+        entry = TrialLedgerEntryV6(
             schema_version=TRIAL_LEDGER_SCHEMA_VERSION,
             event=TrialLedgerEvent.STARTED,
             experiment_id=manifest.experiment_id,

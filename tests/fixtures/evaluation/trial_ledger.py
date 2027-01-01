@@ -40,8 +40,11 @@ from odyssey_fx.evaluation.domain.search import (
     TRIAL_LEDGER_SCHEMA_VERSION,
     TRIAL_LEDGER_SCHEMA_VERSION_2,
     TRIAL_LEDGER_SCHEMA_VERSION_3,
+    TRIAL_LEDGER_SCHEMA_VERSION_4,
     TRIAL_LEDGER_SCHEMA_VERSION_5,
+    TRIAL_LEDGER_SCHEMA_VERSION_7,
     ComparisonBasis,
+    ComparisonBasisV6,
     EvidenceAxis,
     LedgerResults,
     LedgerRowKind,
@@ -52,6 +55,8 @@ from odyssey_fx.evaluation.domain.search import (
     TrialLedgerEntryV3,
     TrialLedgerEntryV4,
     TrialLedgerEntryV5,
+    TrialLedgerEntryV6,
+    TrialLedgerEntryV7,
     TrialLedgerEvent,
     TrialLedgerLine,
     VariantLedgerResult,
@@ -59,6 +64,8 @@ from odyssey_fx.evaluation.domain.search import (
 )
 from odyssey_fx.evaluation.domain.variant import Paired, RunVariants, Variant
 from odyssey_fx.marketdata.domain.series import PriceBasis, SeriesId
+from odyssey_fx.marketdata.domain.spread_table import SpreadTableRef
+from odyssey_fx.marketdata.domain.swap_table import SwapTableRef
 
 __all__ = [
     "basis",
@@ -71,6 +78,9 @@ __all__ = [
     "started",
     "version_2",
     "version_3",
+    "version_4",
+    "version_5",
+    "with_refs",
     "with_nonce",
     "without_candidate",
     "write_ledger",
@@ -83,14 +93,14 @@ def _policy(kind: str) -> PolicyRef:
     return PolicyRef(policy_kind=kind, policy_id=kind, version=1, digest=digest(kind))
 
 
-def basis() -> Paired[ComparisonBasis]:
+def basis() -> Paired[ComparisonBasisV6]:
     """形だけを満たす組ごとの比較の前提（値はテスト用。2026-10-21 改訂で組の写像）。"""
     return Paired.build(variant_basis)
 
 
-def variant_basis(variant: Variant) -> ComparisonBasis:
-    """組 1 つの比較の前提（snapshot は組ごとに別の値）。"""
-    return ComparisonBasis(
+def variant_basis(variant: Variant) -> ComparisonBasisV6:
+    """組 1 つの比較の前提（snapshot は組ごとに別の値。換算・スワップ・幅の表は使っていない）。"""
+    return ComparisonBasisV6(
         research_policy_ref=_policy("research"),
         metric_set_version=2,
         snapshot_ref=SnapshotRef(snapshot_id=SnapshotId(digest(f"snapshot {variant.value}"))),
@@ -116,7 +126,31 @@ def variant_basis(variant: Variant) -> ComparisonBasis:
         variant=variant,
         time_rule_table_ref=None,
         run_end=RunEndMode.MARK_TO_MARKET,
+        conversion_snapshot_ref=None,
+        swap_table_ref=None,
+        spread_table_ref=None,
     )
+
+
+def with_refs[EntryT: TrialLedgerEntry](entry: EntryT, swap: str = "swap") -> EntryT:
+    """換算・スワップ・幅の表を使った行（値は人工。`swap` ごとに別のスワップの値の版）。"""
+
+    def used(variant: Variant, item: ComparisonBasis) -> ComparisonBasis:
+        assert isinstance(item, ComparisonBasisV6)
+        return replace(
+            item,
+            conversion_snapshot_ref=SnapshotRef(
+                snapshot_id=SnapshotId(digest(f"conversion {variant.value}"))
+            ),
+            swap_table_ref=SwapTableRef(
+                version_id=digest(swap).hex, research_part_digest=digest(f"{swap} part").hex
+            ),
+            spread_table_ref=SpreadTableRef(
+                version_id=digest("spread").hex, research_part_digest=digest("spread part").hex
+            ),
+        )
+
+    return replace(entry, basis=entry.basis.map(used))
 
 
 def experiment_id(name: str) -> ExperimentId:
@@ -129,9 +163,9 @@ def started(
     *,
     nonce: str = "0" * 32,
     purpose: StandardPurpose = StandardPurpose.MECHANISM_CHECK,
-) -> TrialLedgerEntryV4:
-    """開始の行（`name` ごとに別の実験。いま書く形 = 形式版 4 の探索の行）。"""
-    return TrialLedgerEntryV4(
+) -> TrialLedgerEntryV6:
+    """開始の行（`name` ごとに別の実験。いま書く形 = 形式版 6 の探索の行）。"""
+    return TrialLedgerEntryV6(
         schema_version=TRIAL_LEDGER_SCHEMA_VERSION,
         event=TrialLedgerEvent.STARTED,
         experiment_id=experiment_id(name),
@@ -162,7 +196,7 @@ def started(
     )
 
 
-def screening_started(name: str = "a", execution: int = 1) -> TrialLedgerEntryV4:
+def screening_started(name: str = "a", execution: int = 1) -> TrialLedgerEntryV6:
     """事前スクリーニングの開始の行（本番の実験 `exp_<name>` の事前スクリーニング。
     識別子は本番と別）。"""
     return replace(
@@ -173,33 +207,53 @@ def screening_started(name: str = "a", execution: int = 1) -> TrialLedgerEntryV4
     )
 
 
-def stage_started(name: str = "a", execution: int = 1) -> TrialLedgerEntryV5:
+def stage_started(name: str = "a", execution: int = 1) -> TrialLedgerEntryV7:
     """段の始めの行（カードの実験 `exp_<name>` の段 0。標準の組だけを実行する）。"""
     entry = started(name, execution)
-    values = {item: getattr(entry, item) for item in TrialLedgerEntryV4.__dataclass_fields__}
+    values = {item: getattr(entry, item) for item in TrialLedgerEntryV6.__dataclass_fields__}
     values |= {
-        "schema_version": TRIAL_LEDGER_SCHEMA_VERSION_5,
+        "schema_version": TRIAL_LEDGER_SCHEMA_VERSION_7,
         "experiment_id": experiment_id(f"stage {name}"),
         "experiment_name": f"stage_exp_{name}",
         "strategy_id": f"exp_{name}_stage0",
         "trial_count": 1,
         "kind": LedgerRowKind.STAGE,
     }
-    return TrialLedgerEntryV5(
+    return TrialLedgerEntryV7(
         **values, stage_variants=(Variant.STANDARD,), stage_result=None, stage_result_digest=None
     )
 
 
+def _older[EntryT: TrialLedgerEntry](
+    entry: TrialLedgerEntry, shape: type[EntryT], schema_version: int
+) -> EntryT:
+    """同じ中身の、形式版 5 以下の行（比較の前提は、後から足した 3 項目の無い型）。"""
+    values = {name: getattr(entry, name) for name in shape.__dataclass_fields__}
+    names = ComparisonBasis.__dataclass_fields__
+    basis = entry.basis.map(
+        lambda _, item: ComparisonBasis(**{name: getattr(item, name) for name in names})
+    )
+    return shape(**{**values, "schema_version": schema_version, "basis": basis})
+
+
 def version_2(entry: TrialLedgerEntry) -> TrialLedgerEntry:
     """同じ中身の形式版 2 の行（もう書いてある行の形。種類と事前スクリーニングの欄が無い）。"""
-    values = {name: getattr(entry, name) for name in TrialLedgerEntry.__dataclass_fields__}
-    return TrialLedgerEntry(**{**values, "schema_version": TRIAL_LEDGER_SCHEMA_VERSION_2})
+    return _older(entry, TrialLedgerEntry, TRIAL_LEDGER_SCHEMA_VERSION_2)
 
 
 def version_3(entry: TrialLedgerEntry) -> TrialLedgerEntryV3:
     """同じ中身の形式版 3 の行（もう書いてある行の形。いつも両組の結果を持つ）。"""
-    values = {name: getattr(entry, name) for name in TrialLedgerEntryV3.__dataclass_fields__}
-    return TrialLedgerEntryV3(**{**values, "schema_version": TRIAL_LEDGER_SCHEMA_VERSION_3})
+    return _older(entry, TrialLedgerEntryV3, TRIAL_LEDGER_SCHEMA_VERSION_3)
+
+
+def version_4(entry: TrialLedgerEntry) -> TrialLedgerEntryV4:
+    """同じ中身の形式版 4 の行（もう書いてある行の形。比較の前提の 3 項目の欄が無い）。"""
+    return _older(entry, TrialLedgerEntryV4, TRIAL_LEDGER_SCHEMA_VERSION_4)
+
+
+def version_5(entry: TrialLedgerEntry) -> TrialLedgerEntryV5:
+    """同じ中身の形式版 5 の段の行（比較の前提の 3 項目の欄が無い）。"""
+    return _older(entry, TrialLedgerEntryV5, TRIAL_LEDGER_SCHEMA_VERSION_5)
 
 
 def without_candidate(entry: TrialLedgerEntry) -> TrialLedgerEntry:

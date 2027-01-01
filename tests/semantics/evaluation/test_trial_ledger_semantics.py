@@ -21,11 +21,12 @@ from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import pytest
 
 from odyssey_fx.common.canonical import digest, encode
+from odyssey_fx.common.errors import KernelValueError
 from odyssey_fx.common.time import Interval
 from odyssey_fx.evaluation.adapters import fs_store
 from odyssey_fx.evaluation.adapters.fs_store import (
@@ -43,6 +44,8 @@ from odyssey_fx.evaluation.application.ports import (
 )
 from odyssey_fx.evaluation.domain.experiment import ExperimentStatus
 from odyssey_fx.evaluation.domain.search import (
+    ComparisonBasis,
+    ComparisonBasisV6,
     LedgerResults,
     LedgerRowKind,
     LineageSource,
@@ -59,6 +62,7 @@ from odyssey_fx.evaluation.domain.search import (
     TrialLedgerEntryV3,
     TrialLedgerEntryV4,
     TrialLedgerEntryV5,
+    TrialLedgerEntryV6,
     TrialLedgerEvent,
     TrialLedgerLine,
     count_prior_executions,
@@ -87,7 +91,10 @@ from tests.fixtures.evaluation.trial_ledger import (
     started,
     version_2,
     version_3,
+    version_4,
+    version_5,
     with_nonce,
+    with_refs,
     without_candidate,
     write_ledger,
 )
@@ -487,11 +494,11 @@ def _screening_finished(
     )
 
 
-@pytest.mark.parametrize("written", [version_2, version_3])
+@pytest.mark.parametrize("written", [version_2, version_3, version_4])
 def test_old_lines_are_read_as_written_and_counted_with_the_new_lines(
     tmp_path: Path, written: Callable[[TrialLedgerEntry], TrialLedgerEntry]
 ) -> None:
-    """版 2・3 の行は書いたときの形のまま読み、バイトもハッシュ値も変えない。いま書く形の行を
+    """版 2〜4 の行は書いたときの形のまま読み、バイトもハッシュ値も変えない。いま書く形の行を
     同じ鎖に足せる。"""
     old = written(started("a"))
     kept = chain([old, written(finished(started("a")))])
@@ -504,7 +511,7 @@ def test_old_lines_are_read_as_written_and_counted_with_the_new_lines(
     contents = _read(tmp_path)
     assert contents.lines == (*kept, *added)
     assert type(contents.lines[0].entry) is type(old)
-    assert (b'"kind"' in before) is (written is version_3)
+    assert (b'"kind"' in before) is (written is not version_2)
     assert next_execution(contents.lines, experiment_id("a")) == 3
     counts = count_prior_executions(contents.lines, added[-1])
     assert [item.kind for item in counts.same_strategy] == [
@@ -513,7 +520,7 @@ def test_old_lines_are_read_as_written_and_counted_with_the_new_lines(
     ]
 
 
-@pytest.mark.parametrize("version", [1, 5, True, "3", None])
+@pytest.mark.parametrize("version", [1, 4, 5, 7, 8, True, "3", None])
 def test_an_unknown_row_version_is_entry_invalid(tmp_path: Path, version: object) -> None:
     raw = json.loads(ledger_line_bytes(chain([started("a")])[0]))["entry"]
     raw["schema_version"] = version
@@ -585,10 +592,10 @@ def test_version_4_lines_are_read_with_and_without_the_candidate(tmp_path: Path)
             version_2(started("a")),
             version_3(started("a", 2)),
             version_3(finished(started("a", 2))),
-            first,
-            finished(first),
-            second,
-            without_candidate(finished(second)),
+            version_4(first),
+            version_4(finished(first)),
+            version_4(second),
+            version_4(without_candidate(finished(second))),
         ]
     )
     path = write_ledger(tmp_path, lines)
@@ -712,7 +719,95 @@ def test_the_screening_identity_depends_on_its_five_materials() -> None:
     assert len(ids) == len(changes) and same not in ids
 
 
-# --- 段の比較の行（形式版 5。D45 §4.7・§20.6。決定 B2-3・B2-20）-----------------------------------
+# --- 比較の前提の 3 項目と、行の形式版 6・7（D09 §3・§10.12.6。人間の決定 2026-12-31）------------
+
+_ADDED: Final = ("conversion_snapshot_ref", "swap_table_ref", "spread_table_ref")
+
+
+def _raw_entry(entry: TrialLedgerEntry) -> dict[str, Any]:
+    found: dict[str, Any] = json.loads(ledger_line_bytes(chain([entry])[0]))["entry"]
+    return found
+
+
+@pytest.mark.parametrize(
+    ("entry", "older", "versions"),
+    [
+        (with_refs(started("a")), version_4, (6, 4)),
+        (with_refs(finished(started("a"))), version_4, (6, 4)),
+        (with_refs(screening_started("a")), version_4, (6, 4)),
+        (with_refs(stage_started("a")), version_5, (7, 5)),
+    ],
+)
+def test_the_new_rows_add_only_the_version_and_the_three_items(
+    entry: TrialLedgerEntry,
+    older: Callable[[TrialLedgerEntry], TrialLedgerEntry],
+    versions: tuple[int, int],
+) -> None:
+    """新しい形と前の形の違いは、版の番号と比較の前提の 3 項目だけ。"""
+    new, old = _raw_entry(entry), _raw_entry(older(entry))
+    assert (new["schema_version"], old["schema_version"]) == versions
+    for variant in ("standard", "candidate"):
+        for name in _ADDED:
+            assert name not in old["basis"][variant]
+            assert new["basis"][variant].pop(name) is not None
+    new["schema_version"] = old["schema_version"]
+    assert new == old
+
+
+def test_old_and_new_rows_are_read_and_counted_together(tmp_path: Path) -> None:
+    """版 2〜7 の行を同じ鎖で読む。前の行は 3 項目の欄が無い型のまま、使っていない行は `None`。
+    数え方は 3 項目の値と行の形の版によらない。CI の台帳の検査も同じ読み口なので通る。"""
+    used = with_refs(started("a", 5))
+    entries = [
+        version_2(started("a")),
+        version_3(started("a", 2)),
+        version_4(started("a", 3)),
+        version_5(stage_started("a")),
+        started("a", 4),
+        used,
+        with_refs(finished(started("a", 5))),
+        with_refs(stage_started("a", 2)),
+    ]
+    lines = chain(entries)
+    path = write_ledger(tmp_path, lines)
+    contents = _read(tmp_path)
+    assert contents.lines == tuple(lines)
+    assert [line.entry.schema_version for line in contents.lines] == [2, 3, 4, 5, 6, 6, 6, 7]
+    kinds = [type(line.entry.basis.standard) for line in contents.lines]
+    assert kinds == [ComparisonBasis] * 4 + [ComparisonBasisV6] * 4
+    plain = contents.lines[4].entry.basis.standard
+    assert [getattr(plain, name) for name in _ADDED] == [None] * 3
+    assert contents.lines[5].entry.basis == used.basis
+    assert ledgers.LEDGERS[0][2](path.read_bytes()) is None
+    assert next_execution(contents.lines, experiment_id("a")) == 6
+    counts = count_prior_executions(contents.lines, lines[5])
+    assert (counts.overlapping_executions, counts.overlapping_trials) == (5, 4 * 4 + 1)
+    assert len(counts.same_strategy) == 4
+
+
+def test_a_row_and_its_basis_have_the_same_version() -> None:
+    """行の形の版と比較の前提の型が食い違う行は作れない。"""
+    new, old = started("a"), version_4(started("a"))
+    for entry, other in ((new, old), (old, new)):
+        with pytest.raises(KernelValueError, match="holds a ComparisonBasis"):
+            replace(entry, basis=other.basis)
+
+
+@pytest.mark.parametrize("name", _ADDED)
+def test_a_new_row_without_one_of_the_three_items_is_refused(tmp_path: Path, name: str) -> None:
+    """新しい形の行は、使っていない項目も `null` と書く。欄ごと無い行・別の型の値は読まない。"""
+    for change in ("drop", "wrong"):
+        raw = _raw_entry(started("a"))
+        if change == "drop":
+            del raw["basis"]["standard"][name]
+        else:
+            raw["basis"]["standard"][name] = "text"
+        body = {"digest": digest({"entry": raw, "prev": None}).hex, "entry": raw, "prev": None}
+        write_ledger(tmp_path, [encode(body) + b"\n"])
+        assert _failure(tmp_path).kind is TrialLedgerDefect.ENTRY_INVALID
+
+
+# --- 段の比較の行（形式版 5・7。D45 §4.7・§20.6。決定 B2-3・B2-20）------------------------------
 
 
 def _stage_finished(opening: TrialLedgerEntryV5) -> TrialLedgerEntryV5:
@@ -761,9 +856,9 @@ def test_a_failed_stage_is_told_from_the_ledger_alone(tmp_path: Path) -> None:
     assert stage_result_of(read[0]) is None
 
 
-def test_the_other_rows_keep_the_schema_version_4() -> None:
-    """形を変えるのは段の行だけ（探索・基準・事前スクリーニングの行は、今までと同じバイト列）。"""
-    assert type(started("a")) is TrialLedgerEntryV4
+def test_only_the_stage_rows_have_the_stage_columns() -> None:
+    """段の欄を持つのは段の行だけ（探索・基準・事前スクリーニングの行は持たない）。"""
+    assert type(started("a")) is TrialLedgerEntryV6
     assert b"stage_variants" not in ledger_line_bytes(chain([started("a")])[0])
 
 
@@ -774,7 +869,7 @@ def _stage_shapes() -> dict[str, list[TrialLedgerEntry]]:
     return {
         "a name without the prefix": [replace(opening, experiment_name="exp_a")],
         "a search named as a stage": [replace(search, experiment_name="stage_exp_a")],
-        "a stage in the schema version 4": [
+        "a stage in the schema version of the other rows": [
             replace(search, experiment_name="stage_exp_a", kind=LedgerRowKind.STAGE)
         ],
         "a start with a result": [replace(opening, stage_result_digest=digest("early"))],
