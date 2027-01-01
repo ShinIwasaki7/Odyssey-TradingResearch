@@ -442,6 +442,10 @@ class World:
                 merged[change.path] = head_files[change.path]
         return merged
 
+    def applied_changes(self, pr: FakePr) -> tuple[Change, ...]:
+        """PR を main の先頭に当てたときに変わるファイル（GitHub の試しの merge の差分）。"""
+        return _changes(self.files(self.main), self._applied(pr))
+
     def ci(self, pr: FakePr) -> None:
         """CI の段の検査 1〜8 を本物のまま当てる（基点は main、先頭は試しの merge）。"""
         base_files, head_files = self.files(self.main), self._applied(pr)

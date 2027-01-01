@@ -1393,10 +1393,11 @@ def _asked(rig: Rig) -> list[Any]:
 
 
 def _ended(rig: Rig, old: int | None) -> None:
-    """「終える」が今までどおり最後まで進んだ: C14・人間の終わり・問いなし・印なし・予約なし。
+    """「終える」が最後まで進んだ: C14・元の終わり方の理由のまま（棄却されたカード。D33 §3.9 の
+    行 3）・問いなし・印なし・予約なし。
     終わりの PR が開いていれば、閉じて作り直した物が 1 つ merge される。"""
     card = rig.card(CARD_ID)
-    assert card["phase"] == "C14" and card["outcome"] == "TOOL_FAILURE"
+    assert card["phase"] == "C14" and card["outcome"] == "GATE_FAILED"
     assert card["ending"] is None and _reasons(rig) == []
     assert card["procs"] == {} and card["reservations"] == [] and len(_spawns(rig)) == 1
     (first,) = _asked(rig)

@@ -48,7 +48,7 @@ REBUILT_RUNS: Final = ("viewer",)
 
 _RUN_ID: Final = re.compile(r"[0-9a-f]{64}")
 _VERSION: Final = re.compile(r"v([1-9][0-9]*)")
-#: 採用審査が「進める」でない終わり方（`runner.py` の `_NOT_CANDIDATE` と同じ。テストで照らす）。
+#: 採用審査が「進める」でない終わり方（`finished.py` の `_NOT_CANDIDATE` と同じ。テストで照らす）。
 _NOT_CANDIDATE: Final = (None, "NOT_ADVANCE", "DEFERRED")
 
 #: 版のディレクトリ → 使った run の識別子。読めなければ例外。

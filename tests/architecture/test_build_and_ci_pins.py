@@ -67,8 +67,8 @@ def test_every_build_requirement_is_pinned() -> None:
     assert {match["name"] for match in matches.values() if match is not None} == BUILD_TOOLS
 
 
-def test_both_workflows_are_checked() -> None:
-    assert [path.name for path in WORKFLOWS] == ["ci.yml", "ledger.yml"]
+def test_every_workflow_is_checked() -> None:
+    assert [path.name for path in WORKFLOWS] == ["ci.yml", "ledger.yml", "macos-arm64.yml"]
 
 
 def test_every_ci_part_is_pinned_to_one_commit() -> None:

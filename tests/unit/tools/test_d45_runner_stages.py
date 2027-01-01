@@ -858,9 +858,14 @@ def test_a_first_version_whose_program_cannot_run_the_stage_is_unavailable(
     _untouched(rig)
 
 
-def test_a_card_computed_on_aws_goes_on_without_stages_or_a_table(rig: Rig) -> None:
+@pytest.mark.parametrize("home", [False, True])
+def test_a_card_computed_on_aws_goes_on_without_stages_or_a_table(rig: Rig, home: bool) -> None:
+    """手元に持ち帰ったカード（D71 §3.3）も、最初の版を AWS で実行したことは変わらない。"""
     _put_card(rig, CARD_ID, reasons=("STAGE_SAME_AS_OTHER", None), reservations=[], repro="MATCH")
-    rig.runner().places.fix(CARD_ID, "aws", format_time(rig.clock.now()))
+    places = rig.runner().places
+    places.fix(CARD_ID, "aws", format_time(rig.clock.now()))
+    if home:
+        places.mark_brought_home(CARD_ID, format_time(rig.clock.now()), [])
     card = StateStore(rig.paths.state_dir).load_card(CARD_ID)
     runner = rig.runner()
     ctx = runner_module._Context(GlobalState(), {CARD_ID: card}, rig.clock.now(), rig.world.main)

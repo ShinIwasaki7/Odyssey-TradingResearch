@@ -23,7 +23,7 @@ from tools.ops.mac_migration.listing import HOME, REPO, Roots
 from tools.ops.mac_migration.plan import memory_dir
 from tools.ops.mac_migration.run_rules import _NOT_CANDIDATE
 from tools.ops.research_runner import cli as runner_cli
-from tools.ops.research_runner import runner
+from tools.ops.research_runner import finished
 from tools.ops.research_runner.state import CardState, GlobalState, OpenReason, StateStore
 from tools.viewer import progress_page
 
@@ -945,7 +945,7 @@ def test_copied_constants_match_their_sources() -> None:
         evaluator.KEYCHAIN_SERVICE,
         design_audit.KEYCHAIN_SERVICE,
     )
-    assert _NOT_CANDIDATE == runner._NOT_CANDIDATE
+    assert _NOT_CANDIDATE == finished._NOT_CANDIDATE
     script = Path(__file__).parents[3] / "tools/survey/aws_mt5_probe/lib.sh"
     assert f'PROBE_PROFILE="{checks.WANTED_PROFILE}"' in script.read_text(encoding="utf-8")
 

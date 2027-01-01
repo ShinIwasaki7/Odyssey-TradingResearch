@@ -68,6 +68,7 @@ __all__ = [
     "PR_KIND_NAMES",
     "PullText",
     "REASON_HEADING",
+    "SEALED_IMAGE_BEFORE_MERGE",
     "BASELINE_FAILURE_WORDS",
     "STOP_LABEL",
     "WEEKLY_LABEL",
@@ -330,6 +331,13 @@ def card_reason_lines(card: Card | None) -> list[str]:
     return lines
 
 
+#: 関所 1 の PR の本文に足す、merge の前の人間の操作（D71 第3.12節の 7）。
+SEALED_IMAGE_BEFORE_MERGE: Final = (
+    "【merge の前に】封印のデータを暗号化したイメージに置いているなら、暗号化したイメージを開く。"
+    "閉じたままだと、最終検証は封印を使わずに止まる。最終検証が終わったら閉じる。"
+)
+
+
 def fix_pull(
     *,
     card: str,
@@ -350,6 +358,7 @@ def fix_pull(
         f"【背景】カード {card}・実験 {experiment}・実行 {execution}・{at}。"
         "審査が「進める」になり、"
         "固定の前の機械の検査（9 項目）を通った。",
+        SEALED_IMAGE_BEFORE_MERGE,
         "1. merge する（推奨） — 最終検証が始まる（関所 1。決定 143）",
         "2. merge せずに閉じる — 候補を進めずに、このカードの一巡を終える",
         "返信は不要（merge か閉じるかで答える）。成績の数値・判定の値は書いていない。",
@@ -371,6 +380,16 @@ def fix_pull(
 
 
 # --- 関所 2 の問い（D25 §4.7） ----------------------------------------------------------
+
+#: 理由ごとに、問いの背景の後に足す文。最終検証は、封印のデータを入れた暗号化したディスクイメージが
+#: 閉じていると、封印を使わずに止まる（D71 第3.12節の 4、仮決定 29）。
+_REASON_NOTES: Final[Mapping[str, str]] = {
+    "FINAL_VALIDATION_FAILED": (
+        "封印のデータを暗号化したイメージに置いているなら、閉じたままだと最終検証は始まらない"
+        "（封印は使わずに止まる）。暗号化したイメージを開いてから、起動し直す答えを選ぶ。"
+        "最終検証が終わったら閉じる。"
+    ),
+}
 
 
 def question_title(reason: str, card: str | None) -> str:
@@ -467,6 +486,8 @@ def question_body(
         shown_identifier(reason),
     ]
     lines = [f"【何を決めるか】{question}", f"【背景】{'・'.join(background)}", *appendix]
+    if (note := _REASON_NOTES.get(reason)) is not None:
+        lines.append(note)
     lines += [
         f"{index}. {option.label} — {option.impact}" for index, option in enumerate(options, 1)
     ]
@@ -651,8 +672,8 @@ def stall_lines(
     """`MERGE_STALLED` の問いの背景の後に足す行（D33 §3.6）。成績の数値・判定の値は書かない。
 
     `not_asked` は、merge できると読めても Voyager Research Engine が頼まない理由（開き直された PR・
-    出来事の歴史を読めない。後片付けの PR）。必須の検査に古い落ちが残る PR でも書く
-    （D33 第15.4節の 1）。
+    出来事の歴史を読めない。後片付けの PR）。merge できると読めない PR（必須の検査が待ち・
+    実行中・一覧に無い・古い落ちが残る）でも書く（D33 第3.9節の v1.0 の注記の 1、第15.4節の 1）。
     """
     which = (
         "検査が終わらない（待ち・実行中が 90 分。待ちの時計）"
@@ -667,7 +688,7 @@ def stall_lines(
     else:
         problems = [name for name, verdict in required if verdict is not RequiredCheck.READY]
         readable = f"読めない（{'、'.join(problems) or '必須の検査の読みが無い'}）"
-        if not_asked and any(verdict is RequiredCheck.STALE_FAILURE for _, verdict in required):
+        if not_asked:
             readable += f"。実行器は merge を頼まない: {not_asked}"
     return [
         f"止まった時計: {which}",

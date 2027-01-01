@@ -877,6 +877,22 @@ def test_the_local_data_check_looks_at_names_only(tmp_path: Path, case: str) -> 
         assert missing == [f"snapshot {'a' * 64}（研究期間の区分 RESEARCH_HISTORY を含む）"]
 
 
+def test_the_local_data_check_does_not_need_the_sealed_disk_image(tmp_path: Path) -> None:
+    """2024 年以降の区分と、値の版の封印の部分が、閉じたイメージを指すリンクでも、研究期間のデータが
+    そろっていれば「無い」と数えない（D71 第3.12節の 3、第9節の 10）。"""
+    snapshots = tmp_path / "data" / "snapshots"
+    _place_local_data(snapshots, {"a" * 64}, {"b" * 64}, series=("GBPUSD_1h_bid",))
+    closed = tmp_path / "closed"
+    for place in (
+        snapshots / ("a" * 64) / "GBPUSD_1h_bid" / "LEGACY_HOLDOUT",
+        tmp_path / "data" / "swap_tables" / ("b" * 64) / "sealed",
+    ):
+        place.symlink_to(closed / place.name, target_is_directory=True)
+        assert not place.exists()
+    inputs = runner_module._Inputs(("a" * 64,), ("b" * 64,), ())
+    assert runner_module._local_data_missing(snapshots, inputs) == []
+
+
 # --- 表示（D40 §3.5、仮置き 6） --------------------------------------------------------------
 
 
