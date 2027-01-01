@@ -2,13 +2,15 @@
 
 - `make_links`: 元の場所に何も無いときに、リンクを張る（引っ越しの後）。何も消さない。
 - `removal_list`・`replace_with_link`: 新しく受け入れた封印の物の元を消して、リンクに置き換える。
-  **消すのは、人間が一覧を見て、承認の入力をした後だけ**（ADR-0051 第2項の 4）。
+  **消すのは、照合が一致し、人間が一覧を見て承認の入力をした後だけ**（ADR-0051 第2項の 4、D71
+  第3.12節の 4）。初回に写した物と、承認の前の幅の表の版には使えない。
 - `link_problem`: 今あるリンクが、イメージの中の正しい場所を指しているか。
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -22,7 +24,13 @@ from tools.ops.sealed_image.copying import (
     inside,
     unit_files,
 )
-from tools.ops.sealed_image.places import IGNORED_NAMES, SealedImageError, Unit, local_path
+from tools.ops.sealed_image.places import (
+    IGNORED_NAMES,
+    SealedImageError,
+    Unit,
+    checked_name,
+    local_path,
+)
 
 __all__ = ["RemovalList", "link_problem", "make_links", "removal_list", "replace_with_link"]
 
@@ -118,19 +126,57 @@ class RemovalList:
 
     @property
     def approval(self) -> str:
-        """承認の入力で打つ文字（一覧が変われば変わる）。"""
+        """承認の入力で打つ文字（一覧が変わると変わるので、前の一覧の文字では通らない）。"""
         text = "".join(f"{item.name}\t{item.size}\t{item.sha256}\n" for item in self.files)
         names = "".join(f"{unit.name}\n" for unit in self.units)
         return hashlib.sha256((names + text).encode("utf-8")).hexdigest()[:_APPROVAL_LENGTH]
 
 
+def _require_approved_spread(
+    unit: Unit, repo: Path, committed: Callable[[Path, str], bytes | None]
+) -> None:
+    """幅の表の版の封印の部分なら、その版が承認済みか（D71 第7.3節の 90）。
+
+    承認のときの検査は、封印の部分のフォルダがリンクだと断る。承認の前にリンクへ置き換えると、承認
+    できなくなる。承認は、今のコミットに入っている版の記録で見る。
+    """
+    parts = checked_name(unit.name).parts
+    if parts[:2] != ("data", "spread_tables"):
+        return
+    name = "/".join((*parts[:3], "manifest.json"))
+    data = committed(repo, name)
+    try:
+        if data is None or (repo / name).read_bytes() != data:
+            raise ValueError("not committed")
+        manifest = json.loads(data)
+        approval = manifest["approval"]
+        written = (manifest["id"], approval["by"], approval["at_utc"])
+        approved = written[0] == parts[2] and all(
+            isinstance(item, str) and item.strip() for item in written
+        )
+    except (OSError, ValueError, KeyError, TypeError):
+        approved = False
+    if not approved:
+        raise SealedImageError(
+            "幅の表の版が承認済みと確かめられない（承認の記録をコミットしてから実行する）:"
+            f" {unit.name}"
+        )
+
+
 def removal_list(
-    names: Sequence[str], record: ImageRecord, *, mount: Path, repo: Path, home: Path
+    names: Sequence[str],
+    record: ImageRecord,
+    *,
+    mount: Path,
+    repo: Path,
+    home: Path,
+    committed: Callable[[Path, str], bytes | None],
 ) -> RemovalList:
     """人間が名前で指したまとまりの、消す元の一覧を作る（何も消さない）。
 
     元のファイルとイメージの中のファイルを両方読み直し、どちらも一覧の SHA-256 と同じであることを
-    確かめる。元にだけあるファイルが 1 つでもあれば止める。
+    確かめる。元にだけあるファイルが 1 つでもあれば止める。初回に写した物（引っ越しの前の Mac の元）
+    と、承認済みと確かめられない幅の表の版は断る。
     """
     known = {unit.name: unit for unit in record.units}
     units: list[Unit] = []
@@ -141,6 +187,12 @@ def removal_list(
             raise SealedImageError(f"イメージの一覧に無い（先に copy を実行する）: {name}")
         if not unit.linked:
             raise SealedImageError(f"リンクにしない物は、このツールでは消さない: {name}")
+        if not record.initial_done or name not in record.later:
+            raise SealedImageError(
+                "初回に写した物（引っ越しの前の Mac の元）か、そうでないと見分けられない物は、この"
+                f"ツールでは消さない: {name}"
+            )
+        _require_approved_spread(unit, repo, committed)
         _require_target(mount, unit)
         place = _removable(unit, mount=mount, repo=repo, home=home)
         recorded = {item.name: item for item in record.files_of(unit)}
@@ -176,13 +228,14 @@ def replace_with_link(
 ) -> bool:
     """人間の承認の入力の後に、元を消してリンクに置き換える。
 
-    承認が無ければ、何も消さずに `False`。端末からの入力でなければ受け付けない（プログラムや
-    エージェントが承認しないため）。1 つずつ、消す直前にもう一度 SHA-256 を照合する。途中で
-    止まったら、残りは消さない。同じ命令をもう一度実行すると、残りの一覧を出して続きから行う。
+    承認が無ければ、何も消さずに `False`。端末からの入力でなければ受け付けない（誤操作の歯止め。
+    端末を持たせて起動したプログラムは通るので、人間だけが承認できることの保証ではない）。1 つずつ、
+    消す直前にもう一度 SHA-256 を照合する。途中で止まったら、残りは消さない。同じ命令をもう一度
+    実行すると、残りの一覧を出して続きから行う。
     """
     if not interactive:
         raise SealedImageError("承認の入力は、人間が端末で行う（端末でないので、何も消していない）")
-    typed = ask(f"上の元を消してリンクに置き換えるなら、{removal.approval} と打つ: ")
+    typed = ask("上の元を消してリンクに置き換えるなら、一覧の最後の行の承認の文字を打つ: ")
     if typed.strip() != removal.approval:
         return False
     for unit in removal.units:  # 1 つでも消せない物があれば、どれも消さない

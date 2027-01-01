@@ -9,8 +9,10 @@
 - `verify`: イメージの中の全部のファイルを読み直し、イメージの中の一覧と比べる。
 - `s3-commands`: S3 の `sealed/` の一覧を保存する命令を出す（ツールは AWS を呼ばない）。
 - `compare-s3`: 保存した一覧と移行の一覧を、手元と比べ、S3 にしか無い物を出す。
-- `link`: 元の場所に何も無い物に、イメージの中を指すリンクを張る（引っ越しの後）。
-- `replace`: 新しく受け入れた物の元を、人間が端末で承認を打った後に消し、リンクに置き換える。
+- `link`: 元の場所に何も無い物に、イメージの中を指すリンクを張る（引っ越しの後）。全部張り終えると、
+  初回の写しが終わったことを、イメージの中の一覧に書く。
+- `replace`: 新しく受け入れた物の元を、人間が端末で承認を打った後に消し、リンクに置き換える。初回に
+  写した物には使えない。
 - `status`: イメージが開いているか、リンクの先があるか、イメージの外に残っている実体が無いか。
 
 イメージの開く場所は `configs/sealed/disk_image.yaml` の `mount_point`（人間が決める）。
@@ -31,7 +33,14 @@ from typing import Final
 
 from odyssey_fx.app.config.loader import ConfigError
 from odyssey_fx.app.config.sealed_image import SEALED_IMAGE_PATH, load_sealed_mount
-from tools.ops.sealed_image.copying import copy_units, load_record, unit_files, verify_image
+from tools.ops.sealed_image.copying import (
+    copy_units,
+    finish_initial,
+    load_record,
+    unit_files,
+    verify_image,
+)
+from tools.ops.sealed_image.deny import load_deny_rules
 from tools.ops.sealed_image.image import (
     ImageReader,
     attached_image,
@@ -49,6 +58,7 @@ from tools.ops.sealed_image.places import (
     Plan,
     SealedImageError,
     Unit,
+    committed_file,
     local_path,
     scan,
     tracked_files,
@@ -99,6 +109,10 @@ def _list(args: argparse.Namespace) -> int:
     for (folder, reason), count in sorted(groups.items()):
         print(f"  {folder}/ の下の {count} 件: {reason}")
     print(f"もう張ってあるリンク: {len(plan.links)} 件")
+    readable = _readable_by_claude(plan, args)
+    print(f"入れる物のうち、Claude に読ませない設定に無い物: {len(readable)} 件")
+    for name in readable:
+        print(f"  {name}（.claude/settings.json に断る行を足す）")
     _print_stops(plan)
     if args.json is not None:
         payload = {
@@ -107,11 +121,23 @@ def _list(args: argparse.Namespace) -> int:
                 for unit in plan.units
             ],
             "links": [{"name": link.name, "target": link.target} for link in plan.links],
+            "readable_by_claude": readable,
             "stops": [{"name": name, "reason": reason} for name, reason in plan.stops],
         }
         with args.json.open("x", encoding="utf-8") as handle:
             json.dump(payload, handle, ensure_ascii=False, indent=1)
-    return 1 if plan.stops else 0
+    return 1 if plan.stops or readable else 0
+
+
+def _readable_by_claude(plan: Plan, args: argparse.Namespace) -> list[str]:
+    """入れる物のうち、読むのを断られていないファイルがある物の名前（D71 第7.3節の 78）。"""
+    rules = load_deny_rules(args.repo_root)
+    found = []
+    for unit in plan.units:
+        root = local_path(unit.name, repo=args.repo_root, home=args.home)
+        if not all(rules.covers(path) for path in unit_files(root, unit).values()):
+            found.append(unit.name)
+    return found
 
 
 def _mount(args: argparse.Namespace) -> Path:
@@ -193,6 +219,16 @@ def _link(args: argparse.Namespace, reader: ImageReader) -> int:
     print(f"張ったリンク: {len(made)} 件、もう張ってあったリンク: {len(present)} 件")
     for name in made:
         print(f"  {name}")
+    if not record.initial_done:
+        plan = _plan(args)
+        if plan.units or plan.stops:
+            print(
+                f"イメージの外に実体が残っている（{len(plan.units) + len(plan.stops)} 件。status で"
+                "見る）ので、初回の写しが終わったことは書いていない。"
+            )
+            return 1
+        finish_initial(record, mount)
+        print("初回の写しが終わったことを、イメージの中の一覧に書いた。")
     return 0
 
 
@@ -203,12 +239,20 @@ def _replace(
     record = load_record(mount)
     if record is None:
         raise SealedImageError("イメージの中に一覧が無い（copy をまだ実行していない）")
-    removal = removal_list(args.unit, record, mount=mount, repo=args.repo_root, home=args.home)
+    removal = removal_list(
+        args.unit,
+        record,
+        mount=mount,
+        repo=args.repo_root,
+        home=args.home,
+        committed=committed_file,
+    )
     print("消してリンクに置き換える元（全部、イメージの中の物と SHA-256 が同じと確かめた）:")
     for item in removal.files:
         print(f"  {item.name}\t{item.size}\t{item.sha256}")
     for unit in removal.units:
         print(f"フォルダ: {unit.name}")
+    print(f"承認の文字（この一覧から計算した値）: {removal.approval}")
     done = replace_with_link(
         removal,
         mount=mount,

@@ -2,6 +2,11 @@
 
 イメージの中の物の一覧（名前・大きさ・SHA-256）は、イメージの中の `odyssey_sealed_image.json` に
 置く。一覧は、写した後にイメージの中のファイルを読み直して作る。
+
+一覧には、**初回に写した物**（引っ越しの前の Mac の元）と、その後に新しく受け入れて足した物の区別も
+残す。初回の終わりは、引っ越した先で `link` が全部のリンクを張り終え、イメージの外に実体が 1 つも
+残っていないときに書く。それより前に写した物は、何回に分けて写しても、全部初回の物である。元を消す操作
+（`replace`）は、初回の物には使えない（D71 第7.1節: 今の Mac の元を消すことは決めていない）。
 """
 
 from __future__ import annotations
@@ -10,7 +15,7 @@ import hashlib
 import json
 import os
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import Any, Final
 
@@ -30,6 +35,7 @@ __all__ = [
     "copy_units",
     "file_sha256",
     "files_under",
+    "finish_initial",
     "inside",
     "load_record",
     "unit_files",
@@ -61,6 +67,10 @@ class ImageRecord:
 
     units: tuple[Unit, ...]
     files: tuple[FileEntry, ...]
+    #: 初回の写しが終わったか（`finish_initial`）。
+    initial_done: bool = False
+    #: 初回の写しが終わった後に足したまとまりの名前。ここに無い物は、全部初回の物として扱う。
+    later: frozenset[str] = frozenset()
 
     def files_of(self, unit: Unit) -> tuple[FileEntry, ...]:
         return tuple(item for item in self.files if _belongs(item.name, unit))
@@ -68,6 +78,8 @@ class ImageRecord:
     def payload(self) -> dict[str, Any]:
         return {
             "schema": _SCHEMA,
+            "initial_done": self.initial_done,
+            "later": sorted(self.later),
             "units": [
                 {
                     "name": unit.name,
@@ -176,7 +188,9 @@ def copy_units(
             if file_sha256(target) != wanted:
                 raise SealedImageError(f"写した物の SHA-256 が元と合わない: {name}")
         say(f"照合した: {unit.name}（{len(files)} ファイル。うち今回写した物 {copied}）")
-    record = _rebuild({unit.name: unit for unit in (*(old.units if old else ()), *units)}, mount)
+    record = _rebuild(
+        {unit.name: unit for unit in (*(old.units if old else ()), *units)}, mount, old
+    )
     if old is not None:
         now = set(record.files)
         changed = [item.name for item in old.files if item not in now]
@@ -189,8 +203,12 @@ def copy_units(
     return record
 
 
-def _rebuild(units: dict[str, Unit], mount: Path) -> ImageRecord:
-    """イメージの中の全部のファイルから、一覧を作り直す（ほかのまとまりの中のまとまりは除く）。"""
+def _rebuild(units: dict[str, Unit], mount: Path, old: ImageRecord | None) -> ImageRecord:
+    """イメージの中の全部のファイルから、一覧を作り直す（ほかのまとまりの中のまとまりは除く）。
+
+    `old` は前の一覧。初回の写しが終わった後に足したまとまりでも、前の一覧にあったファイルを
+    1 つでも含むなら（フォルダのまとめ方が変わったときなど）、初回の物として扱う。
+    """
     files: list[FileEntry] = []
     for top in ("data", "home"):
         root = mount / top
@@ -210,7 +228,22 @@ def _rebuild(units: dict[str, Unit], mount: Path) -> ImageRecord:
         for unit in units.values()
         if not any(_belongs(unit.name, other) for other in units.values() if other.folder)
     ]
-    return ImageRecord(units=tuple(sorted(kept)), files=tuple(sorted(files)))
+    later: frozenset[str] = frozenset()
+    if old is not None and old.initial_done:
+        later = frozenset(
+            unit.name for unit in kept if unit.name in old.later or not old.files_of(unit)
+        )
+    return ImageRecord(
+        units=tuple(sorted(kept)),
+        files=tuple(sorted(files)),
+        initial_done=old is not None and old.initial_done,
+        later=later,
+    )
+
+
+def finish_initial(record: ImageRecord, mount: Path) -> None:
+    """初回の写しが終わったことを、一覧に書く（書いた後に足す物から、`replace` の対象になる）。"""
+    _save(replace(record, initial_done=True), mount)
 
 
 def _save(record: ImageRecord, mount: Path) -> None:
@@ -243,11 +276,15 @@ def load_record(mount: Path) -> ImageRecord | None:
             FileEntry(str(checked_name(item["name"])), int(item["size"]), str(item["sha256"]))
             for item in payload["files"]
         )
+        initial_done = payload["initial_done"]
+        later = frozenset(payload["later"])
+        if not isinstance(initial_done, bool) or not later <= {unit.name for unit in units}:
+            raise ValueError("initial_done, later")
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise SealedImageError(
             f"イメージの中の一覧を読めない（{type(error).__name__}）: {path}"
         ) from error
-    return ImageRecord(units=units, files=files)
+    return ImageRecord(units=units, files=files, initial_done=initial_done, later=later)
 
 
 def verify_image(mount: Path) -> ImageRecord:
@@ -255,7 +292,7 @@ def verify_image(mount: Path) -> ImageRecord:
     record = load_record(mount)
     if record is None:
         raise SealedImageError("イメージの中に一覧が無い（copy をまだ実行していない）")
-    now = _rebuild({unit.name: unit for unit in record.units}, mount)
+    now = _rebuild({unit.name: unit for unit in record.units}, mount, record)
     before, after = set(record.files), set(now.files)
     if before != after:
         names = sorted({item.name for item in before ^ after})

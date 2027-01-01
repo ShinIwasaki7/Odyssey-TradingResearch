@@ -39,6 +39,7 @@ __all__ = [
     "SealedImageError",
     "Unit",
     "checked_name",
+    "committed_file",
     "local_path",
     "scan",
     "tracked_files",
@@ -144,6 +145,17 @@ def tracked_files(repo: Path) -> frozenset[str]:
             f"git で管理するファイルの一覧を読めない（{type(error).__name__}）: {repo}"
         ) from error
     return frozenset(item for item in done.stdout.decode("utf-8").split("\0") if item)
+
+
+def committed_file(repo: Path, name: str) -> bytes | None:
+    """今のコミット（`HEAD`）に入っているファイルの中身（無ければ `None`）。"""
+    try:
+        done = subprocess.run(
+            ["git", "-C", str(repo), "show", f"HEAD:{name}"], check=False, capture_output=True
+        )
+    except OSError as error:
+        raise SealedImageError(f"git を実行できない（{type(error).__name__}）") from error
+    return done.stdout if done.returncode == 0 else None
 
 
 def _folder_unit(parts: tuple[str, ...]) -> Unit | None:
