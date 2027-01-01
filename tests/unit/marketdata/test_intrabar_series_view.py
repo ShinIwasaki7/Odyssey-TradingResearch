@@ -1,9 +1,11 @@
-"""下位足の供給（`app.composition._IntrabarBars`）の二分探索が、全件の走査と同じ足を返すこと。
+"""下位足の供給（`IntrabarSeriesView`）の二分探索が、全件の走査と同じ足を返すこと。
 
 `bars_in` は「区間に**収まる**下位足」（D06 §7.4）を返す。以前は系列の全件を先頭から走査して
 いた（実データの 1 分足では 15 分足 1 本ごとに約 260 万本）。二分探索に替えても、返す足と並びは
 全件の走査と同じでなければならない。足が開始時刻の昇順に並んでいない入力は、構築時に止める
 （高速化の PR の人間の決定 4）。
+
+実装者の層は `marketdata.application.asof`（D01 第4節の表）。`app` は結線だけを持つ。
 
 人工データだけを使う（価格は人工の値）。
 """
@@ -14,8 +16,10 @@ from datetime import timedelta
 
 import pytest
 
-from odyssey_fx.app.composition import _IntrabarBars
+from odyssey_fx.app import composition
+from odyssey_fx.backtest.application.ports import IntrabarSeries
 from odyssey_fx.common.time import Interval, UtcTime
+from odyssey_fx.marketdata.application.asof import IntrabarSeriesView
 from odyssey_fx.marketdata.domain.bar import Bar
 from odyssey_fx.marketdata.domain.errors import MarketDataValueError
 from odyssey_fx.marketdata.domain.series import SeriesId
@@ -45,7 +49,7 @@ def _at(minutes: float) -> UtcTime:
 
 MINUTES = _minutes(120, holes=frozenset({5, 6, 7, 30, 59, 60, 119}))
 QUARTERS = bars(EXECUTION_SERIES, START, timedelta(minutes=15), [SPEC] * 8)
-SUPPLY = _IntrabarBars(bars={MINUTE_SERIES: MINUTES, EXECUTION_SERIES: QUARTERS})
+SUPPLY = IntrabarSeriesView(bars={MINUTE_SERIES: MINUTES, EXECUTION_SERIES: QUARTERS})
 
 INTERVALS = [
     pytest.param(Interval(start=_at(0), end=_at(15)), id="exact-15m-bar"),
@@ -63,6 +67,23 @@ INTERVALS = [
 ]
 
 
+def test_the_view_satisfies_the_engine_port_without_importing_it() -> None:
+    """エンジンが要る口（`IntrabarSeries`）を構造的に満たす（D01 第2.2節の規則7・第4節）。"""
+    assert isinstance(SUPPLY, IntrabarSeries)
+
+
+def test_the_composition_root_only_wires_the_view() -> None:
+    """構成ルートは、下位足を選ぶ型を自分では定義しない（D01 第4節・第7節）。"""
+    defined = [
+        name
+        for name, value in vars(composition).items()
+        if isinstance(value, type)
+        and value.__module__ == composition.__name__
+        and hasattr(value, "bars_in")
+    ]
+    assert defined == []
+
+
 @pytest.mark.parametrize("interval", INTERVALS)
 @pytest.mark.parametrize("series", [MINUTE_SERIES, EXECUTION_SERIES], ids=["1m", "15m"])
 def test_bars_in_returns_what_a_full_scan_returns(series: SeriesId, interval: Interval) -> None:
@@ -71,12 +92,12 @@ def test_bars_in_returns_what_a_full_scan_returns(series: SeriesId, interval: In
 
 
 def test_a_series_that_is_not_supplied_returns_no_bars() -> None:
-    supply = _IntrabarBars(bars={MINUTE_SERIES: MINUTES})
+    supply = IntrabarSeriesView(bars={MINUTE_SERIES: MINUTES})
     assert supply.bars_in(EXECUTION_SERIES, Interval(start=_at(0), end=_at(15))) == ()
 
 
 def test_an_empty_series_returns_no_bars() -> None:
-    supply = _IntrabarBars(bars={MINUTE_SERIES: ()})
+    supply = IntrabarSeriesView(bars={MINUTE_SERIES: ()})
     assert supply.bars_in(MINUTE_SERIES, Interval(start=_at(0), end=_at(15))) == ()
 
 
@@ -89,7 +110,7 @@ def test_every_15m_window_of_the_run_matches_a_full_scan() -> None:
 def test_bars_with_the_same_start_are_kept_in_order() -> None:
     """同じ開始時刻の足が並んでいても（昇順は崩れていない）、全件の走査と同じ足を返す。"""
     doubled = tuple(sorted((*MINUTES[:10], *MINUTES[:10]), key=lambda bar: bar.bar_start.value))
-    supply = _IntrabarBars(bars={MINUTE_SERIES: doubled})
+    supply = IntrabarSeriesView(bars={MINUTE_SERIES: doubled})
     interval = Interval(start=_at(1), end=_at(4))
     assert supply.bars_in(MINUTE_SERIES, interval) == _linear(doubled, interval)
 
@@ -98,13 +119,13 @@ def test_bars_out_of_ascending_order_are_refused_at_construction() -> None:
     """開始時刻の昇順が崩れた入力は、構築時に例外で止める（黙って違う足を返さない）。"""
     shuffled = (MINUTES[1], MINUTES[0], *MINUTES[2:])
     with pytest.raises(MarketDataValueError, match="not in ascending order of bar_start"):
-        _IntrabarBars(bars={MINUTE_SERIES: shuffled})
+        IntrabarSeriesView(bars={MINUTE_SERIES: shuffled})
 
 
 def test_the_supply_does_not_follow_later_changes_to_the_given_mapping() -> None:
     """渡した辞書を後から書き換えても、構築時の足と索引の組から読む。"""
     given = {MINUTE_SERIES: MINUTES}
-    supply = _IntrabarBars(bars=given)
+    supply = IntrabarSeriesView(bars=given)
     given[MINUTE_SERIES] = MINUTES[::-1]
     interval = Interval(start=_at(0), end=_at(15))
     assert supply.bars_in(MINUTE_SERIES, interval) == _linear(MINUTES, interval)
