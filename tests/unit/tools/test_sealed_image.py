@@ -505,7 +505,9 @@ def test_a_first_item_left_outside_says_what_the_human_does(
     place.mkdir()
     capsys.readouterr()
     assert world.run("link") == 1
-    (line,) = [item for item in capsys.readouterr().out.splitlines() if "残した: " in item]
+    told = capsys.readouterr().out
+    assert "初回の終わりは、まだ書いていない" in told
+    (line,) = [item for item in told.splitlines() if "残した: " in item]
     assert SPREAD_SEALED in line and "人間が中を見て手で消して" in line
     assert "removal-commands" not in line  # 断られる命令を案内しない
     assert place.is_dir() and not place.is_symlink()  # 何も消さない
@@ -573,7 +575,9 @@ def test_the_tool_prints_the_command_and_the_human_removes(
         assert file_sha256(one)[1] in printed
     # 消す前の link は、次にすることを案内して、何も変えない。
     assert arrived.run("link") == 1
-    (line,) = [item for item in capsys.readouterr().out.splitlines() if "残した: " in item]
+    told = capsys.readouterr().out
+    assert "初回の終わり" not in told  # 初回は、もう終わっている
+    (line,) = [item for item in told.splitlines() if "残した: " in item]
     assert f"removal-commands --unit {NEW_SEALED}" in line
     assert arrived.tree() == before
     # 人間が消した後に、リンクを張る。
@@ -596,6 +600,26 @@ def test_an_interrupted_removal_can_be_continued(
     assert _removal(arrived) == 0
     printed = capsys.readouterr().out
     assert NEW_FILE not in printed and len(_commands(printed)) == 1
+
+
+def test_a_removed_item_is_taken_out_of_the_names_to_continue(
+    arrived: _World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """2 つ指して 1 つだけ消した後は、消し終えた物を外せば、残りの命令の文が出る。"""
+    other = f"{SERIES}/FORWARD_HOLDOUT"
+    _put(arrived.repo, f"{other}/20300121T0000Z/bars.parquet")
+    assert arrived.run("copy") == 0
+    capsys.readouterr()
+    assert _removal(arrived, NEW_SEALED, other) == 0
+    printed = capsys.readouterr().out
+    assert len(_commands(printed)) == 2 and "消し終えた物を --unit から外して" in printed
+    shutil.rmtree(arrived.repo / NEW_SEALED)
+    for _ in range(2):  # 消した直後と、リンクを張った後
+        assert "--unit から外して" in _refused(arrived, capsys, NEW_SEALED, other)
+        assert arrived.run("link") == 1
+    capsys.readouterr()
+    assert _removal(arrived, other) == 0
+    assert len(_commands(capsys.readouterr().out)) == 1
 
 
 def test_what_was_copied_before_the_move_can_never_be_removed(

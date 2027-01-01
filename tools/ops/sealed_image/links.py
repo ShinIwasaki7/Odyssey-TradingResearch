@@ -154,7 +154,10 @@ def _original(unit: Unit, *, mount: Path, repo: Path, home: Path) -> Path:
     if linked := _linked_parent(place, base):
         raise SealedImageError(f"元の途中のフォルダがリンク: {linked}")
     if place.is_symlink() or not place.is_dir():
-        raise SealedImageError(f"元が、実体のフォルダでない: {place}")
+        raise SealedImageError(
+            f"元が、実体のフォルダでない: {place}\n"
+            "もう消し終えた物なら、--unit から外して、もう一度実行する"
+        )
     if place.resolve().is_relative_to(mount.resolve()):
         raise SealedImageError(f"元が、イメージの中にある: {place}")
     return place
@@ -210,8 +213,8 @@ def originals_to_remove(
 
     元と写しのファイルを両方読み直し、どちらも一覧の SHA-256 と同じであることを確かめる。
     元にだけあるファイルが 1 つでもあれば止める。元のファイルが写しより少ないのは、消す途中で
-    止まった場合なので通す。初回に写した物（引っ越しの前の Mac の元）と、承認済みと確かめられない
-    幅の表の版は断る。
+    止まった場合なので通す（フォルダごと消し終えた物は断る。指す名前から外す）。
+    初回に写した物（引っ越しの前の Mac の元）と、承認済みと確かめられない幅の表の版は断る。
     """
     known = {unit.name: unit for unit in record.units}
     places: list[Path] = []

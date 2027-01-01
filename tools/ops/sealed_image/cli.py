@@ -227,6 +227,11 @@ def _link(args: argparse.Namespace, reader: ImageReader) -> int:
         print(f"  張った: {name}")
     for name, why in result.left:
         print(f"  残した: {name}: {why}")
+    if not record.initial_done and result.left:
+        print(
+            "初回の終わりは、まだ書いていない。残した物を片づけて link が全部終わるまで、新しく"
+            "受け入れた物を copy しない（初回の物の扱いになり、消す命令の文が出なくなる）。"
+        )
     if not record.initial_done and not result.left:
         plan = _plan(args)
         if plan.units or plan.stops:
@@ -260,6 +265,7 @@ def _removal_commands(args: argparse.Namespace, reader: ImageReader) -> int:
     print(
         "# 時間を空けたとき・元が変わったかもしれないときは、この命令をもう一度実行して比べ直す。"
     )
+    print("# 途中まで消した後に続けるときは、消し終えた物を --unit から外して、もう一度実行する。")
     for line in removal_commands(originals):
         print(line)
     print("# 消した後に、リンクを張る")
