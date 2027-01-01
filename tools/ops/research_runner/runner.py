@@ -5704,7 +5704,7 @@ class Runner:
             execution=execution,
             at=format_time(ctx.now),
             check_lines=lines,
-            reason_lines=card_reason_lines(self._taken_card(ctx, card)),
+            reason_lines=card_reason_lines(self._card_on_main(ctx, card)),
         )
         # 固定の記録をコミットにして送信待ちを状態に残してから、処理を外し、worktree から消す
         # （送信が失敗しても、固定の前の検査を実行し直さずに同じコミットを送り直す）。
@@ -5719,12 +5719,17 @@ class Runner:
         self.store.save_card(card)
         record.unlink()
 
-    def _taken_card(self, ctx: _Context, card: CardState) -> Card | None:
-        """main の `taken/` のカード（関所 1 の PR の本文に理由の欄を写すため。D47 §3.5）。
+    def _card_on_main(self, ctx: _Context, card: CardState) -> Card | None:
+        """main の `taken/` か `done/` のカード（関所 1 の PR の本文に理由の欄を写すため。D47
+        §3.5）。一巡の報告の PR が merge されるとカードは `done/` に移るので、`taken/` に無ければ
+        `done/` を読む（中身は同じ）。
 
-        無い・読めないなら `None`（本文に「読めなかった」と書き、PR は止めずに作る）。
+        どちらにも無い・読めないなら `None`（本文に「読めなかった」と書き、PR は止めずに作る）。
         """
-        raw = self._view(ctx).read(card_path("taken", card.card_id))
+        view = self._view(ctx)
+        raw = view.read(card_path("taken", card.card_id))
+        if raw is None:
+            raw = view.read(card_path("done", card.card_id))
         if raw is None:
             return None
         try:
