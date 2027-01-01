@@ -20,6 +20,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from decimal import Decimal
 from enum import Enum
+from typing import Final
 
 from odyssey_fx.common.money import Price
 from odyssey_fx.common.time import Interval, UtcTime
@@ -28,7 +29,15 @@ from odyssey_fx.marketdata.domain.errors import MarketDataValueError
 from odyssey_fx.marketdata.domain.series import SeriesId
 from odyssey_fx.marketdata.domain.timeframe_def import TimeframeDefinition
 
-__all__ = ["Bar", "BarCoverage", "BarKey", "MinuteSource", "Provenance", "ProvenanceKind"]
+__all__ = [
+    "Bar",
+    "BarCoverage",
+    "BarKey",
+    "MinuteSource",
+    "Provenance",
+    "ProvenanceKind",
+    "volume_is_known",
+]
 
 
 class ProvenanceKind(Enum):
@@ -45,6 +54,19 @@ class ProvenanceKind(Enum):
     DUKASCOPY_REFILL = "dukascopy_refill"
     #: OANDA MT5 API の 1 分足（D03 §15.3。出来高は「出来高不明」で 0 を置く。D12-31）。
     OANDA_MT5 = "oanda_mt5"
+
+
+#: 足の `volume` を実際の出来高として読んでよい出所（D03 §14.20 の 8、D06 §10.5 の手順2b）。
+#:
+#: 今は 1 つも無い。原データの出来高は真の出来高と解釈せず（D03 §2・§14.6）、補充した足と OANDA MT5
+#: の足は「出来高不明」で（D03 §14.6・§15.3）、上位足（`AGGREGATED`）の出来高はそれらの合計である。
+#: ここに無い出所は、これから足す物も含めて「出来高不明」と読む。
+VOLUME_KNOWN_PROVENANCE: Final[frozenset[ProvenanceKind]] = frozenset()
+
+
+def volume_is_known(source: str) -> bool:
+    """出所の名前（`source` 列・`provenance_counts` の名前）の足が、実際の出来高を持つか。"""
+    return source in {kind.value for kind in VOLUME_KNOWN_PROVENANCE}
 
 
 @dataclass(frozen=True, slots=True)
