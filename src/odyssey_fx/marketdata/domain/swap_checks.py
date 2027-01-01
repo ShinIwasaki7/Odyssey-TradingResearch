@@ -7,6 +7,8 @@
 版の識別子が変わらないことを、ツールのテスト（`tests/unit/tools/test_swap_ingest_*.py`）で確かめる。
 
 - `DECIMAL_TEXT`: 検査 1 の十進数の書式（仮置き 39【決定】。指数の表記は不可）。
+- `read_swap_pair`: 1 行の買い・売りの欄の読み方（検査 1 の値の書式と、片方だけが空欄の行の扱い。
+  D29 §3.3 の 2027-01-01 の注記）。
 - `trading_day_end_moments`・`trading_dates`: 取引日の終わり（`trading_day_ends` と同じ数え方。
   仮置き 2【決定】）。日付と、その日付のニューヨーク 17 時（日替わり）の UTC の時刻を返す。
 - `build_day_rows`: 取引日の終わり × 通貨ペア × 向きの表の行と、検査 4・6・7・9 に当たった日付。
@@ -24,7 +26,7 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Final
 
-from odyssey_fx.common.money import decimal_from_int
+from odyssey_fx.common.money import decimal_from_int, decimal_from_str
 from odyssey_fx.common.time import Interval, UtcTime
 from odyssey_fx.marketdata.domain.calendar import TradingCalendar, trading_day_ends
 from odyssey_fx.marketdata.domain.errors import MarketDataValueError
@@ -35,6 +37,7 @@ __all__ = [
     "DayRows",
     "PairSide",
     "build_day_rows",
+    "read_swap_pair",
     "trading_dates",
     "trading_day_end_moments",
 ]
@@ -43,6 +46,26 @@ __all__ = [
 DECIMAL_TEXT: Final = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)")
 
 PairSide = tuple[str, str]
+
+
+def read_swap_pair(long_text: str | None, short_text: str | None) -> tuple[Decimal, Decimal] | None:
+    """1 行の買い・売りの欄を十進数として読む。読めない行（検査 1 の失敗）は `None`。
+
+    片方だけが空欄なら、空欄の向きを 0 とする。0 の向きは `build_day_rows` が仮定付きの 0 の行に
+    し、値がある向きはそのまま使う（D29 §3.3 の 2027-01-01 の注記。人間の決定）。両方が空欄の行は
+    読めない行にする。空欄は長さ 0 の欄だけで、空白の文字だけの欄は読めない値である。
+    """
+    if long_text == "" and short_text == "":
+        return None
+    values: list[Decimal] = []
+    for text in (long_text, short_text):
+        if text == "":
+            values.append(decimal_from_int(0))
+        elif text is not None and DECIMAL_TEXT.fullmatch(text):
+            values.append(decimal_from_str(text))
+        else:
+            return None
+    return values[0], values[1]
 
 
 def trading_day_end_moments(
@@ -97,7 +120,7 @@ def build_day_rows(
     """表の行を作り、検査 4・6・7・9 に当たった日付を集める（D29 §3.3、D29-4、仮置き 20【決定】）。
 
     - 検査 4: その日のその通貨ペアの行が無い → 買い・売りとも 0 で仮定付き。
-    - 検査 6: 値が 0 → その向きを 0 で仮定付き。
+    - 検査 6: 値が 0（片方だけの空欄を含む。`read_swap_pair`）→ その向きを 0 で仮定付き。
     - 検査 7: 0 でない値の絶対値が通貨ペアの上限を超える（`limits` が `None` なら当てない）。警告。
     - 検査 9: 買いと売りがどちらも正。警告。
     - 0 でない値は `assumed_until` 以前の日付なら仮定付き（仮置き 11【決定】）。

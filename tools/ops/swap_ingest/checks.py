@@ -20,9 +20,9 @@ from decimal import Decimal, localcontext
 
 from odyssey_fx.common.money import kernel_context
 from odyssey_fx.marketdata.domain.swap_checks import (
-    DECIMAL_TEXT,
     PairSide,
     build_day_rows,
+    read_swap_pair,
     trading_dates,
 )
 from odyssey_fx.marketdata.domain.swap_table import (
@@ -48,10 +48,6 @@ __all__ = [
     "run_checks",
     "trading_dates",
 ]
-
-#: 検査 1 の十進数の書式（`odyssey_fx.marketdata.domain.swap_checks` へ移した。封印の部分の取り込み
-#: と同じ関数を使う。D29 §3.9.4）。
-_DECIMAL_TEXT = DECIMAL_TEXT
 
 
 @dataclass(frozen=True, slots=True)
@@ -210,16 +206,16 @@ def _run_checks(
             measurements=None,
         )
 
-    # --- 検査 1（研究の期間の部分の値の書式）。封印の部分の値の列は見ない。 ---
+    # --- 検査 1（研究の期間の部分の値の書式）。封印の部分の値の列は見ない。片方だけの空欄は失敗に
+    # せず、値 0 と同じ形で検査 6 に数える（封印の部分の取り込みと同じ関数。D29 §3.3 の注記）。 ---
     problems = list(parsed.research_problems)
     values: dict[int, tuple[Decimal, Decimal]] = {}
     for row in parsed.research_rows:
-        if not _DECIMAL_TEXT.fullmatch(row.long_text) or not _DECIMAL_TEXT.fullmatch(
-            row.short_text
-        ):
+        pair = read_swap_pair(row.long_text, row.short_text)
+        if pair is None:
             problems.append(LineProblem(line=row.line, kind="VALUE_FORMAT"))
             continue
-        values[row.line] = (Decimal(row.long_text), Decimal(row.short_text))
+        values[row.line] = pair
     problems.sort(key=lambda p: (p.line, p.kind))
     failed: list[int] = []
     if (

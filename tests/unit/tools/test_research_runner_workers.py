@@ -7,9 +7,11 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -29,6 +31,8 @@ from tools.ops.research_runner.bundle import (
     AGENT_OF_ROLE,
     FIGURE_FILES,
     FIGURE_ROLE,
+    REJECTED_CHANGE,
+    REJECTED_REASON,
     ROLE_PLACES,
     BundlePlan,
     Entry,
@@ -59,6 +63,7 @@ from tools.ops.research_runner.workers import (
     VERDICT_CHECKS,
     ClaudeWorkers,
     verdict_of,
+    worker_prompt,
 )
 
 pytestmark = pytest.mark.repo_inputs(
@@ -347,6 +352,37 @@ def test_a_change_without_the_memo_sha256_gets_it_from_the_runner(world: World) 
     assert output.decision == "CHANGE"
 
 
+def test_a_relaunched_analyst_finds_the_rejected_change_in_its_bundle(world: World) -> None:
+    """退けた提案と止まった理由の識別子を、起動の文が指す名前で入力用ディレクトリに置く
+    （D25 §4.7 の T40）。"""
+    raw = _change(reason="前の提案の文")
+    request = WorkerRequest(
+        role="analyst_change",
+        attempt=1,
+        card_id=CARD_ID,
+        version=1,
+        extra={
+            "note": "VALUE_MISSING: 前の変更の提案は規則で決められなかった",
+            "rejected_change": base64.b64encode(raw).decode(),
+            "rejected_reason": "VALUE_MISSING",
+        },
+    )
+    world.workers.launch(request)
+    bundle = world.workers.bundle_dir(request)
+    assert (bundle / REJECTED_CHANGE).read_bytes() == raw
+    assert (bundle / REJECTED_REASON).read_text(encoding="utf-8") == "VALUE_MISSING\n"
+    text = worker_prompt(request, now="2026-11-24T01:00:00Z")
+    named = re.findall(r"records/[a-z_.]+", text)
+    assert named == [REJECTED_CHANGE, REJECTED_REASON]
+    assert all((bundle / name).is_file() for name in named)
+    # 普通の起動と、提案の無い止まりの後の起動では、無いファイルを指さない。
+    for extra in ({}, {"note": "CONVERSION_STALE"}):
+        other = WorkerRequest("analyst_change", 2, CARD_ID, 1, extra)
+        world.workers.launch(other)
+        assert not (world.workers.bundle_dir(other) / REJECTED_CHANGE).exists()
+        assert "records/" not in worker_prompt(other, now="2026-11-24T01:00:00Z")
+
+
 def test_digits_in_the_reason_are_out_of_rules(world: World) -> None:
     request, bundle = _launch(world, "analyst_change")
     (bundle / "out" / "analysis_memo.md").write_bytes(MEMO)
@@ -354,6 +390,7 @@ def test_digits_in_the_reason_are_out_of_rules(world: World) -> None:
     _finish(world, request)
     poll = world.workers.poll(request)
     assert (poll.status, poll.reason) == (WorkerStatus.REJECTED, "CHANGE_OUT_OF_RULES")
+    assert poll.rejected_change is not None and "期間を 2 倍にする" in poll.rejected_change.decode()
     assert not (world.repo / "runs" / "experiments" / EXPERIMENT / "v1" / "analysis").exists()
 
 

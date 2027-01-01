@@ -62,6 +62,7 @@ import yaml
 from tools.cloud.compute_agent.job import (
     DONE_FILE,
     JOB_FILE,
+    REFLECT_PLAN_FILE,
     STARTED_FILE,
     BaselineSpec,
     JobSpec,
@@ -130,10 +131,12 @@ from tools.ops.research_runner.bundle import REVIEW_LEDGER as REVIEW_LEDGER
 from tools.ops.research_runner.bundle import TRIAL_LEDGER as TRIAL_LEDGER
 from tools.ops.research_runner.cloud import (
     DONE_STATUS_OK,
+    DONE_STATUS_UNKNOWN,
     LAUNCH_RETRY_LIMIT,
     LOST_GRACE,
     UNREACHABLE_LIMIT,
     CloudUnavailable,
+    DoneMarks,
     Effect,
     JobEvent,
     JobRecord,
@@ -146,6 +149,7 @@ from tools.ops.research_runner.cloud import (
     UnreachableClock,
     find_strays,
     job_id_for,
+    marks_of,
     month_of,
     month_spend,
     parse_done,
@@ -330,7 +334,14 @@ from tools.ops.research_runner.reasons import (
     reason,
     stall_variant,
 )
-from tools.ops.research_runner.reflect import NEVER_REFLECTED, VersionDirConflict, reflect_files
+from tools.ops.research_runner.reflect import (
+    NEVER_REFLECTED,
+    PlanProgress,
+    VersionDirConflict,
+    agent_plan,
+    plan_progress,
+    reflect_files,
+)
 from tools.ops.research_runner.repro import (
     MANIFEST_FILE,
     OLD_MISMATCH_DETAIL,
@@ -409,6 +420,7 @@ from tools.ops.research_runner.stage_runs import (
     stage_rows,
 )
 from tools.ops.research_runner.state import (
+    BASELINE_STATE_PREFIX,
     FAIL_CI,
     FAIL_LEDGER,
     FAIL_PREREG,
@@ -476,6 +488,7 @@ from tools.ops.research_runner.texts import (
     baseline_question_title,
     card_reason_lines,
     cards_pull,
+    conversion_question,
     exec_pull,
     final_pull,
     fix_pull,
@@ -584,6 +597,9 @@ _MERGE_KINDS: Final = frozenset({"prereg", "report", "done", "final"})
 #: 分析役の止まりで受け取った足りない部品の文の記録（カードの `checks` の鍵。問い直しで同じ行を
 #: 出すため。D49 実装 PR 2 の選択 3）。古い状態に無くても読める（無ければ文の行を出さない）。
 _MISSING_COMPONENT_CHECK: Final = "missing_component"
+#: 退けた変更の提案と止まった理由の識別子の記録（カードの `checks` の鍵。`change` は base64。T40 の
+#: 分析役に渡す。D25 §4.7）。古い状態に無くても読める（無ければ渡さない）。
+_REJECTED_CHANGE_CHECK: Final = "rejected_change"
 JST: Final = ZoneInfo("Asia/Tokyo")
 RUNNER_BY: Final = "research_runner"
 #: 最終検証の終了コード（D09 §9.10.6）: 状態 A（消費の行が無い）、B（ロックが残る）、C（消費の後）。
@@ -642,6 +658,20 @@ _BASELINE_CARD_STOPS: Final = frozenset(
 BASELINE_COPY_TRIES: Final = 3
 #: 写しの試みの回数を数えるカードの `checks` の項目（`{"version": 版, "count": 失敗の回数}`）。
 _BASELINE_COPY_TRIES_CHECK: Final = "baseline_copy_tries"
+
+
+#: 換算が原因で失敗した期間を調べる版（カードの `checks` の鍵。実行記録が main に入った時に書き、
+#: 調べ終えたら消す。D25 §4.6 の `CONVERSION_STALE`）。
+_CONVERSION_CHECK: Final = "conversion_check"
+#: 口座の通貨（実験設定のひな形の `currency`）。
+_ACCOUNT_CURRENCY: Final = "JPY"
+#: 換算のほかの原因の、理由の種類（`odyssey_fx.evaluation.adapters.fs_store.OTHER_REASON_KIND` と
+#: 同じ値。テストが同じ値を確かめる）。
+_OTHER_REASON_KIND: Final = "OTHER"
+#: 理由の種類の書かれていない記録票（種類を書く前のプログラムで実行した run）。
+_NO_REASON_KIND: Final = "記録なし"
+#: カードの run の出来事の種類（基準の試みは `baseline_` を付けた種類。D45 §15.2 の A2-Q9）。
+_RUN_EVENTS: Final = frozenset({"run_done", "run_failed", "run_paused"})
 
 
 def _is_baseline(card: CardState) -> bool:
@@ -1470,6 +1500,11 @@ class Runner:
             state.closed_seen_prs.append(number)
         self._unstall(ctx, number, merged=False)
 
+    def _close_if_open(self, ctx: _Context, number: int) -> None:
+        """まだ開いている PR だけを閉じる（merge 済み・閉じられた PR は変えない）。"""
+        if self._pr_status(ctx, number).state is PrState.OPEN:
+            self._close_pr(ctx, number)
+
     def _global_variant(self, ctx: _Context, numbers: Sequence[int]) -> str:
         """全体の止まりの答えの組: 並びに発想役のカードの PR があれば答え 3 は「閉じる」、実行記録
         の PR だけなら答えは 2 つ（D33 の決定 9、第3.7節）。"""
@@ -2150,13 +2185,16 @@ class Runner:
             appendix += missing_component_lines(
                 item.detail, missing if isinstance(missing, str) else None
             )
+        question = BOUNDARY_QUESTION if item.hold else None
+        if item.reason == "CONVERSION_STALE" and item.detail:
+            question = item.detail  # 原因の種類ごとの文（最初の問いと同じ文）
         try:
             issue = self._ask(
                 ctx,
                 item.reason,
                 card,
                 item.detail,
-                question=BOUNDARY_QUESTION if item.hold else None,
+                question=question,
                 appendix=appendix,
                 variant=item.variant,
                 new_stop=False,
@@ -2284,7 +2322,13 @@ class Runner:
                 return False
             if identifier == "AMBIGUOUS_RULE" and card.return_phase != CardPhase.C7.name:
                 return False  # 分析・改善の段で止まったときだけ選べる
-            card.redo_note = f"{identifier}: 前の変更の提案は規則で決められなかった"
+            rejected = card.checks.get(_REJECTED_CHANGE_CHECK)
+            if isinstance(rejected, dict) and rejected.get("reason") == identifier:
+                card.redo_note = f"{identifier}: 前の変更の提案は規則で決められなかった"
+            else:
+                # この止まりで退けた提案が無い（前の止まりの提案を渡さない）。
+                card.checks.pop(_REJECTED_CHANGE_CHECK, None)
+                card.redo_note = identifier
             self._discard_worker(card)
             card.checks.pop("pending_change", None)
             self._release_card(ctx, card, identifier, to=CardPhase.C7.name)
@@ -3433,8 +3477,14 @@ class Runner:
             self.ports.procs.signal_group(pid, signal.SIGSTOP)
             run["paused_since"] = format_time(ctx.now)
             card.phase = CardPhase.C5.name
-            self.events.add(ctx.now, "run_paused", card=card.card_id, version=card.version)
+            self._run_event(ctx, card, "run_paused")
             self._stop_card(ctx, card, "RUN_OVER_ESTIMATE")
+
+    def _run_event(self, ctx: _Context, card: CardState, kind: str, **fields: Any) -> None:
+        """run の出来事を書く。基準の試みの run は別の種類（`baseline_` を付けた名前）にして、週の
+        要約の件数と時間に数えない（D45 §15.2 の A2-Q9。終わりの出来事と同じ分け方）。"""
+        kind = f"baseline_{kind}" if _is_baseline(card) else kind
+        self.events.add(ctx.now, kind, card=card.card_id, version=card.version, **fields)
 
     def _run_finished(self, ctx: _Context, card: CardState, code: int) -> None:
         run = card.run or {}
@@ -3452,7 +3502,7 @@ class Runner:
         binding = self.ports.evaluation.binding(self._working_dir(self._run_dir(card)))
         hours = max(0, self._active_seconds(card, ctx.now)) / 3600
         run["finished"] = True
-        self.events.add(ctx.now, "run_done", card=card.card_id, version=card.version, hours=hours)
+        self._run_event(ctx, card, "run_done", hours=hours)
         if not _is_baseline(card):
             # 基準の試みは全体の失敗の連続の数えに触れない（数えるのは基準の記録。仮置き A2-Q4）。
             self._clear_failure(ctx, FAIL_RUN)
@@ -3472,7 +3522,7 @@ class Runner:
         run = card.run or {}
         run["finished"] = True
         self._drop_baseline_copy(card)  # 基準の実験の使い捨ての写し（D45 第18節の仮置き A3a-10）
-        self.events.add(ctx.now, "run_failed", card=card.card_id, version=card.version)
+        self._run_event(ctx, card, "run_failed")
         if _phase(card) is CardPhase.C5:
             item = card.find_reason("RUN_OVER_ESTIMATE")
             if item is not None:
@@ -5086,14 +5136,72 @@ class Runner:
         self.events.add(ctx.now, "figure_run", card=card_id, attempt=attempt)
         ctx.notes.append(f"{card_id}: 図の書き手を起動した（試み {attempt}）")
 
+    def _conversion_stopped(self, ctx: _Context, card: CardState) -> bool:
+        """この版に、換算が原因で失敗した期間が 1 つでもあれば、分析・報告の前に
+        `CONVERSION_STALE` で止めて問う（D25 §4.6・§4.7）。止めた・調べ直すなら `True`。
+
+        読むのは、期間ごとの run の識別子と状態、失敗した run の記録票の理由の種類だけ（成績は
+        読まない）。問いに書くのは、理由の種類と期間の数だけ。調べるのは版ごとに 1 回だけで、
+        答え「別の変更を選ぶ」の後は止めない。理由の種類の無い記録（前のプログラムで実行した run）
+        は、換算が原因かもしれない期間として数える（円以外のペアだけ）。記録が無い・読めないときは
+        ツールの失敗（1 回やり直し、だめなら止めて問う）。研究の保存先に届かなければ 6 時間まで
+        待つ。
+        """
+        if card.checks.get(_CONVERSION_CHECK) != card.version:
+            return False
+        if card.symbol.endswith(_ACCOUNT_CURRENCY):  # 決済通貨が口座の通貨なら換算は要らない
+            card.checks.pop(_CONVERSION_CHECK)
+            return False
+        version_dir = self.stores.version_dir(card.card_id, card.experiment, card.version)
+        try:
+            failed = self.ports.evaluation.failed_periods(self._working_dir(version_dir))
+        except RunIdsUnreadable as exc:
+            self._tool_failure(ctx, card, f"期間ごとの状態の記録を読めない: {exc}")
+            return True
+        periods: dict[str, set[str]] = {}
+        for item in failed:
+            kind = self._failure_kind(card, item.run_id)
+            if kind is None:
+                self._tool_failure(ctx, card, "失敗したバックテストの記録票を読めない")
+                return True
+            if kind != _OTHER_REASON_KIND:
+                periods.setdefault(kind, set()).add(item.period)
+        if periods:
+            # 止まりの細部にも問いの文を持つ（issue が消されて問い直すとき、同じ文を出す）。
+            question = conversion_question(periods)
+            self._stop_card(ctx, card, "CONVERSION_STALE", question, question=question)
+        card.checks.pop(_CONVERSION_CHECK)
+        return bool(periods)
+
+    def _failure_kind(self, card: CardState, run_id: str) -> str | None:
+        """失敗した run の記録票の理由の種類（`CONVERSION_…`・`OTHER`・記録なし）。記録票が無い・
+        読めなければ `None`。"""
+        if not is_run_id(run_id):
+            return None
+        raw = self.stores.for_card(card.card_id).read(f"{run_prefix(run_id)}/manifest.json")
+        try:
+            item = json.loads(raw or b"")
+            kind = item.get("reason_kind", _NO_REASON_KIND)
+        except (ValueError, AttributeError):
+            return None
+        known = isinstance(kind, str) and re.fullmatch(r"[A-Z_]{1,40}", kind) is not None
+        return kind if known or kind == _NO_REASON_KIND else None
+
     def _c7_analysis(self, ctx: _Context, card: CardState) -> None:
+        if self._conversion_stopped(ctx, card):
+            return
         pending = card.checks.get("pending_change")
         if isinstance(pending, str):
             # 前の 1 歩が受け取った変更の提案（事前登録の PR のコミットを作る前にツールが失敗した）:
             # 分析役を起動し直さずに同じ提案から続ける。
             self._improve(ctx, card, base64.b64decode(pending))
             return
-        extra = {"note": card.redo_note} if card.redo_note else None
+        extra: dict[str, str] = {"note": card.redo_note} if card.redo_note else {}
+        rejected = card.checks.get(_REJECTED_CHANGE_CHECK)
+        if card.redo_note and isinstance(rejected, dict):
+            # 退けた変更の提案と止まった理由の識別子（T40。D25 §4.7）。
+            extra["rejected_change"] = str(rejected["change"])
+            extra["rejected_reason"] = str(rejected["reason"])
         poll = self._worker(ctx, card, "analyst_change", extra)
         if poll is None:
             return
@@ -5101,7 +5209,9 @@ class Runner:
             self._worker_failed(ctx, card, "analyst_change")
             return
         if poll.status is WorkerStatus.REJECTED:
-            self._stop_card(ctx, card, poll.reason or "CHANGE_OUT_OF_RULES")
+            self._reject_change(
+                ctx, card, poll.rejected_change, poll.reason or "CHANGE_OUT_OF_RULES"
+            )
             return
         output = poll.output
         if not isinstance(output, ChangeOutput):
@@ -5109,6 +5219,7 @@ class Runner:
             return
         card.retries.pop("worker:analyst_change", None)
         card.redo_note = None
+        card.checks.pop(_REJECTED_CHANGE_CHECK, None)
         card.report.setdefault("memos", {})[str(card.version)] = {
             "path": output.memo_path,
             "sha256": output.memo_sha256,
@@ -5120,9 +5231,10 @@ class Runner:
                 card.checks[_MISSING_COMPONENT_CHECK] = output.missing_component
             else:
                 card.checks.pop(_MISSING_COMPONENT_CHECK, None)
-            self._stop_card(
+            self._reject_change(
                 ctx,
                 card,
+                output.raw,
                 "AMBIGUOUS_RULE",
                 output.reason or "",
                 appendix=missing_component_lines(output.reason or "", output.missing_component),
@@ -5130,15 +5242,40 @@ class Runner:
             return
         if output.decision == "FINISH":
             if card.version < 2:
-                self._stop_card(ctx, card, "CHANGE_OUT_OF_RULES", "「終える」は版 2 の後から")
+                self._reject_change(
+                    ctx, card, output.raw, "CHANGE_OUT_OF_RULES", "「終える」は版 2 の後から"
+                )
                 return
             card.phase = CardPhase.C8.name
             return
         if card.version >= 3:
-            self._stop_card(ctx, card, "CHANGE_OUT_OF_RULES", "版 3 の後は改善しない（決定 103）")
+            self._reject_change(
+                ctx, card, output.raw, "CHANGE_OUT_OF_RULES", "版 3 の後は改善しない（決定 103）"
+            )
             return
         card.checks["pending_change"] = base64.b64encode(output.raw).decode("ascii")
         self._improve(ctx, card, output.raw)
+
+    def _reject_change(
+        self,
+        ctx: _Context,
+        card: CardState,
+        raw_change: bytes | None,
+        identifier: str,
+        detail: str = "",
+        *,
+        appendix: Sequence[str] = (),
+    ) -> None:
+        """変更の提案を退けて止める。提案と理由の識別子をカードの状態に残し、答え「別の変更を
+        選ぶ」（T40）で起動し直す分析役の入力用ディレクトリに入れる（D25 §4.7）。"""
+        if raw_change:
+            card.checks[_REJECTED_CHANGE_CHECK] = {
+                "change": base64.b64encode(raw_change).decode("ascii"),
+                "reason": identifier,
+            }
+        else:
+            card.checks.pop(_REJECTED_CHANGE_CHECK, None)
+        self._stop_card(ctx, card, identifier, detail, appendix=appendix)
 
     def _improve(self, ctx: _Context, card: CardState, raw_change: bytes) -> None:
         """段 6: 変更の提案を検査し、改善後の事前登録の定型 PR を作る（T17・T18）。
@@ -5163,14 +5300,16 @@ class Runner:
             identifier = screened.reason or "CHANGE_OUT_OF_RULES"
             if identifier == "CHANGE_PREREG_REJECTED":
                 self._count_failure(ctx, FAIL_PREREG)
-            self._stop_card(ctx, card, identifier)
+            self._reject_change(ctx, card, raw_change, identifier)
             return
         try:
             checks = self.ports.evaluation.prepare(self.paths.exec_worktree, screened.verification)
         except PrepareFailed:
             card.checks.pop("pending_change", None)
             self._count_failure(ctx, FAIL_PREREG)
-            self._stop_card(ctx, card, "CHANGE_PREREG_REJECTED", "準備の検査に通らない")
+            self._reject_change(
+                ctx, card, raw_change, "CHANGE_PREREG_REJECTED", "準備の検査に通らない"
+            )
             return
         except ToolFailure as exc:
             self._tool_failure(ctx, card, str(exc))
@@ -5203,6 +5342,8 @@ class Runner:
     # C8 報告中（T21）
 
     def _c8_report(self, ctx: _Context, card: CardState) -> None:
+        if self._conversion_stopped(ctx, card):
+            return
         poll = self._worker(ctx, card, "analyst_report")
         if poll is None:
             return
@@ -6065,6 +6206,7 @@ class Runner:
             # 仮置き 9・10）。
             return
         outcome = card.ending or "HUMAN_ENDED"
+        causes = [int(item) for item in card.checks.get("ci_failed_prs", [])]
         self._resend_failed_exec(ctx, card)
         self._drop_baseline_copy(card)  # 基準の実験の使い捨ての写し（D45 第18節の仮置き A3a-10）
         self._stage_card_ended(ctx, card)
@@ -6082,10 +6224,15 @@ class Runner:
             None,
         )
         if card.pr is not None and card.pr.get("kind") in {"prereg", "report", "done"}:
-            status = self._pr_status(ctx, int(card.pr["number"]))
-            if status.state is PrState.OPEN:
-                self._close_pr(ctx, int(card.pr["number"]))
+            self._close_if_open(ctx, int(card.pr["number"]))
             card.pr = None
+        fix_pr = card.checks.get("fix_pr")
+        if isinstance(fix_pr, int) and outcome == "CI_FAILED" and fix_pr in causes:
+            # CI の落ちで止まった原因が候補の固定の記録の PR（関所 1）なら、それを閉じる
+            # （D25 §4.7 の `CI_FAILED` の行「その PR を閉じる」）。ほかの理由で終えるときは
+            # 閉じない（人間が閉じる。D33 §3.9 の行 7）。人間が merge した PR は変えない。
+            self._close_if_open(ctx, fix_pr)
+            card.checks.pop("fix_pr")
         if source is not None:
             self._open_done_pr(ctx, card, outcome, source=source)
         # PR のコミットを作った後に「終える」の途中の印を外す（作れなければ次の 1 歩でやり直す）。
@@ -7552,6 +7699,10 @@ class Runner:
                 elif _phase(card) is CardPhase.C13:
                     card.resume_to = CardPhase.C14.name
             return
+        if purpose == "run":
+            # この版の結果を分析・報告に渡す前に、換算が原因で失敗した期間を 1 回だけ調べる印
+            # （この印の無い、前から進んでいるカードは調べない。`_conversion_stopped`）。
+            card.checks[_CONVERSION_CHECK] = card.version
         if purpose == "run" and card.version == 1 and card.repro is None:
             # 元の実験の再現を待つ印（予約が外れても `_reconcile` が戻す）。
             card.checks["repro_wanted"] = True
@@ -7906,7 +8057,9 @@ class Runner:
             return free >= DISK_FLOOR_BYTES
         card, kind = queue[0]
         extra = 0
-        if kind == "run":
+        if kind == "run" and self._place(ctx, card) != PLACE_AWS:
+            # 写しを取るのは Mac のカードだけ（D45 §18.5 の A3a-19。場所の記録を読めないカードは
+            # Mac の側に数える）。
             # 解除の検査は大きさを見るだけで起動しないので、「基準の実験を渡さずに起動する」の
             # 知らせの行は出さない（起動の段の同じ検査が出す。PR #517 の残りの小さい指摘）。
             copy = self._baseline_copy_plan(ctx, card, quiet=True)
@@ -8772,7 +8925,7 @@ class Runner:
             return
         ctx.notes.append(f"{card.card_id}: 計算機を起こせない（次の 1 歩でやり直す）: {detail}")
 
-    def _cloud_observe(self, ctx: _Context, record: JobRecord) -> JobRecord:
+    def _cloud_observe(self, ctx: _Context, card: CardState, record: JobRecord) -> JobRecord:
         """J1・J2 の仕事の印と計算機の状態を読み、出来事を e4 → e5・e6 → e7 → e13 の順に当てる
         （D37 §5.8 の「1 歩で複数の印を見つけたとき」）。"""
         if record.state not in {JobState.J1.name, JobState.J2.name}:
@@ -8786,20 +8939,15 @@ class Runner:
         if done is not None:
             # 読む項目は `status`・`failures[].kind`・`exit_code`・`timed_out`・`conflicts[].kind`
             # だけ（D37 §5.2.1 の表）。`status` が `failed` なら終了コードが 0 でも失敗。
-            marks = parse_done(done, record.job_id)
-            record.status = marks.status
-            record.failures = list(marks.failures)
-            record.exit_code = marks.exit_code
-            record.timed_out = marks.timed_out
-            record.conflicts = list(marks.conflicts)
-            record.ended_at = format_time(ctx.now)
-            self._apply_job(ctx, record, JobEvent.E6 if record.timed_out else JobEvent.E5)
+            self._cloud_marks(ctx, record, parse_done(done, record.job_id))
             return record
         machines = self._cloud().machines.find(record.job_id)
         launched = parse_time(record.launched_at or record.created_at)
         alive = any(machine.alive for machine in machines) or (
             not machines and ctx.now - launched < LAUNCH_GRACE
         )
+        if not alive and self._cloud_lost_with_plan(ctx, card, record):
+            return record
         if not alive:
             record.ended_at = format_time(ctx.now)
             record.note = "計算機が消えた（done.json が無い）"
@@ -8816,6 +8964,81 @@ class Runner:
             )
             self._apply_job(ctx, record, JobEvent.E13)
         return record
+
+    def _cloud_marks(self, ctx: _Context, record: JobRecord, marks: DoneMarks) -> None:
+        """反映し終わった仕事の結果を記録に写す（e5・e6）。"""
+        record.status = marks.status
+        record.failures = list(marks.failures)
+        record.exit_code = marks.exit_code
+        record.timed_out = marks.timed_out
+        record.conflicts = list(marks.conflicts)
+        record.ended_at = format_time(ctx.now)
+        self._apply_job(ctx, record, JobEvent.E6 if record.timed_out else JobEvent.E5)
+
+    def _cloud_lost_with_plan(self, ctx: _Context, card: CardState, record: JobRecord) -> bool:
+        """`done.json` が無いまま消えた仕事の反映の計画を、正本の一覧と照らす（D37 §5.3.3 の
+        2027-01-01 の注記。人間の決定）。計画が無ければ何もせずに `False`（e7・e9 のまま）。
+
+        - すべて済み: 反映し終わりとして、計画に書いてある結果（`done.json` と同じ項目）を採る。
+          結果が計画に無い（前の計算機の係）・審査台帳の写しがまだ上がっていないときは、結果を
+          決められないので、採らずに `unknown` として止めて問う（run は `RUN_FAILED`、審査は
+          `REVIEW_FAILED`）。
+        - ほか（途中・手つかず・食い違い・計画を読めない）: 正本を変えずに `VERSION_DIR_CONFLICT`。
+
+        読むのは計画 1 つ・版のディレクトリの一覧と、記録から変わった物の付記だけ（計算機の係が
+        反映のときに読む物と同じ範囲）。再現とレポートの仕事は版のディレクトリに反映しないので
+        見ない。届かなければ `StoreUnavailable`（記録を変えずに次の 1 歩でやり直す）。
+
+        ここで作る文は公開の issue に出るので、物の名前が入りうる例外の文を書かない。
+        """
+        if record.kind not in {"run", "review"}:
+            return False
+        raw = self._remote().read(job_key(record.job_id, REFLECT_PLAN_FILE))
+        if raw is None:
+            return False
+        lost = "計算機が done.json を書く前に消えた"
+        target = self._cloud_version_dir(card, record.version)
+        try:
+            plan, result = agent_plan(raw)
+            if plan.prefix != target.prefix:
+                raise ValueError("計画の版のディレクトリが違う")
+        except ValueError:
+            shown = "反映の計画を読めない"
+        else:
+            try:
+                progress = plan_progress(target, plan)
+            except StoreUnavailable:
+                raise StoreUnavailable(
+                    "反映の計画と正本の照らしの途中で、研究の保存先に届かない"
+                ) from None
+            if progress is PlanProgress.COMPLETE:
+                record.note = f"{lost}が、反映の計画はすべて済んでいた"
+                self._cloud_marks(ctx, record, self._planned_marks(record, result))
+                return True
+            shown = f"反映の計画と正本の一覧の照らし: {progress.value}"
+        record.note = f"{lost}。{shown}。正本は変えていない"
+        marks = DoneMarks(DONE_STATUS_UNKNOWN, (), None, False, ("VERSION_DIR_CONFLICT",))
+        self._cloud_marks(ctx, record, marks)
+        return True
+
+    def _planned_marks(self, record: JobRecord, result: Mapping[str, Any] | None) -> DoneMarks:
+        """反映がすべて済んでいた仕事の結果（決められなければ `unknown`。理由は記録の `note`）。"""
+        why = "計画に仕事の結果が書かれていない"
+        if result is not None:
+            try:
+                marks = marks_of(result, f"jobs/{record.job_id}/{REFLECT_PLAN_FILE} の result")
+            except ToolFailure as exc:
+                why = str(exc)
+            else:
+                copied = (
+                    record.kind != "review"
+                    or self._remote().info(job_key(record.job_id, REVIEW_COPY)) is not None
+                )
+                if marks.exit_code is not None and copied:
+                    return marks
+                why = "終了コードが無い" if copied else "審査台帳の写しが上がっていない"
+        record.note += f"。結果を決められないので採らない（{why}）"
+        return DoneMarks(DONE_STATUS_UNKNOWN, (), None, False, ())
 
     def _cloud_launch_run(self, ctx: _Context, card: CardState) -> None:
         """探索の run を外の仕事にする（D37 §5.1。起動の前の検査は仮置き 46）。"""
@@ -8911,7 +9134,7 @@ class Runner:
         if record is None:
             self._tool_failure(ctx, card, "外の仕事の記録が無い")
             return
-        record = self._cloud_observe(ctx, record)
+        record = self._cloud_observe(ctx, card, record)
         state = record.state_enum
         if state is JobState.J3:
             self._cloud_run_result(ctx, card, record)
@@ -8921,19 +9144,23 @@ class Runner:
             self._tool_failure(ctx, card, f"外の仕事 {record.job_id} は拾い終わっている")
 
     def _cloud_stop_finished(
-        self, ctx: _Context, card: CardState, identifier: str, detail: str
+        self, ctx: _Context, card: CardState, identifier: str, record: JobRecord
     ) -> None:
         """終わった run を停止に残す（`RUN_ARTIFACT_CONFLICT`・`VERSION_DIR_CONFLICT`）。"""
         (card.run or {})["finished"] = True
         card.return_phase = CardPhase.C3.name
         card.phase = CardPhase.C13.name
-        self._stop_card(ctx, card, identifier, detail)
+        detail = f"外の仕事 {record.job_id}"
+        self._stop_card(ctx, card, identifier, detail, appendix=_lost_lines(record))
+        if record.status == DONE_STATUS_UNKNOWN:
+            # 反映の途中で消えた run の台帳の行（開始の行など）も、e9 と同じく git に入れる。
+            self._request_exec(ctx, card, "ledger")
 
     def _cloud_run_result(self, ctx: _Context, card: CardState, record: JobRecord) -> None:
         """e8: `done.json` と版のディレクトリの終了の印を読み、いまの終わりの拾い方へ。"""
         conflict = _conflict_of(record)
         if conflict is not None:
-            self._cloud_stop_finished(ctx, card, conflict, f"外の仕事 {record.job_id}")
+            self._cloud_stop_finished(ctx, card, conflict, record)
         elif record.timed_out:
             # 問いの背景に「時間の上限で消した」と上限の値を書く（D37 §5.5。再実行の上限は
             # 前の上限 ＋ 見積り 1 倍。仮置き 37）。
@@ -9235,7 +9462,7 @@ class Runner:
                     )
                 self._cloud_fire(ctx, card, record)
                 continue
-            record = self._cloud_observe(ctx, record)
+            record = self._cloud_observe(ctx, card, record)
             if name == "reproduce" and _finished(card):
                 # 終わったカードの再現は、終わりを拾わず、値も段も変えない（D56 §5.7 の表の下の
                 # 文）。仕事の記録（計算機の見張り）だけを進める。
@@ -9251,6 +9478,7 @@ class Runner:
                         card,
                         conflict,
                         f"外の仕事 {record.job_id}（{name}）",
+                        appendix=_lost_lines(record),
                         variant=REPRO_CONFLICT if repro else None,
                     )
                     self._apply_job(ctx, record, JobEvent.E8)
@@ -11911,6 +12139,9 @@ class Runner:
         taken_places: dict[str, int] = {}
         for item in self.events.between(start, end):
             kind = str(item["kind"])
+            if kind in _RUN_EVENTS and str(item.get("card")).startswith(BASELINE_STATE_PREFIX):
+                # 種類を分ける前に書いた行: 基準の試みの run は識別子の頭で見分けて数えない。
+                continue
             tally[kind] = tally.get(kind, 0) + 1
             if kind == "stop_new":
                 stops[str(item.get("reason"))] = stops.get(str(item.get("reason")), 0) + 1
@@ -12049,11 +12280,19 @@ _CONFLICT_KINDS: Final = ("RUN_ARTIFACT_CONFLICT", "VERSION_DIR_CONFLICT")
 def _cloud_failed_text(record: JobRecord) -> str:
     """計算機の係が失敗として終わった仕事の問いの文（上げきれなかった物の種類だけ。場所・説明・
     成績は書かない。D37 §5.2.1 の 16）。"""
+    if record.status == DONE_STATUS_UNKNOWN:
+        return f"{record.note}（外の仕事 {record.job_id}）"
     kinds = "・".join(record.failures) or "種類なし"
     return (
         f"計算機の係が結果を上げきれずに失敗として終わった（done.json の status が failed。"
         f"上げきれなかった物の種類: {kinds}。上げきれた物は反映済み。外の仕事 {record.job_id}）"
     )
+
+
+def _lost_lines(record: JobRecord) -> tuple[str, ...]:
+    """食い違いの止まりの問いに足す行（`done.json` の前に計算機が消えたときだけ。反映の計画と
+    正本の照らし。物の名前は書かない）。"""
+    return (record.note,) if record.status == DONE_STATUS_UNKNOWN else ()
 
 
 def _note_unasked(ctx: _Context, card: CardState, exc: ToolFailure) -> None:

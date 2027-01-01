@@ -129,7 +129,6 @@ tests/unit/app/test_experiment_record_parts.py	0.178
 tests/unit/app/test_final_pending.py	0.009
 tests/unit/app/test_final_swap.py	0.298
 tests/unit/app/test_final_validation_records.py	0.024
-tests/unit/app/test_intrabar_bars.py	0.014
 tests/unit/app/test_minute_bar_source.py	0.001
 tests/unit/app/test_parallel_search.py	103.415
 tests/unit/app/test_quality_check_entry.py	0.741
@@ -264,6 +263,7 @@ tests/unit/marketdata/test_classification.py	0.116
 tests/unit/marketdata/test_consumption_log.py	0.013
 tests/unit/marketdata/test_final_grant_read.py	0.037
 tests/unit/marketdata/test_integrity.py	0.099
+tests/unit/marketdata/test_intrabar_series_view.py	0.014
 tests/unit/marketdata/test_mt5_acceptance.py	6.849
 tests/unit/marketdata/test_mt5_negative_spread.py	4.781
 tests/unit/marketdata/test_mt5_rules.py	17.842

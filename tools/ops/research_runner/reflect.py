@@ -13,9 +13,10 @@
    「計画の操作を済ませた姿」のどちらかなら続ける（済んだ操作は飛ばす）。どちらでもない物が 1 つ
    でもあれば何も書かずに `VersionDirConflict`（Voyager Research Engine はカードを
    `VERSION_DIR_CONFLICT` で止め、停止に残す。D37 §5.6）。
-4. 計算機が反映の途中で消えたとき、Voyager Research Engine は `plan_progress` で計画と正本を照らす
-   （すべて済み・手つかず・途中・食い違い）。途中なら正本を変えずに `VERSION_DIR_CONFLICT`
-   （D37 §5.3.3 の最後）。
+4. 計算機が反映の途中で消えたとき、Voyager Research Engine は計算機の係の計画（書式が違うので
+   `agent_plan` で読み替える）と正本を `plan_progress` で照らす（すべて済み・手つかず・途中・
+   食い違い）。すべて済みなら反映し終わり、ほかは正本を変えずに `VERSION_DIR_CONFLICT`
+   （D37 §5.3.3 の最後と 2027-01-01 の注記）。
 
 この部品は Voyager Research Engine の状態に依存せず、macOS の前提を入れない（計算機の係からも
 呼べる。D37 §11 の 1）。読むのは物の名前と識別だけで、中身は書くために写すだけ（開いて解釈しない）。
@@ -43,6 +44,7 @@ __all__ = [
     "ReflectResult",
     "Step",
     "VersionDirConflict",
+    "agent_plan",
     "apply_plan",
     "baseline_of",
     "local_files",
@@ -189,6 +191,32 @@ class ReflectPlan:
         tmp = path.parent / f".{path.name}.tmp"
         tmp.write_bytes(self.to_bytes())
         os.replace(tmp, path)
+
+
+def agent_plan(data: bytes) -> tuple[ReflectPlan, Mapping[str, Any] | None]:
+    """計算機の係が書いた反映の計画（`jobs/<id>/reflect_plan.json`。`tools/cloud/compute_agent/
+    reflect.py` の書式）と、反映が済んだときの結果（`result`。無い古い計画は `None`）を読む。
+
+    読めない・書式が違えば `ValueError`。
+    """
+    try:
+        document = json.loads(data.decode("utf-8"))
+        steps = tuple(
+            Step(str(op["action"]), check_key(str(op["name"])), op["sha256"])
+            for op in document["ops"]
+        )
+        plan = ReflectPlan(
+            prefix=str(document["remote_prefix"]).removesuffix("/"),
+            baseline=Baseline.from_json(document["baseline"]),
+            steps=steps,
+        )
+        result = document.get("result")
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise ValueError(f"計算機の係の反映の計画の書式が違う: {exc!r}") from exc
+    for step in steps:
+        if step.op not in {"put", "delete"} or (step.op == "put") != isinstance(step.sha256, str):
+            raise ValueError(f"計算機の係の反映の計画の操作が違う: {step.op} {step.key}")
+    return plan, result if isinstance(result, dict) else None
 
 
 def _completion_rank(key: str) -> int | None:

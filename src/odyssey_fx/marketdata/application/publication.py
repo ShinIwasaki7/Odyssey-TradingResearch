@@ -27,10 +27,11 @@ from __future__ import annotations
 
 from bisect import bisect_left
 from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 from enum import Enum
 from types import MappingProxyType
+from typing import Literal
 
 from odyssey_fx.common.time import Interval, PhaseRank, UtcTime
 from odyssey_fx.marketdata.application.snapshot_access import (
@@ -89,6 +90,11 @@ EVENT_ORDER: tuple[PublicationKind, ...] = (
 _EVENT_RANK: Mapping[PublicationKind, int] = {kind: index for index, kind in enumerate(EVENT_ORDER)}
 
 
+# 4つの公開イベントは、区分タグ `kind` を dataclass のフィールドとして持つ（D01 §8）。値は型ごとに
+# 1つに決まるので、構築の引数には出さない（型と食い違う種類を渡せない）。等価比較は型も見るので、
+# `kind` は比較・ハッシュ・`repr` に入れない。
+
+
 @dataclass(frozen=True, slots=True)
 class ScheduledBoundary:
     """カレンダー上その足が終了する予定時刻の通知（D03 §7.1）。データ到着とは独立。"""
@@ -97,7 +103,9 @@ class ScheduledBoundary:
     bar_key: BarKey
     bar_end: UtcTime
 
-    kind = PublicationKind.SCHEDULED_BOUNDARY
+    kind: Literal[PublicationKind.SCHEDULED_BOUNDARY] = field(
+        default=PublicationKind.SCHEDULED_BOUNDARY, init=False, repr=False, compare=False
+    )
 
     @property
     def at(self) -> UtcTime:
@@ -113,7 +121,9 @@ class Publication:
     bar_key: BarKey
     available_at: UtcTime
 
-    kind = PublicationKind.PUBLICATION
+    kind: Literal[PublicationKind.PUBLICATION] = field(
+        default=PublicationKind.PUBLICATION, init=False, repr=False, compare=False
+    )
 
     @property
     def at(self) -> UtcTime:
@@ -133,7 +143,9 @@ class ExecutionOpen:
     bar_key: BarKey
     open_time: UtcTime
 
-    kind = PublicationKind.EXECUTION_OPEN
+    kind: Literal[PublicationKind.EXECUTION_OPEN] = field(
+        default=PublicationKind.EXECUTION_OPEN, init=False, repr=False, compare=False
+    )
 
     @property
     def at(self) -> UtcTime:
@@ -149,7 +161,9 @@ class ExecutionBarComplete:
     bar_key: BarKey
     bar_end: UtcTime
 
-    kind = PublicationKind.EXECUTION_BAR_COMPLETE
+    kind: Literal[PublicationKind.EXECUTION_BAR_COMPLETE] = field(
+        default=PublicationKind.EXECUTION_BAR_COMPLETE, init=False, repr=False, compare=False
+    )
 
     @property
     def at(self) -> UtcTime:

@@ -170,6 +170,14 @@ ANALYSIS_FILES: Final = ("analysis_memo.md", "comparison.md")
 #: 段 7 の報告の文（Voyager Research Engine が `analysis/` に写す。確かめ役のエージェント入力用
 #: ディレクトリでは `records/` に置く。仮置き G6）。
 REPORT_TEXT: Final = "report_text.yaml"
+#: 止まった後に分析役を起動し直すとき（D25 §4.7 の T40）だけ入れる、退けた変更の提案（前の
+#: 分析役が書いた `change.yaml` のまま）と、止まった理由の識別子（1 行）。写し先 → 出どころ。
+REJECTED_CHANGE: Final = "records/rejected_change.yaml"
+REJECTED_REASON: Final = "records/rejected_reason.txt"
+REJECTED_FILES: Final[Mapping[str, str]] = {
+    REJECTED_CHANGE: "made:rejected_change",
+    REJECTED_REASON: "made:rejected_reason",
+}
 TRIAL_LEDGER: Final = "research/trial_ledger.jsonl"
 REVIEW_LEDGER: Final = "research/adoption_reviews.jsonl"
 D25_PATH: Final = "docs/design/D25_research_runner_and_queue.md"
@@ -311,6 +319,10 @@ def _allowed(scope: BundleScope, entry: Entry) -> str | None:
             else ("審査の review.md でない")
         )
     if place == "records":
+        if kind == "made":
+            # 退けた変更の提案と理由の識別子（段 5 の分析役だけ。決まった名前と出どころの組だけ）。
+            made = scope.role == "analyst_change" and REJECTED_FILES.get(entry.dest) == entry.origin
+            return None if made else "この役に写さない、作った記録"
         return _allowed_record(scope, kind, path)
     if place == "catalog":
         return None if entry.origin == "made:catalog" else "カタログでない"
@@ -673,6 +685,7 @@ def plan_bundle(
     policy_path: str,
     catalog: bytes | None = None,
     more_runs: Sequence[Path] = (),
+    rejected: tuple[bytes, str] | None = None,
 ) -> BundlePlan:
     """役ごとの写す一覧（D25 §5.2 の表）。中身は開かない（README と設計書の節の切り出しを除く）。
 
@@ -682,6 +695,7 @@ def plan_bundle(
     保存先の作業用の写し。D37 §5.3.4）で、`runs` に無い実験だけをそこから写す（同じ実験は先の
     ルートディレクトリが正。写す名前・検査は同じ）。カードのエージェント入力用ディレクトリで実験名が
     字種に合わないときは、`runs/` の外に届きうるので `BundleOutOfScope`（写す前）。
+    `rejected` は、退けた変更の提案と止まった理由の識別子（起動し直す段 5 の分析役だけ）。
     """
     if scope.role not in ROLE_PLACES:
         # 図の書き手のエージェント入力用ディレクトリは形が違う（`plan_figure_bundle`）。
@@ -727,6 +741,11 @@ def plan_bundle(
         elif os.path.lexists(runs / relative):
             skipped.append(relative)
     entries.extend(_record_entries(scope, view))
+    if rejected is not None:
+        change, identifier = rejected
+        reason = f"{identifier}\n".encode()
+        entries.append(Entry(REJECTED_CHANGE, REJECTED_FILES[REJECTED_CHANGE], change))
+        entries.append(Entry(REJECTED_REASON, REJECTED_FILES[REJECTED_REASON], reason))
     if "catalog" in places:
         entries.append(
             Entry("catalog/components.json", "made:catalog", catalog or catalog_document())

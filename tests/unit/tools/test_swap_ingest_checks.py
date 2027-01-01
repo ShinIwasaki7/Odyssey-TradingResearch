@@ -10,6 +10,8 @@ from decimal import Decimal, localcontext
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from tests.fixtures.swap_ingest import (
     NOW,
     SPELLING,
@@ -202,6 +204,58 @@ def test_missing_rows_and_zero_values_are_zero_filled_and_counted_separately(
     manifest = json.loads((_only_version(ws) / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["zero_filled_counts"]["check4"]["USDJPY"] == {"LONG": 1, "SHORT": 1}
     assert manifest["zero_filled_counts"]["check6"]["EURJPY"] == {"LONG": 0, "SHORT": 1}
+
+
+# --- 片方の向きだけが空欄の行（D29 §3.3 の 2027-01-01 の注記） ------------------------------------
+
+BLANK_KEY = (date(2023, 11, 16), "EUR/JPY")
+
+
+@pytest.mark.parametrize(("column", "side", "other"), [(2, "LONG", "SHORT"), (3, "SHORT", "LONG")])
+def test_one_blank_side_is_filled_like_a_zero_and_the_other_side_stays_confirmed(
+    tmp_path: Path, column: int, side: str, other: str
+) -> None:
+    made = {}
+    for name, text in (("blank", ""), ("zero", "0")):
+        ws = complete(tmp_path / name)
+        rows = _rows()
+        given = rows[BLANK_KEY][5 - column]
+        rows[BLANK_KEY][column] = text
+        assert _run(ws, tmp_path / name, csv_bytes(rows.values())) == 0
+        made[name] = ws
+        report = _version_report(ws)["research_part"]
+        assert report["check1_problems"] == []
+        # 件数は値 0 と同じ検査 6 に入り、行が無い日（検査 4）には入らない。
+        assert sum(i["count"] for i in report["check4_missing_rows_zero_filled"]) == 0
+        c6 = report["check6_zero_values_zero_filled"]
+        assert _item(c6, "EURJPY", side)["dates"] == ["2023-11-16"]
+        assert sum(i["count"] for i in c6) == 1
+        table = {(r["trade_date"], r["symbol"], r["side"]): r for r in _table(ws)}
+        filled = table[("2023-11-16", "EURJPY", side)]
+        kept = table[("2023-11-16", "EURJPY", other)]
+        assert (filled["value"], filled["assumed"]) == ("0", "true")
+        assert (kept["value"], kept["assumed"]) == (given, "false")
+    # 空欄で作った表は、0 と書かれた表と 1 バイトも違わない。
+    blank, zero = ((_only_version(ws) / "table.csv").read_bytes() for ws in made.values())
+    assert blank == zero
+
+
+@pytest.mark.parametrize(
+    ("long_text", "short_text"),
+    [("", ""), (" ", "-5.5"), ("5.25", " "), ("", " "), ("", "abc"), ("-", ""), ("", '""')],
+)
+def test_both_blank_or_unreadable_values_still_fail_check1(
+    tmp_path: Path, long_text: str, short_text: str
+) -> None:
+    """両方の空欄・読めない値（空白の文字だけの欄を含む）は、今までどおり版を作らない。"""
+    ws = complete(tmp_path)
+    rows = _rows()
+    rows[BLANK_KEY][2:] = [long_text, short_text]
+    assert _run(ws, tmp_path, csv_bytes(rows.values())) == 1
+    assert _versions(ws) == []
+    report = _failed_report(ws)
+    assert report["failed_checks"] == [1]
+    assert [p["kind"] for p in report["research_part"]["check1_problems"]] == ["VALUE_FORMAT"]
 
 
 # --- T6: 検査 5・7・9 -----------------------------------------------------------------------------

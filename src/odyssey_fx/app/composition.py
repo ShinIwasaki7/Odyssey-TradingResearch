@@ -250,7 +250,7 @@ from odyssey_fx.marketdata.application.acceptance import (
     recheck_corrected_bars,
 )
 from odyssey_fx.marketdata.application.aggregation import AGGREGATION_RULE_VERSION, aggregate
-from odyssey_fx.marketdata.application.asof import AsOfView, ExecutionSeriesView
+from odyssey_fx.marketdata.application.asof import AsOfView, ExecutionSeriesView, IntrabarSeriesView
 from odyssey_fx.marketdata.application.minute_closes import MinuteClose, MinuteCloses
 from odyssey_fx.marketdata.application.mt5_observation import Mt5Observation
 from odyssey_fx.marketdata.application.ports import RawBarSource, SnapshotStore
@@ -826,54 +826,6 @@ def calendar_ref_of(calendar: TradingCalendar) -> str:
 
 
 @dataclass(frozen=True, slots=True)
-class _IntrabarBars:
-    """下位足の供給（D06 §7.4）。解像度階層が2段以上のときだけ使う。
-
-    `IntrabarSeries`（`backtest.application.ports`）を構造的に満たす。読めるのは許可された
-    partition の足だけで、関門は `PartitionedBars` が持つ（D03 §6.1）。
-    """
-
-    bars: Mapping[SeriesId, tuple[Bar, ...]]
-    #: 系列ごとの足の開始時刻（`bars` と同じ並び）。二分探索の索引で、構築時に1度だけ作る。
-    _starts: Mapping[SeriesId, tuple[datetime, ...]] = field(
-        init=False, repr=False, compare=False, default_factory=dict
-    )
-
-    def __post_init__(self) -> None:
-        # 二分探索は足が開始時刻の昇順に並んでいることを前提にする。読み出し層
-        # （`PartitionedBars`）が並べているが、崩れていれば間違った足を黙って返すことになるので、
-        # 構築時に1度だけ確かめ、崩れていれば止める（同じ開始時刻が並ぶことは妨げない）。
-        frozen = MappingProxyType(dict(self.bars))
-        starts: dict[SeriesId, tuple[datetime, ...]] = {}
-        for series, bars in frozen.items():
-            values = tuple(bar.bar_start.value for bar in bars)
-            for index in range(1, len(values)):
-                if values[index] < values[index - 1]:
-                    raise MarketDataValueError(
-                        f"the bars of {series} are not in ascending order of bar_start"
-                        f" ({bars[index].bar_start} follows {bars[index - 1].bar_start});"
-                        " the intrabar series needs them sorted (D06 §7.4)"
-                    )
-            starts[series] = values
-        object.__setattr__(self, "bars", frozen)
-        object.__setattr__(self, "_starts", MappingProxyType(starts))
-
-    def bars_in(self, series: SeriesId, interval: Interval) -> tuple[Bar, ...]:
-        """区間に**収まる**下位足（D06 §7.4）。
-
-        開始時刻が区間の始まり以上・区間の終わり未満の足を二分探索で切り出し、その中で終わりが
-        区間の終わり以下の足を返す。足は開始時刻の昇順で、終わりは開始より後（`Interval`）なので、
-        開始が区間の終わり以上の足は区間に収まらない。返す足と並びは、全件を先頭から走査して
-        「始まりが区間の始まり以上かつ終わりが区間の終わり以下」で選ぶのと同じである。
-        """
-        bars = self.bars.get(series, ())
-        starts = self._starts.get(series, ())
-        low = bisect.bisect_left(starts, interval.start.value)
-        high = bisect.bisect_left(starts, interval.end.value, lo=low)
-        return tuple(bar for bar in bars[low:high] if bar.bar_end <= interval.end)
-
-
-@dataclass(frozen=True, slots=True)
 class SnapshotInputs:
     """承認済み snapshot から読む、run の入力一式（D03 §6・§7）。"""
 
@@ -1239,7 +1191,7 @@ class BarSurfaces:
     #: 公開予定を持つ系列ごとの足（時刻順。`verified` から並べ直さずに引いた物）。
     bars_of: Mapping[SeriesId, tuple[Bar, ...]]
     #: 下位足の供給（解像度階層が 1 段なら `None`）。
-    intrabar: _IntrabarBars | None
+    intrabar: IntrabarSeriesView | None
     #: MT5 経路の 1 分足の面と、表22 の材料（HistData の経路では `None`。D06 §18.1）。
     mt5: Mt5BarParts | None
 
@@ -1273,7 +1225,7 @@ class BarSurfaces:
             ),
             intrabar=None
             if len(levels) < 2
-            else _IntrabarBars(bars={level: surface.bars_or_empty(level) for level in levels}),
+            else IntrabarSeriesView(bars={level: surface.bars_or_empty(level) for level in levels}),
         )
 
 

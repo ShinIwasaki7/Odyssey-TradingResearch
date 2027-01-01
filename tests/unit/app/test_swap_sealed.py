@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 from datetime import date
 from pathlib import Path
@@ -56,6 +57,7 @@ from tests.fixtures.swap_sealed import (
     SealedRepo,
     fixed_ids,
     fixed_now,
+    sealed_csv_rows,
     sealed_repo,
 )
 from tools.ops.swap_ingest.stages import approve
@@ -335,6 +337,34 @@ def test_no_output_carries_a_sealed_value_or_a_sealed_row_date(
         for day in _sealed_dates():
             assert day not in text, (where, day)
     assert "後継の版を作った" in captured.out
+
+
+def test_a_one_side_blank_row_is_accepted_without_showing_its_day_or_count(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """片方だけが空欄の封印の行があっても後継の版を作り、0 にした日付と件数をどこにも出さない
+    （D29 §3.3 の 2027-01-01 の注記と「封印の部分の報告の制限」）。"""
+    shown = []
+    for name, text in (("blank", ""), ("full", "-2.5")):
+        rows = sealed_csv_rows()
+        row = next(r for r in rows if r[:2] == ["2024-01-09", "EUR/USD"])
+        row[2] = text
+        repo = sealed_repo(tmp_path / name, sealed=rows)
+        code = main(
+            ["swap", "accept-sealed", "--base", repo.base, "--fetch-date", FETCH_DATE]
+            + ["--repo-root", str(repo.root)]
+        )
+        captured = capsys.readouterr()
+        assert code == 0, captured.out + captured.err
+        (successor,) = [v for v in _versions(repo) if v != repo.base]
+        output = captured.out + captured.err + repo.access_log()
+        output += _all_text_under(repo.tables / successor)
+        assert "2024-01-09" not in output
+        # ハッシュ・識別子・時刻・保存先のほかは、空欄の無い CSV の出力と同じ。
+        for path in (str(repo.root), repo.base, successor):
+            output = output.replace(path, "X")
+        shown.append(re.sub(r"[0-9a-f]{12,}|\d{4}-\d{2}-\d{2}T[0-9:.]+Z?", "X", output))
+    assert shown[0] == shown[1]
 
 
 def test_a_stop_after_reading_withholds_foreign_exception_messages(

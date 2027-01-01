@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -52,8 +53,9 @@ from tools.ops.hypothesis_cards.repo import DictView, DirView, OverlayView
 from tools.ops.research_runner.baseline_state import BaselineStore
 from tools.ops.research_runner.cloud import JobStore, job_id_for, month_of, month_spend
 from tools.ops.research_runner.compute import PlaceStore
-from tools.ops.research_runner.runner import Runner
-from tools.ops.research_runner.state import CardState, StateStore
+from tools.ops.research_runner.runner import Runner, _Context
+from tools.ops.research_runner.state import CardState, GlobalState, StateStore
+from tools.ops.research_runner.texts import WeeklyCounts
 
 pytestmark = pytest.mark.repo_inputs(
     "docs/data/oanda_mt5_full_fetch_2026-10-16/",
@@ -237,6 +239,39 @@ def test_a_finished_baseline_is_recorded_and_kept(rig: Rig) -> None:
     # 基準は審査・最終検証・再現に進めない（予約を作らない）。
     assert rig.wrapper.launched[-1]["experiment"].endswith(".yaml")
     assert not any("review" in key or "reproduce" in key for key in rig.procs.spawned)
+
+
+def _week(rig: Rig) -> WeeklyCounts:
+    now = rig.clock.now()
+    ctx = _Context(state=GlobalState(), cards={}, now=now, origin=rig.world.main)
+    return rig.runner()._weekly_counts(ctx, now - timedelta(days=7), now + timedelta(days=1))
+
+
+@pytest.mark.parametrize("code", [0, 1], ids=["done", "failed"])
+def test_a_baseline_run_is_not_in_the_weekly_run_counts(rig: Rig, code: int) -> None:
+    """基準の run は、週の要約の完了・失敗の件数と実行時間に入らない（D45 §15.2 の A2-Q9）。"""
+    index = _launched_baseline(rig)
+    rig.step(minutes=60)
+    rig.wrapper.finish(index, code, lines=2)
+    rig.step()
+    kinds = [
+        json.loads(line)["kind"] for line in rig.paths.events_path.read_text("utf-8").splitlines()
+    ]
+    assert ("baseline_run_done" if code == 0 else "baseline_run_failed") in kinds
+    assert not {"run_done", "run_failed", "run_paused"} & set(kinds)
+    week = _week(rig)
+    assert (week.runs_done, week.runs_failed, week.runs_paused, week.run_hours) == (0, 0, 0, 0.0)
+
+
+def test_old_rows_of_baseline_runs_are_read_but_not_counted(rig: Rig) -> None:
+    """種類を分ける前に書いた行も読める。カードの行は数え、基準の試みの行は数えない。"""
+    log, now = rig.runner().events, rig.clock.now()
+    for card, hours in ((FIRST["id"], 2.0), (_baseline_id(rig), 5.0)):
+        log.add(now, "run_done", card=card, version=1, hours=hours)
+        log.add(now, "run_failed", card=card, version=1)
+        log.add(now, "run_paused", card=card, version=1)
+    week = _week(rig)
+    assert (week.runs_done, week.runs_failed, week.runs_paused, week.run_hours) == (1, 1, 1, 2.0)
 
 
 # --- 2. 1 通貨 1 本と作り直しの条件 ---------------------------------------------------------------

@@ -18,6 +18,10 @@
    反映せず、`unsupported` を返す。これは正本との食い違い（`VERSION_DIR_CONFLICT`）ではなく、
    計算機の係が上げきれなかったこと（`done.json` の `failures`。D37 §5.2.1 の 16）として扱う。
 
+計画のファイルには、呼び手が渡した「反映が済んだときの結果」（`result`。`done.json` と同じ名前の
+項目）も書く。`done.json` の前に計算機が消えたとき、Voyager Research Engine が計画と正本を照らし、
+すべて済んでいればこの結果を採る（D37 §5.3.3 の 2027-01-01 の注記）。
+
 「控えのまま」は ETag が記録と同じこと、「計画の後の姿」は、書く物なら付記の SHA-256 が計画と同じ
 こと、消す物なら無いこと。計画に無い物は「控えのまま」だけを認める。
 """
@@ -28,7 +32,7 @@ import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final, Literal
+from typing import Any, Final, Literal
 
 from tools.cloud.compute_agent.store import ObjectStore, file_sha256
 
@@ -124,9 +128,12 @@ def plan_ops(local: Mapping[str, str], baseline: Mapping[str, Baseline]) -> list
 
 
 def _plan_payload(
-    remote_prefix: str, baseline: Mapping[str, Baseline], ops: Sequence[ReflectOp]
+    remote_prefix: str,
+    baseline: Mapping[str, Baseline],
+    ops: Sequence[ReflectOp],
+    result: Mapping[str, Any] | None,
 ) -> bytes:
-    payload = {
+    payload: dict[str, Any] = {
         "remote_prefix": remote_prefix,
         "baseline": {
             name: {"sha256": entry.sha256, "etag": entry.etag}
@@ -134,6 +141,8 @@ def _plan_payload(
         },
         "ops": [{"action": op.action, "name": op.name, "sha256": op.sha256} for op in ops],
     }
+    if result is not None:
+        payload["result"] = dict(result)
     return (json.dumps(payload, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
 
 
@@ -144,8 +153,11 @@ def reflect_version_dir(
     remote_prefix: str,
     baseline: Mapping[str, Baseline],
     plan_key: str,
+    result: Mapping[str, Any] | None = None,
 ) -> ReflectOutcome:
     """作業用の写しを正本に反映する（上の説明の 1〜4。やり直してよい）。
+
+    `result` は、この反映が済んだときの仕事の結果（計画のファイルに書くだけ。上の説明）。
 
     `StoreError`（届かない）はそのまま上げる（呼び手が間隔を空けてやり直す）。
     """
@@ -155,7 +167,7 @@ def reflect_version_dir(
         return ReflectOutcome(conflict=None, unsupported=str(exc))
     ops = plan_ops(local, baseline)
     if ops:
-        store.put_bytes(plan_key, _plan_payload(remote_prefix, baseline, ops))
+        store.put_bytes(plan_key, _plan_payload(remote_prefix, baseline, ops, result))
     current = {info.key[len(remote_prefix) :]: info.etag for info in store.list(remote_prefix)}
     planned = {op.name: op for op in ops}
     done: set[str] = set()

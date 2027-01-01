@@ -9,8 +9,9 @@
    る。
 2. **検査**（D29 §3.9.6 の表、D29-25 (a)【決定】）: 1（列と書式）・2（通貨ペアの対応）・3（重なり
    ）・10（ペアの有無）は失敗なら何も作らない。4・6（値が無い日・0）は 0 で埋めて仮定付き、5（取引
-   日の終わりでない日）は使わない、どれも件数を出さない。7（大きさの上限）・9（買い売りがどちらも
-   正）は当てて止めず、検査ごとに「警告あり／なし」だけを出す。8（曜日の比）は当てない。
+   日の終わりでない日）は使わない、どれも件数を出さない。片方だけが空欄の行は、空欄の向きを値 0
+   と同じに扱う（`read_swap_pair`。D29 §3.3 の 2027-01-01 の注記）。7（大きさの上限）・9（買い売り
+   がどちらも正）は当てて止めず、検査ごとに「警告あり／なし」だけを出す。8（曜日の比）は当てない。
 3. **行と区切り**（仮置き 152【決定】）: カレンダー（版 2。仮置き 26【決定】）の取引日の終わり ×
    8 通貨 × 買い・売りの行を、研究の期間の部分と同じ関数（`build_day_rows`）で作る。行の区分と取引週
    は、その行の日替わりの時刻（取引日の終わり。ニューヨーク 17 時）で決める: 日替わりの時刻に終わる
@@ -33,14 +34,14 @@ from datetime import date, timedelta
 from decimal import Decimal, localcontext
 from typing import Final
 
-from odyssey_fx.common.money import decimal_from_str, kernel_context
+from odyssey_fx.common.money import kernel_context
 from odyssey_fx.common.time import UtcTime
 from odyssey_fx.marketdata.domain.access import SealedAccessBoundaries
 from odyssey_fx.marketdata.domain.calendar import TradingCalendar
 from odyssey_fx.marketdata.domain.errors import SealedSwapStop
 from odyssey_fx.marketdata.domain.swap_checks import (
-    DECIMAL_TEXT,
     build_day_rows,
+    read_swap_pair,
     trading_day_end_moments,
 )
 from odyssey_fx.marketdata.domain.swap_source import SEALED_FROM, parse_source
@@ -184,17 +185,13 @@ def _build(
     if not sealed:
         raise SealedSwapStop("the source has no rows from 2024-01-01; nothing was built")
 
-    # 検査 1（列と書式）。値の列は十進数の書式だけを確かめる（形は出さない。仮置き 155）。
+    # 検査 1（列と書式）。値の列は十進数の書式だけを確かめる（形は出さない。仮置き 155）。片方だけの
+    # 空欄は失敗にせず、その件数も出さない（D29 §3.3 の 2027-01-01 の注記）。
+    pairs = [read_swap_pair(row.long_text, row.short_text) for row in sealed]
     check1_ok = (
         parsed.sealed_problem_count == 0
         and parsed.unclassified_problem_count == 0
-        and all(
-            row.long_text is not None
-            and row.short_text is not None
-            and DECIMAL_TEXT.fullmatch(row.long_text) is not None
-            and DECIMAL_TEXT.fullmatch(row.short_text) is not None
-            for row in sealed
-        )
+        and all(pair is not None for pair in pairs)
     )
     # 検査 2（通貨ペアの対応の表。研究の期間と同じ規則）。
     targets = set(symbols)
@@ -220,15 +217,12 @@ def _build(
         return _failed(checks)
 
     used: dict[tuple[date, str], tuple[Decimal, Decimal]] = {}
-    for row in sealed:
+    for row, pair in zip(sealed, pairs, strict=True):
         base = symbol_map.get(row.symbol)
         if base is None or base not in targets:
             continue
-        assert row.long_text is not None and row.short_text is not None  # noqa: S101 - 検査 1
-        used[(row.trade_date, base)] = (
-            decimal_from_str(row.long_text),
-            decimal_from_str(row.short_text),
-        )
+        assert pair is not None  # noqa: S101 - 検査 1
+        used[(row.trade_date, base)] = pair
     last = max(row.trade_date for row in sealed)
     moments = trading_day_end_moments(calendar, SEALED_FROM, last)
     if not moments:

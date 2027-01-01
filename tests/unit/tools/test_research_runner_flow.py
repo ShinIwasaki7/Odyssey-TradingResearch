@@ -9,6 +9,7 @@ CI の段（`tools.ops.runner_ci`）の検査 1〜8 を本物のまま当て、�
 
 from __future__ import annotations
 
+import base64
 import json
 import signal
 from pathlib import Path
@@ -24,10 +25,12 @@ from tools.ops.research_runner.ports import (
     ChangeOutput,
     ReportOutput,
     VerdictOutput,
+    WorkerPoll,
     WorkerStatus,
 )
 from tools.ops.research_runner.resources import PARALLEL, SERIAL, estimate_seconds
 from tools.ops.research_runner.runner import Runner
+from tools.ops.research_runner.state import OpenReason, StateStore
 
 pytestmark = pytest.mark.repo_inputs(
     "docs/data/oanda_mt5_full_fetch_2026-10-16/",
@@ -84,6 +87,10 @@ SECOND = _change(
 
 def _analysis(raw: bytes, decision: str = "CHANGE") -> ChangeOutput:
     return ChangeOutput(decision, raw, "analysis/memo.md", MEMO)
+
+
+def _ambiguous(raw: bytes) -> ChangeOutput:
+    return ChangeOutput("AMBIGUOUS", raw, "analysis/memo.md", MEMO, "NO_RULE")
 
 
 REPORT = ReportOutput(
@@ -790,6 +797,69 @@ def test_an_ambiguous_change_stops_the_card_and_another_change_resumes(rig: Rig)
     _until(rig, "C2")
     assert rig.card(CARD_ID)["version"] == 2
     assert rig.workers.launched[-1].extra.get("note")
+
+
+@pytest.mark.parametrize(
+    ("first", "reason", "number", "raw"),
+    [
+        (
+            WorkerPoll(WorkerStatus.DONE, _ambiguous(b"kept: 1\n")),
+            "AMBIGUOUS_RULE",
+            "2",
+            b"kept: 1\n",
+        ),
+        (
+            WorkerPoll(WorkerStatus.REJECTED, reason="VALUE_MISSING", rejected_change=b"kept: 2\n"),
+            "VALUE_MISSING",
+            "1",
+            b"kept: 2\n",
+        ),
+        (WorkerPoll(WorkerStatus.DONE, _analysis(b"", "FINISH")), "CHANGE_OUT_OF_RULES", "1", None),
+        (WorkerPoll(WorkerStatus.DONE, _analysis(SECOND)), "CHANGE_OUT_OF_RULES", "1", SECOND),
+    ],
+    ids=["ambiguous", "refused_on_receipt", "no_bytes", "refused_by_the_rules"],
+)
+def test_the_next_analyst_gets_the_rejected_change_and_the_reason(
+    rig: Rig, first: WorkerPoll, reason: str, number: str, raw: bytes | None
+) -> None:
+    """答え「別の変更を選ぶ」の起動し直しに、退けた提案と止まった理由の識別子を渡す（D25 §4.7 の
+    T40）。受け取った後は状態に残さない。"""
+    rig.workers.script["analyst_change"] = [
+        first,
+        WorkerPoll(WorkerStatus.DONE, _analysis(FIRST)),
+    ]
+    _launch(rig)
+    _run_version(rig, 1)
+    _until(rig, "C13")
+    rig.world.answer(rig.world.issue_for(reason).number, number)
+    _until(rig, "C2")
+    extra = dict(rig.workers.launched[-1].extra)
+    assert extra["note"].startswith(reason)
+    if raw is None:
+        assert "rejected_change" not in extra
+    else:
+        assert base64.b64decode(extra["rejected_change"]) == raw
+        assert extra["rejected_reason"] == reason
+    assert "rejected_change" not in rig.card(CARD_ID)["checks"]
+
+
+def test_a_stop_without_a_proposal_does_not_hand_over_an_older_one(rig: Rig) -> None:
+    """換算の古さの止まりなど、提案を退けていない止まりでは、前に退けた提案を渡さない。"""
+    _launch(rig)
+    _run_version(rig, 1)
+    _until(rig, "C7")
+    store = StateStore(rig.paths.state_dir)
+    card = store.load_card(CARD_ID)
+    card.checks["rejected_change"] = {"change": "b2xk", "reason": "AMBIGUOUS_RULE"}
+    card.procs, card.return_phase, card.phase = {}, "C7", "C13"
+    issue = rig.github.create_issue(title="人工", body="人工", label="x")
+    card.reasons = [OpenReason("CONVERSION_STALE", issue, "", "2026-11-24T01:00:00Z")]
+    store.save_card(card)
+    rig.workers.hold.add("analyst_change")
+    rig.world.answer(issue, "2")
+    for _ in range(3):
+        rig.step()
+    assert dict(rig.workers.launched[-1].extra) == {"note": "CONVERSION_STALE"}
 
 
 def test_a_change_proposal_is_kept_when_its_pr_cannot_be_sent(

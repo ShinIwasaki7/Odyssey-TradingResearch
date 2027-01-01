@@ -1,6 +1,6 @@
 """MT5 経路の人工データを受け入れ・確定・承認し、書式 v2 の実験設定で run する作業場。
 
-`experiment run` の経路（`app.composition` の結線。`_IntrabarBars`・`SnapshotInputs`・
+`experiment run` の経路（`app.composition` の結線。`IntrabarSeriesView`・`SnapshotInputs`・
 読み取りの関門・parquet の読み込みを含む）で MT5 経路の run を通すための組み立てである。
 `tests/fixtures/mt5/run.py` はエンジンの利用口を直接結線するので、composition の部品を通らない。
 

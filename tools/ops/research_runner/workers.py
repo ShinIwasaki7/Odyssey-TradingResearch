@@ -65,6 +65,7 @@ Voyager Research Engine（`runner.Runner`・`figure_store`）。
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -97,6 +98,8 @@ from tools.ops.research_runner.bundle import (
     FIGURE_ROLE,
     MANIFEST,
     OUT_DIR,
+    REJECTED_CHANGE,
+    REJECTED_REASON,
     REPORT_TEXT,
     BundlePlan,
     BundleScope,
@@ -414,7 +417,14 @@ def worker_prompt(request: WorkerRequest, *, now: str) -> str:
         )
         note = extra.get("note")
         if note:
-            text += f"止まった後の起動し直し: {note}（前の変更の提案は records/ にある）。"
+            text += f"止まった後の起動し直し: {note}"
+            # 前の提案が無い止まり（換算の古さなど）では、無いファイルを指さない。
+            text += (
+                f"（前の変更の提案は {REJECTED_CHANGE}、止まった理由の識別子は "
+                f"{REJECTED_REASON} にある）。"
+                if extra.get("rejected_change")
+                else "。"
+            )
         return text + "終わったら最後のメッセージを DONE の 1 語にする。"
     if request.role == "analyst_report":
         return (
@@ -515,6 +525,15 @@ def _text(raw: bytes) -> str | None:
         return raw.decode("utf-8")
     except UnicodeDecodeError:
         return None
+
+
+def _rejected(request: WorkerRequest) -> tuple[bytes, str] | None:
+    """起動し直す段 5 の分析役に渡す、退けた変更の提案と止まった理由の識別子（無ければ `None`）。"""
+    extra = dict(request.extra)
+    change = extra.get("rejected_change")
+    if request.role != "analyst_change" or not change:
+        return None
+    return base64.b64decode(change), extra.get("rejected_reason", "")
 
 
 def with_memo_sha256(raw_change: bytes, memo: bytes) -> bytes | None:
@@ -781,7 +800,14 @@ class ClaudeWorkers:
             return plan_figure_bundle(scope, view=view, previous=previous)
         policy = self.policy_path(view)
         roots = self._bundle_runs(request, scope.experiment)
-        return plan_bundle(scope, view=view, runs=roots[0], policy_path=policy, more_runs=roots[1:])
+        return plan_bundle(
+            scope,
+            view=view,
+            runs=roots[0],
+            policy_path=policy,
+            more_runs=roots[1:],
+            rejected=_rejected(request),
+        )
 
     def launch(self, request: WorkerRequest) -> None:
         agent = AGENT_OF_ROLE.get(request.role)
@@ -1138,7 +1164,7 @@ class ClaudeWorkers:
         try:
             change = parse_change(raw, card_id=card_id, expected_from_version=version)
         except ChangeRejected as exc:
-            return WorkerPoll(WorkerStatus.REJECTED, reason=exc.reason)
+            return WorkerPoll(WorkerStatus.REJECTED, reason=exc.reason, rejected_change=raw)
         placed = self._keep(request, experiment, version, {"analysis_memo.md": memo})
         output = ChangeOutput(
             decision=change.decision,

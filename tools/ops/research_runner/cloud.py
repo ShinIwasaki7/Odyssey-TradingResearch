@@ -55,6 +55,7 @@ from tools.ops.research_runner.state import format_time, parse_time, write_json
 __all__ = [
     "DONE_STATUS_FAILED",
     "DONE_STATUS_OK",
+    "DONE_STATUS_UNKNOWN",
     "EC2_OPERATIONS",
     "LEDGER_OPERATIONS",
     "LOST_GRACE",
@@ -86,6 +87,7 @@ __all__ = [
     "job_id_for",
     "month_of",
     "month_spend",
+    "marks_of",
     "parse_done",
     "plan_launch",
     "run_instances_request",
@@ -119,6 +121,9 @@ _TRANSIENT_STATUS: Final = frozenset({500, 502, 503, 504})
 #: どちらかを書く。
 DONE_STATUS_FAILED: Final = STATUS_FAILED
 DONE_STATUS_OK: Final = STATUS_OK
+#: `done.json` の前に計算機が消え、反映はすべて済んでいたが、結果を決められない仕事の記録の
+#: `status`（計算機の係は書かない。結果を採らずに止めて問う。D37 §5.3.3 の 2027-01-01 の注記）。
+DONE_STATUS_UNKNOWN: Final = "unknown"
 _DONE_STATUSES: Final = frozenset({STATUS_OK, STATUS_FAILED})
 #: `done.json` の `failures[].kind` のうち、Voyager Research Engine が名前のまま問いの文に出す種類。
 #: ほかの値は `other` と書く（場所と説明は読まない。成績を含まない形に保つ）。
@@ -604,7 +609,8 @@ class JobRecord:
     start_rows_before: int | None = None
     #: カードを終える（e10）の途中（計算機を消すまで）。
     ending: bool = False
-    #: 結果（終了コード・時間の上限で消したか・食い違いの種類。成績は持たない）。
+    #: 結果（終了コード（`done.json` に無ければ `None`）・時間の上限で消したか・食い違いの種類。
+    #: 成績は持たない）。
     exit_code: int | None = None
     timed_out: bool = False
     conflicts: list[str] = field(default_factory=list)
@@ -615,8 +621,9 @@ class JobRecord:
 
     @property
     def failed(self) -> bool:
-        """計算機の係が失敗として終わった（`status` が `failed`。終了コードが 0 でも失敗）。"""
-        return self.status == DONE_STATUS_FAILED
+        """計算機の係が失敗として終わった（`status` が `failed`。終了コードが 0 でも失敗）か、
+        反映は済んだが結果を決められない（`unknown`）。"""
+        return self.status in {DONE_STATUS_FAILED, DONE_STATUS_UNKNOWN}
 
     #: 失われた・止めた理由の短い文。
     note: str = ""
@@ -650,7 +657,8 @@ class DoneMarks:
 
     status: str
     failures: tuple[str, ...]
-    exit_code: int
+    #: 終了コード（無い・整数でなければ `None`）。
+    exit_code: int | None
     timed_out: bool
     conflicts: tuple[str, ...]
 
@@ -660,7 +668,9 @@ def parse_done(raw: bytes, job_id: str) -> DoneMarks:
     `ToolFailure`（読めない印はツールの失敗。その版の失敗と取り違えない。D37 §5.2.1）。
 
     計算機の係（PR #324）は `status` を必ず書くので、`status` の無い古い書式は受け付けない。
-    `exit_code` が整数でなければ 1 とみなす。`failures` の種類は名前の分かる 2 つ
+    `exit_code` が無いか整数でなければ `None` のまま返す。ふつうの終わりの読み方は `None` を 1 と
+    みなし（D37 §5.8.1 の表）、「1 回目の再現の結果を採って続ける」の検査は「確かめられない」として
+    当てない（D37 §5.3.8 (9) の仮置き 6）。`failures` の種類は名前の分かる 2 つ
     （`incomplete_run`・`unsupported_file`）のほかは `other` にまとめる（場所と説明は読まない）。
     """
     name = f"jobs/{job_id}/done.json"
@@ -670,6 +680,11 @@ def parse_done(raw: bytes, job_id: str) -> DoneMarks:
         raise ToolFailure(f"{name} を読めない: {exc}") from exc
     if not isinstance(payload, dict):
         raise ToolFailure(f"{name} が対応表でない")
+    return marks_of(payload, name)
+
+
+def marks_of(payload: Mapping[str, Any], name: str) -> DoneMarks:
+    """`done.json` と同じ名前の項目の対応表を読む（`done.json` と、反映の計画の `result`）。"""
     status = payload.get("status")
     if status not in _DONE_STATUSES:
         raise ToolFailure(f"{name} の status が無いか知らない値（ok・failed のどちらでもない）")
@@ -692,7 +707,7 @@ def parse_done(raw: bytes, job_id: str) -> DoneMarks:
     return DoneMarks(
         status=str(status),
         failures=tuple(failures),
-        exit_code=code if isinstance(code, int) and not isinstance(code, bool) else 1,
+        exit_code=code if isinstance(code, int) and not isinstance(code, bool) else None,
         timed_out=payload.get("timed_out") is True,
         conflicts=tuple(conflicts),
     )
