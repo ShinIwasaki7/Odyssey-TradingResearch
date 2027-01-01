@@ -893,6 +893,22 @@ def _finished(card: CardState) -> bool:
     return (_release_phase(card) if phase is CardPhase.C13 else phase) is CardPhase.C14
 
 
+#: 終わり方の記録（`done/<カード>.outcome.yaml`）に書いた終わりの時刻の鍵（カードの `checks`）。
+#: 終わりの PR を閉じて作り直すとき、同じ時刻を書くために覚える。
+_ENDED_AT: Final = "ended_at"
+#: 答えが「終わりの PR を閉じて作り直す」になる止まりの理由（D33 §3.9 の行 3）。
+_REDO_STOPS: Final = frozenset({"MERGE_STALLED", "CI_FAILED"})
+
+
+def _first_outcome(card: CardState) -> str | None:
+    """終わったカードの、元の終わり方の理由（終わりの PR を作り直すときに保つ）。一巡の報告まで
+    進んだカード（`REPORTED`。終わりの PR でなく報告の PR を持つ。D33 §3.9 の行 2）と、比較の基準の
+    試み（終わりの PR を持たない）には無い。"""
+    if _is_baseline(card) or card.outcome == "REPORTED":
+        return None
+    return card.outcome
+
+
 @dataclass
 class _Context:
     state: GlobalState
@@ -6250,7 +6266,13 @@ class Runner:
             # 進行中のカードの止まりの問い）、カードを変えずに次の 1 歩でやり直す（D56 §5.7、§0.9 の
             # 仮置き 9・10）。
             return
-        outcome = card.ending or "HUMAN_ENDED"
+        ending = card.ending or "HUMAN_ENDED"
+        # もう終わっているカードの終わりの PR の作り直し（D33 §3.9 の行 3「同じ中身の終わりの PR を
+        # 作り直す」。答えた止まりは `MERGE_STALLED` か `CI_FAILED`）では、元の終わり方の理由と時刻を
+        # 保つ。止まりの理由で書き換えると、棄却などの本当の理由が記録から消える。
+        ended_before = card.outcome is not None and _finished(card)
+        first = _first_outcome(card) if ended_before and ending in _REDO_STOPS else None
+        outcome = first or ending
         causes = [int(item) for item in card.checks.get("ci_failed_prs", [])]
         self._resend_failed_exec(ctx, card)
         self._drop_baseline_copy(card)  # 基準の実験の使い捨ての写し（D45 第18節の仮置き A3a-10）
@@ -6272,31 +6294,46 @@ class Runner:
             self._close_if_open(ctx, int(card.pr["number"]))
             card.pr = None
         fix_pr = card.checks.get("fix_pr")
-        if isinstance(fix_pr, int) and outcome == "CI_FAILED" and fix_pr in causes:
+        if isinstance(fix_pr, int) and ending == "CI_FAILED" and fix_pr in causes:
             # CI の落ちで止まった原因が候補の固定の記録の PR（関所 1）なら、それを閉じる
             # （D25 §4.7 の `CI_FAILED` の行「その PR を閉じる」）。ほかの理由で終えるときは
             # 閉じない（人間が閉じる。D33 §3.9 の行 7）。人間が merge した PR は変えない。
             self._close_if_open(ctx, fix_pr)
             card.checks.pop("fix_pr")
         if source is not None:
-            self._open_done_pr(ctx, card, outcome, source=source)
+            self._open_done_pr(ctx, card, outcome, source=source, again=first is not None)
         # PR のコミットを作った後に「終える」の途中の印を外す（作れなければ次の 1 歩でやり直す）。
         card.ending = None
         card.outcome = outcome
-        self._finish(ctx, card, outcome)
+        if ended_before and not _is_baseline(card):
+            # 終わり（棄却を含む）は初めの 1 回だけを数える（週の要約の件数と、画面の「最近
+            # 終わったカード」が二重にならない）。
+            card.phase = CardPhase.C14.name
+            card.reservations = []
+        else:
+            self._finish(ctx, card, outcome)
         if not _is_baseline(card):
             # 基準の試みはカードの保存先を持たないので done/ に移らない（発想役のきっかけに
             # しない）。
             self._after_done(ctx)
 
     def _open_done_pr(
-        self, ctx: _Context, card: CardState, identifier: str, *, source: str
+        self,
+        ctx: _Context,
+        card: CardState,
+        identifier: str,
+        *,
+        source: str,
+        again: bool = False,
     ) -> None:
+        """カードを done/ に移す定型 PR を作る。`again` は終わりの PR の作り直しで、終わり方の記録に
+        元の終わりの時刻を書く（覚えていない古い状態では今の時刻）。"""
         view = self._view(ctx)
         raw = view.read(card_path(source, card.card_id))
+        at = str((card.checks.get(_ENDED_AT) if again else None) or format_time(ctx.now))
         files: dict[str, bytes | None] = {
             outcome_path(card.card_id): outcome_bytes(
-                card.card_id, reason=identifier, at=format_time(ctx.now), last_version=card.version
+                card.card_id, reason=identifier, at=at, last_version=card.version
             )
         }
         if raw is not None:
@@ -6321,6 +6358,7 @@ class Runner:
             ),
             record={"kind": "done", "version": card.version},
         )
+        card.checks[_ENDED_AT] = at
 
     # --- 元の実験の再現（決定 107。T16） -------------------------------------------------
 

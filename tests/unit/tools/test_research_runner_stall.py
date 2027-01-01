@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -823,6 +824,92 @@ def test_answer_three_closes_and_redoes_the_ending_pr_in_the_usual_case(rig: Rig
     assert new.state is PrState.MERGED and rig.card(CARD_ID)["pr"] is None
     assert rig.world.files(rig.world.main).get(done) == RAW
     assert [item for item in _stall_issues(rig) if not item.closed] == []
+
+
+def _ended_events(rig: Rig) -> list[tuple[str, str]]:
+    """出来事の記録のうち、カードの終わり・棄却の行（種類と理由）。"""
+    lines = rig.paths.events_path.read_text(encoding="utf-8").splitlines()
+    rows = [json.loads(line) for line in lines if line]
+    return [
+        (row["kind"], str(row.get("reason") or row.get("outcome")))
+        for row in rows
+        if row["kind"] in {"card_finished", "card_rejected"}
+    ]
+
+
+def _redo_ending(rig: Rig, pull: FakePr, stop: str) -> FakePr:
+    """終わりの PR `pull` を止まり `stop` に入れ、答えで閉じて作り直させ、新しい PR を返す。"""
+    if stop == "CI_FAILED":
+        pull.forced_fail = 2
+        _steps(rig, 2)
+        rig.world.answer(rig.world.issue_for("CI_FAILED").number, "2")  # このカードを終える
+    else:
+        pull.merge_refusal = CONFLICT
+        _steps(rig, STALL_STEPS)
+        (issue,) = [item for item in _stall_issues(rig) if not item.closed]
+        rig.world.answer(issue.number, "3")  # 終わりの PR を閉じて作り直す
+    rig.step()
+    assert _state(pull) is PrState.CLOSED
+    new = [pr for pr in rig.world.routine() if pr.branch == pull.branch][-1]
+    assert new is not pull
+    return new
+
+
+@pytest.mark.parametrize("stop", ["CI_FAILED", "MERGE_STALLED"])
+@pytest.mark.parametrize("end", ["rejected", "ended"])
+def test_a_redone_ending_pr_keeps_the_first_reason_and_contents(
+    rig: Rig, end: str, stop: str
+) -> None:
+    """行 3: 終わり・棄却の PR を閉じて作り直しても、終わり方の記録は元と同じ中身（本当の終わり方の
+    理由・時刻・版）で、止まりの理由に置き換わらない。終わりは 1 回だけ数える（D33 §3.7・
+    §3.9。週の要約と画面は出来事の記録を数える）。2 回作り直しても同じ。"""
+    if end == "rejected":
+        data = card_data()
+        data["evidence_estimate"]["reaches_floor"] = "UNLIKELY"
+        rig.world.put_on_main({QUEUE: card_bytes(data)})
+        rig.step()
+        reason, counted = "CARD_EVIDENCE_UNLIKELY", "card_rejected"
+    else:
+        rig.step()
+        (prereg,) = [pr for pr in rig.world.routine() if pr.branch.startswith("runner/prereg-")]
+        prereg.merge_refusal = CONFLICT
+        _steps(rig, STALL_STEPS)
+        (issue,) = _stall_issues(rig)
+        rig.world.answer(issue.number, "3")  # 進行中のカードを終える: 理由は答えた止まりの理由
+        rig.step()
+        reason, counted = "MERGE_STALLED", "card_finished"
+    path = f"research/hypotheses/done/{CARD_ID}.outcome.yaml"
+    (first,) = [pr for pr in rig.world.routine() if pr.branch == BRANCH["done"]]
+    written = rig.world.files(first.commit)[path]
+    assert f'reason: "{reason}"'.encode() in written
+    second = _redo_ending(rig, first, stop)
+    third = _redo_ending(rig, second, stop)
+    for pull in (second, third):
+        assert rig.world.files(pull.commit)[path] == written
+    assert rig.card(CARD_ID)["outcome"] == reason and _phase(rig) == "C14"
+    assert _ended_events(rig) == [(counted, reason)]
+
+
+@pytest.mark.parametrize("stop", ["CI_FAILED", "MERGE_STALLED"])
+def test_a_finished_card_whose_report_pr_is_ended_is_counted_once(rig: Rig, stop: str) -> None:
+    """行 2: 一巡の報告まで進んで終わったカードには元の終わりの PR が無いので、終わり方の理由は
+    今までどおり答えた止まりの理由にする。終わりの件数は増やさない。"""
+    pull = _place(rig, "report")
+    rig.world.put_on_main(
+        {
+            f"research/hypotheses/done/{CARD_ID}.yaml": None,
+            f"research/hypotheses/taken/{CARD_ID}.yaml": RAW,
+        }
+    )
+    store = _store(rig)
+    card = store.load_card(CARD_ID)
+    card.outcome = "REPORTED"
+    store.save_card(card)
+    new = _redo_ending(rig, pull, stop)
+    path = f"research/hypotheses/done/{CARD_ID}.outcome.yaml"
+    assert f'reason: "{stop}"'.encode() in rig.world.files(new.commit)[path]
+    assert rig.card(CARD_ID)["outcome"] == stop and _phase(rig) == "C14"
+    assert _ended_events(rig) == []
 
 
 @pytest.mark.parametrize("kind", ["final", "exec"])
