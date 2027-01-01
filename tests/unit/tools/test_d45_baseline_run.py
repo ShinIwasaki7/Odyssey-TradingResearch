@@ -436,6 +436,28 @@ def test_a_failed_baseline_waits_for_the_next_card_then_retries_once(rig: Rig) -
     assert (attempts / "1").is_dir()  # 前の試みは退避した
 
 
+@pytest.mark.parametrize("phase", ["C2", "C3", "C4"])
+def test_a_card_stop_request_does_not_touch_a_baseline_attempt(
+    rig: Rig, phase: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """週の要約の issue の「止めて <識別子>」の対象はカードだけ（D38 §5.2・§5.6）。比較の基準の
+    試みの識別子には、この命令では止められないと返し、試みを終わらせず、失敗に数えない。"""
+    with monkeypatch.context() as patch:
+        if phase == "C3":  # 起動だけを止めて、起動待ちに置いておく
+            patch.setattr(Runner, "_schedule", lambda self, ctx: None)
+        rig.step()
+        _steps_until(rig, lambda: _attempt(rig)["phase"] == phase)
+        weekly = rig.world.issues[int(rig.state()["weekly_issue"])]
+        rig.world.answer(weekly.number, f"止めて {_baseline_id(rig)}")
+        rig.step()
+    replies = [c.body for c in weekly.comments if c.by_runner and not c.body.startswith("週: ")]
+    assert replies == [f"{_baseline_id(rig)} は比較の基準の試みなので、この命令では止められない"]
+    record = _record(rig)
+    assert record["phase"] == "B1" and record["failures"] == [] and record["streak"] == 0
+    assert _attempt(rig)["ending"] is None and _attempt(rig)["phase"] in {"C3", "C4"}
+    assert not [issue for issue in rig.world.issues.values() if issue.label == "runner-stop"]
+
+
 def _fail_twice(rig: Rig, *extra: dict[str, Any]) -> None:
     _fail_once(rig)
     _steps_until(rig, lambda: bool(_running(rig, baseline=False)))

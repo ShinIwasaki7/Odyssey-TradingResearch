@@ -75,7 +75,9 @@ class BaselineRecord:
     failures: list[dict[str, Any]] = field(default_factory=list)
     started_at: str = ""
     finished_at: str | None = None
-    #: 実行した場所（`mac`・`aws`。最初の試みのときに固定し、やり直しでも変えない）。
+    #: 実行した場所（`mac`・`aws`。最初の試みのときに固定し、やり直しでも変えない。ただし、研究の
+    #: 保存先の設定が無くなった後に、手元に持ち帰った AWS の基準をやり直すときは `mac` になる。
+    #: D71 §3.3 の 7）。
     place: str | None = None
     #: 事前登録を生成した時点の `origin/main`（基準を作ったコードの版。D45 §5.2）。
     code_commit: str | None = None

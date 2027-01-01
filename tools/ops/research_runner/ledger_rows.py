@@ -18,6 +18,7 @@ from typing import Any, Final
 __all__ = [
     "REVIEW_RESULTS",
     "LedgerLineage",
+    "executed_versions",
     "finished_verdict",
     "has_candidate_row",
     "has_consumption_row",
@@ -155,6 +156,31 @@ def finished_verdict(data: bytes | None, experiment_id: str, execution: int) -> 
             verdict = body.get("verdict")
             found = str(verdict) if isinstance(verdict, str) else None
     return found
+
+
+def executed_versions(data: bytes) -> tuple[set[tuple[str, int]], int]:
+    """試行台帳に行がある、実験の名前と版の組と、読めない行の数。
+
+    研究の保存先からの持ち帰り（D71 §3.3）が、実行した版のディレクトリの欠けを見つけるために使う。
+    読むのは実験の名前と版だけ（結果は読まない）。空の行は数えない。
+    """
+    found: set[tuple[str, int]] = set()
+    broken = 0
+    for line in data.splitlines():
+        if not line.strip():
+            continue
+        try:
+            item = json.loads(line)
+        except (ValueError, RecursionError):
+            broken += 1
+            continue
+        body = _body(item) if isinstance(item, dict) else {}
+        name, version = body.get("experiment_name"), body.get("experiment_version")
+        if isinstance(name, str) and type(version) is int:
+            found.add((name, version))
+        else:
+            broken += 1
+    return found, broken
 
 
 def latest_verdicts(data: bytes) -> tuple[dict[tuple[str, int], str | None], int]:

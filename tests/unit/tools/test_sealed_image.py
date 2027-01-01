@@ -819,7 +819,7 @@ def test_the_status_names_what_is_left_outside_and_broken_links(
 
 # --- Claude に読ませない設定（基準4） -----------------------------------------------------------
 
-#: 固定の規則で書けないので、設定では断れない物（D71 第7.3節の 78 に書いてある）。
+#: 固定の規則で書けないので、設定では断れない物（D71 第7.4節の 78 に書いてある）。
 NOT_DENIED: Final = {
     "data/raw/oanda_mt5/2026-10-16/USDJPY/USDJPY_2024-01_m1.csv.gz",
     "data/new_store",

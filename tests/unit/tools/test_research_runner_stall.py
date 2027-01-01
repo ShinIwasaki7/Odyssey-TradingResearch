@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,7 @@ from tests.fixtures.hypothesis_cards import card_bytes, card_data
 from tests.fixtures.research_runner import FakeIssue, FakePr, Rig, make_rig
 from tools.ops.research_runner.adapters import REQUIRED_CHECKS
 from tools.ops.research_runner.ports import PrState, RequiredCheck
+from tools.ops.research_runner.runner import _Context
 from tools.ops.research_runner.state import CardState, GlobalState, StateStore, format_time
 from tools.ops.research_runner.texts import STOP_LABEL
 
@@ -453,6 +455,53 @@ def test_a_pr_reopened_between_steps_is_not_asked_but_stops_after_30_minutes(
     assert issue.closed and "MERGE_STALLED" not in _reasons(rig) | _global_reasons(rig)
 
 
+@pytest.mark.parametrize(
+    ("required", "steps"),
+    [(PENDING, 19), (MISSING, STALL_STEPS)],
+    ids=["pending", "missing"],
+)
+@pytest.mark.parametrize("history", ["reopened", "unreadable"])
+def test_the_reason_for_not_asking_is_written_when_the_checks_are_not_ready(
+    rig: Rig,
+    monkeypatch: pytest.MonkeyPatch,
+    required: tuple[tuple[str, RequiredCheck], ...],
+    steps: int,
+    history: str,
+) -> None:
+    """必須の検査が待ち・実行中・一覧に無いまま止まる PR でも、閉じられたことがある・歴史を
+    読めないなら、頼まない理由を問いの背景に書く（D33 §3.9 の v1.0 の注記の 1）。歴史を読むのは
+    止まりに入れる 1 歩の 1 回だけ。答え 2 の文は、閉じられたことがあると分かったときだけ変える。"""
+    from tests.fixtures.research_runner import FakeGitHub
+    from tools.ops.hypothesis_cards.repo import ToolFailure
+
+    pull = _place(rig, "prereg")
+    pull.required = required
+    rig.github.close_pr(pull.number)
+    rig.world.reopen(pull.number)  # 1 歩の間に閉じて開き直された
+    reads: list[int] = []
+    known = FakeGitHub.was_closed
+
+    def was_closed(self: FakeGitHub, number: int) -> bool:
+        reads.append(number)
+        if history == "unreadable":
+            raise ToolFailure("gh api issues/events: 502")
+        return known(self, number)
+
+    monkeypatch.setattr(FakeGitHub, "was_closed", was_closed)
+    _steps(rig, steps - 1)
+    assert _stall_issues(rig) == [] and reads == []
+    _steps(rig, 3)  # 止まりに入れる 1 歩と、その後の 2 歩
+    (issue,) = _stall_issues(rig)
+    assert reads == [pull.number] and _calls(rig, pull.number) == []
+    assert "merge できると読めたか: 読めない" in issue.body
+    if history == "reopened":
+        assert "実行器は merge を頼まない: 閉じられたことがある PR" in issue.body
+        assert "2. 時計だけ戻す（この PR は実行器が merge しない。手で merge する）" in issue.body
+    else:
+        assert "実行器は merge を頼まない: PR の出来事の歴史を読めない" in issue.body
+        assert "2. 確かめ直して merge を頼み直す" in issue.body
+
+
 def test_a_pr_seen_closed_and_reopened_gets_the_stall_on_top_of_ci_failed(rig: Rig) -> None:
     """Voyager Research Engine が閉じたのを 1 歩の中で見た（カードは `CI_FAILED`）後に、
     人間が開き直した PR も、待ちの
@@ -825,6 +874,120 @@ def test_answer_three_closes_and_redoes_the_ending_pr_in_the_usual_case(rig: Rig
     assert [item for item in _stall_issues(rig) if not item.closed] == []
 
 
+def _ended_events(rig: Rig) -> list[tuple[str, str]]:
+    """出来事の記録のうち、カードの終わり・棄却の行（種類と理由）。"""
+    lines = rig.paths.events_path.read_text(encoding="utf-8").splitlines()
+    rows = [json.loads(line) for line in lines if line]
+    return [
+        (row["kind"], str(row.get("reason") or row.get("outcome")))
+        for row in rows
+        if row["kind"] in {"card_finished", "card_rejected"}
+    ]
+
+
+def _stop_by_tool(rig: Rig) -> None:
+    """カードをツールの失敗で止める（本物の `_stop_card`）。"""
+    store = _store(rig)
+    state = store.load_global()
+    assert state is not None
+    cards = {card_id: store.load_card(card_id) for card_id in state.cards}
+    ctx = _Context(state=state, cards=cards, now=rig.clock.now(), origin=rig.world.main)
+    rig.runner()._stop_card(ctx, cards[CARD_ID], "TOOL_FAILURE", "終わりの PR と関わりのない止まり")
+    store.save_card(cards[CARD_ID])
+    store.save_global(state)
+
+
+def _redo_ending(rig: Rig, pull: FakePr, stop: str) -> FakePr:
+    """終わりの PR `pull` を止まり `stop` に入れ、答えで閉じて作り直させ、新しい PR を返す。"""
+    if stop == "CI_FAILED":
+        pull.forced_fail = 2
+        _steps(rig, 2)
+        rig.world.answer(rig.world.issue_for("CI_FAILED").number, "2")  # このカードを終える
+    elif stop == "TOOL_FAILURE":  # 終わりの PR と関わりのない止まり
+        _stop_by_tool(rig)
+        rig.world.answer(rig.world.issue_for("TOOL_FAILURE").number, "2")  # このカードを終える
+    else:
+        pull.merge_refusal = CONFLICT
+        _steps(rig, STALL_STEPS)
+        (issue,) = [item for item in _stall_issues(rig) if not item.closed]
+        rig.world.answer(issue.number, "3")  # 終わりの PR を閉じて作り直す
+    rig.step()
+    assert _state(pull) is PrState.CLOSED
+    new = [pr for pr in rig.world.routine() if pr.branch == pull.branch][-1]
+    assert new is not pull
+    return new
+
+
+@pytest.mark.parametrize("stop", ["CI_FAILED", "MERGE_STALLED", "TOOL_FAILURE"])
+@pytest.mark.parametrize("end", ["rejected", "ended"])
+def test_a_redone_ending_pr_keeps_the_first_reason_and_contents(
+    rig: Rig, end: str, stop: str
+) -> None:
+    """行 3: 終わり・棄却の PR を閉じて作り直しても、終わり方の記録は元と同じ中身（本当の終わり方の
+    理由・時刻・版）で、どの理由の止まりでも、止まりの理由に置き換わらない。終わりは 1 回だけ
+    数える（D33 §3.7・§3.9。週の要約と画面は出来事の記録を数える）。2 回作り直しても同じ。"""
+    if end == "rejected":
+        data = card_data()
+        data["evidence_estimate"]["reaches_floor"] = "UNLIKELY"
+        rig.world.put_on_main({QUEUE: card_bytes(data)})
+        rig.step()
+        reason, counted = "CARD_EVIDENCE_UNLIKELY", "card_rejected"
+    else:
+        rig.step()
+        (prereg,) = [pr for pr in rig.world.routine() if pr.branch.startswith("runner/prereg-")]
+        prereg.merge_refusal = CONFLICT
+        _steps(rig, STALL_STEPS)
+        (issue,) = _stall_issues(rig)
+        rig.world.answer(issue.number, "3")  # 進行中のカードを終える: 理由は答えた止まりの理由
+        rig.step()
+        reason, counted = "MERGE_STALLED", "card_finished"
+    path = f"research/hypotheses/done/{CARD_ID}.outcome.yaml"
+    (first,) = [pr for pr in rig.world.routine() if pr.branch == BRANCH["done"]]
+    written = rig.world.files(first.commit)[path]
+    assert f'reason: "{reason}"'.encode() in written
+    second = _redo_ending(rig, first, stop)
+    third = _redo_ending(rig, second, stop)
+    for pull in (second, third):
+        assert rig.world.files(pull.commit)[path] == written
+    assert rig.card(CARD_ID)["outcome"] == reason and _phase(rig) == "C14"
+    assert _ended_events(rig) == [(counted, reason)]
+
+
+@pytest.mark.parametrize("stop", ["CI_FAILED", "MERGE_STALLED", "TOOL_FAILURE"])
+def test_a_finished_card_whose_report_pr_is_ended_is_counted_once(rig: Rig, stop: str) -> None:
+    """行 2: 一巡の報告の PR が main に入らないまま終えると、報告の代わりに終わりの PR を作るので、
+    終わり方の理由は今までどおり答えた止まりの理由にする。終わりの件数は増やさない。"""
+    pull = _place(rig, "report")
+    rig.world.put_on_main(
+        {
+            f"research/hypotheses/done/{CARD_ID}.yaml": None,
+            f"research/hypotheses/taken/{CARD_ID}.yaml": RAW,
+        }
+    )
+    store = _store(rig)
+    card = store.load_card(CARD_ID)
+    card.outcome = "REPORTED"
+    store.save_card(card)
+    new = _redo_ending(rig, pull, stop)
+    path = f"research/hypotheses/done/{CARD_ID}.outcome.yaml"
+    assert f'reason: "{stop}"'.encode() in rig.world.files(new.commit)[path]
+    assert rig.card(CARD_ID)["outcome"] == stop and _phase(rig) == "C14"
+    assert _ended_events(rig) == []
+
+
+def test_a_finished_card_whose_report_is_in_main_stays_reported(rig: Rig) -> None:
+    """一巡の報告の PR がもう main に入っているカードを、別の止まりで終え直しても、作る PR は無く、
+    状態の終わり方の理由も main の記録（`REPORTED`）のまま変わらない。"""
+    _inject(rig, "C14", outcome="REPORTED")
+    _stop_by_tool(rig)
+    rig.world.answer(rig.world.issue_for("TOOL_FAILURE").number, "2")
+    rig.step()
+    card = rig.card(CARD_ID)
+    assert card["outcome"] == "REPORTED" and card["phase"] == "C14" and card["pr"] is None
+    assert rig.world.routine() == [] and _reasons(rig) == set()
+    assert not rig.paths.events_path.exists() or _ended_events(rig) == []
+
+
 @pytest.mark.parametrize("kind", ["final", "exec"])
 def test_answer_three_is_not_offered_where_the_card_cannot_end(rig: Rig, kind: str) -> None:
     pull = _place(rig, kind)
@@ -954,9 +1117,9 @@ def test_a_resent_run_record_pr_releases_the_old_number_and_starts_a_new_clock(r
 
 def test_a_redone_ending_pr_left_behind_by_a_manual_merge_is_handed_to_a_human(rig: Rig) -> None:
     """終わりの PR を Voyager Research Engine が閉じて作り直した後、人間が古い終わりの PR を
-    開き直して手で merge
-    すると、新しい終わりの PR は同じファイルを別の中身で変えるので入らない（GitHub は衝突で拒む
-    見込み）。Voyager Research Engine は黙って待たず、30 分で `MERGE_STALLED` で人間に渡す。
+    開き直して手で merge し、GitHub が新しい終わりの PR の merge を拒むとき（中身は同じなので衝突は
+    しない見込みだが、拒まれても）。Voyager Research Engine は黙って待たず、30 分で
+    `MERGE_STALLED` で人間に渡す。
     答え 3（閉じて作り直す）では、カードが既に done/ に入っているので作り直さずに閉じて終わる。"""
     rig.step()  # 取り出して事前登録の PR
     (prereg,) = [pr for pr in rig.world.routine() if pr.branch.startswith("runner/prereg-")]
@@ -989,6 +1152,74 @@ def test_a_redone_ending_pr_left_behind_by_a_manual_merge_is_handed_to_a_human(r
     assert second.state is PrState.CLOSED
     assert len([pr for pr in rig.world.routine() if pr.branch == f"runner/report-{CARD_ID}"]) == 2
     assert _reasons(rig) == set() and _phase(rig) == "C14" and rig.card(CARD_ID)["pr"] is None
+
+
+def _redone_after_ci(rig: Rig) -> tuple[FakePr, FakePr]:
+    """検査に落ちた終わりの PR を作り直させ、古い PR を人間が開き直して手で merge したところ。"""
+    data = card_data()
+    data["evidence_estimate"]["reaches_floor"] = "UNLIKELY"
+    rig.world.put_on_main({QUEUE: card_bytes(data)})
+    rig.step()
+    (first,) = [pr for pr in rig.world.routine() if pr.branch == BRANCH["done"]]
+    second = _redo_ending(rig, first, "CI_FAILED")
+    first.forced_fail = 0
+    rig.world.reopen(first.number)
+    rig.world.merge(first.number)
+    return first, second
+
+
+def test_a_redone_ending_pr_with_nothing_left_to_change_is_merged(rig: Rig) -> None:
+    """作り直した終わりの PR は元と同じ中身なので、古い PR が先に main に入ると、新しい PR が変える
+    物は無くなる。main の先頭と比べる検査を、古い PR が入る前に合格していれば、衝突せずに merge
+    され、待ちの枠が空く（黙って待たない。main の終わり方の記録は元のまま）。"""
+    first, second = _redone_after_ci(rig)
+    path = f"research/hypotheses/done/{CARD_ID}.outcome.yaml"
+    written = rig.world.files(rig.world.main)[path]
+    assert rig.world.files(second.commit)[path] == written
+    assert rig.world.applied_changes(second) == ()  # 差分は空
+    _steps(rig, 2)
+    assert second.state is PrState.MERGED and rig.card(CARD_ID)["pr"] is None
+    assert rig.world.files(rig.world.main)[path] == written
+    assert _reasons(rig) == set() and _stall_issues(rig) == []
+    assert first.state is PrState.MERGED
+
+
+def test_a_redone_ending_pr_checked_after_the_old_one_is_handed_to_a_human(rig: Rig) -> None:
+    """古い PR が main に入った後に新しい PR の検査が実行されると、差分が空なので、定型 PR の検査
+    （カードの移動と終わり方の記録が要る）に落ちる。2 回目の落ちで `CI_FAILED` として人間に渡す。
+    「このカードを終える」では、カードがもう done/ にあるので、PR を閉じるだけで作り直さない。"""
+    _, second = _redone_after_ci(rig)
+    rig.world.ci(second)  # 本物の検査（tools.ops.runner_ci）を、今の main の先頭から当てる
+    assert not second.ci_ok
+    assert any("done/ への移動が無い" in message for message in second.ci_messages)
+    assert any("要るファイルが無い" in message for message in second.ci_messages)
+    _steps(rig, 2)
+    assert _reasons(rig) == {"CI_FAILED"} and second.state is PrState.OPEN
+    rig.world.answer(rig.world.issue_for("CI_FAILED").number, "2")
+    rig.step()
+    assert _state(second) is PrState.CLOSED
+    assert len([pr for pr in rig.world.routine() if pr.branch == BRANCH["done"]]) == 2
+    card = rig.card(CARD_ID)
+    assert card["pr"] is None and card["sending"] is None and card["phase"] == "C14"
+    assert card["outcome"] == "CARD_EVIDENCE_UNLIKELY" and _reasons(rig) == set()
+
+
+def test_an_ending_already_in_main_is_not_made_again(rig: Rig) -> None:
+    """作り直しの答えを当てる時点で、人間が古い終わりの PR を手で merge していれば（カードは
+    もう done/ にある）、PR を作らない。"""
+    data = card_data()
+    data["evidence_estimate"]["reaches_floor"] = "UNLIKELY"
+    rig.world.put_on_main({QUEUE: card_bytes(data)})
+    rig.step()
+    (first,) = [pr for pr in rig.world.routine() if pr.branch == BRANCH["done"]]
+    _stop_by_tool(rig)
+    rig.world.answer(rig.world.issue_for("TOOL_FAILURE").number, "2")
+    rig.world.merge(first.number)
+    rig.step()
+    assert [pr for pr in rig.world.routine() if pr.branch == BRANCH["done"]] == [first]
+    card = rig.card(CARD_ID)
+    assert card["pr"] is None and card["sending"] is None
+    assert card["outcome"] == "CARD_EVIDENCE_UNLIKELY"
 
 
 # --- 閉じられたのを見た番号は、待ちの枠の PR の分だけ残す（PR #266 の軽い指摘 3） -----------------

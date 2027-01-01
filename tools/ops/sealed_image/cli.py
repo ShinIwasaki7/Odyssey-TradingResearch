@@ -131,7 +131,7 @@ def _list(args: argparse.Namespace) -> int:
 
 
 def _readable_by_claude(plan: Plan, args: argparse.Namespace) -> list[str]:
-    """入れる物のうち、読むのを断られていないファイルがある物の名前（D71 第7.3節の 78）。"""
+    """入れる物のうち、読むのを断られていないファイルがある物の名前（D71 第7.4節の 78）。"""
     rules = load_deny_rules(args.repo_root)
     found = []
     for unit in plan.units:

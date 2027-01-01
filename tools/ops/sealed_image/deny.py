@@ -1,7 +1,7 @@
 """イメージに入れる物が、Claude に読ませない設定（`.claude/settings.json`）で断られているかの検査。
 
 入れる物の決め方（`places`）と設定の断りは別々に書くので、食い違いを `list` で知らせる
-（D71 第7.3節の 78）。見るのは `Read(//…)` の形の行だけ。
+（D71 第7.4節の 78）。見るのは `Read(//…)` の形の行だけ。
 """
 
 from __future__ import annotations

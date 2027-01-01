@@ -547,7 +547,17 @@ def _place(places: PlaceStore, card_id: str) -> str | None:
         return None
 
 
-def _baseline_slots(store: StateStore, places: PlaceStore) -> int | None:
+def _working_place(places: PlaceStore, card_id: str, *, store: bool) -> str | None:
+    """いまの処理を実行する場所（Mac の枠の数えに使う。画面に出す「計算の場所」は、実行した場所の
+    `_place`）。研究の保存先の設定が無くなった後は、手元に持ち帰ったカードは Mac（D71 §3.3 の 7）。
+    """
+    try:
+        return places.working_place(card_id, store=store)
+    except ToolFailure:
+        return None
+
+
+def _baseline_slots(store: StateStore, places: PlaceStore, *, remote: bool) -> int | None:
     """実行中の比較の基準（D45 §5.2 の表 2-B の B1）が使う Mac の枠の数。
 
     基準の試みはカードの並び（`state.cards`）に入らないが、Voyager Research Engine はカードと同じに
@@ -560,7 +570,8 @@ def _baseline_slots(store: StateStore, places: PlaceStore) -> int | None:
             running = record.phase_enum is BaselinePhase.B1
             if running and store.card_path(record.experiment_id).is_file():
                 attempt = store.load_card(record.experiment_id)
-                slots += _mac_slots(attempt, _place(places, attempt.card_id))
+                place = _working_place(places, attempt.card_id, store=remote)
+                slots += _mac_slots(attempt, place)
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
     return slots
@@ -705,6 +716,8 @@ def collect(paths: Paths, now: datetime, book: SeenBook | None) -> tuple[Snapsho
     finished = _finished(paths)
     places = PlaceStore(paths.cloud)
     compute, compute_problem = _compute(paths)
+    # 設定を読めなければ、研究の保存先があると読む（いままでの数え方のまま）。
+    remote = compute is None or compute.research_bucket is not None
     jobs = _jobs(paths)
     costs = _costs(jobs, now, compute)
     bill = bill_view(load_record(paths.bill), now)
@@ -747,7 +760,7 @@ def collect(paths: Paths, now: datetime, book: SeenBook | None) -> tuple[Snapsho
         if card is None:
             running.append(_unreadable_row(card_id, place))
             continue
-        slots += _mac_slots(card, place)
+        slots += _mac_slots(card, _working_place(places, card_id, store=remote))
         phase = card.phase_enum
         if phase is CardPhase.C0:
             waiting.append(Queued(card_id, card.symbol))
@@ -757,7 +770,7 @@ def collect(paths: Paths, now: datetime, book: SeenBook | None) -> tuple[Snapsho
             running.append(_row(card, place, new_book.cards.get(card_id), now))
         elif _screened_out(card):
             screened_out.add(card_id)
-    baseline_slots = _baseline_slots(store, places)
+    baseline_slots = _baseline_slots(store, places, remote=remote)
     intake, machines_max, problem = _settings(paths, mouths, compute, compute_problem)
     summary = RunnerSummary(
         last_step=datetime.fromtimestamp(store.global_path.stat().st_mtime, tz=now.tzinfo),

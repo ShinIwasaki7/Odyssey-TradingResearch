@@ -166,7 +166,7 @@ def _original(unit: Unit, *, mount: Path, repo: Path, home: Path) -> Path:
 def _spread_problem(
     unit: Unit, repo: Path, committed: Callable[[Path, str], bytes | None]
 ) -> str | None:
-    """幅の表の版の封印の部分なら、その版が承認済みか（違えば理由。D71 第7.3節の 90）。
+    """幅の表の版の封印の部分なら、その版が承認済みか（違えば理由。D71 第7.4節の 90）。
 
     承認のときの検査は、封印の部分のフォルダがリンクだと断る。承認の前にリンクへ置き換えると、承認
     できなくなる。承認は、今のコミットに入っている版の記録で見る。
