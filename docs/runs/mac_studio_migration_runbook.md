@@ -52,7 +52,7 @@
    uv run python -m tools.ops.ledger_return commands
    ```
 
-   下ろす先は `~/odyssey_ledger_return/`。下ろし直すときは `--folder <別のフォルダ>` を付けて、命令を出し直す。
+   下ろす先は `~/odyssey_ledger_return/`。同じ名前のファイルがあると、出た命令は止まる（上書きしない）。下ろし直すときは、`--folder <別のフォルダ>` を付けて命令を出し直し、順 3・順 4 のパスも、そのフォルダに読み替える。
 
 ### 順 2: 照合して、`data/` と `runs/` に戻す【Claude】
 
@@ -63,9 +63,10 @@ uv run python -m tools.ops.bring_home restore --go --no-aws-machines
 uv run python -m tools.ops.bring_home check
 ```
 
-- 2 行目は下見で、何も置かない。数と、止める理由を見てから 3 行目へ進む。途中で止まったら、3 行目をもう一度実行する。
+- 2 行目は下見で、何も置かない。数と、止める理由を見てから 3 行目へ進む。途中で止まったら、3 行目をもう一度実行する（置き終えた物は、SHA-256 を確かめて飛ばす）。
+- `verify` が合わないときは、順 1 の 2 の命令へ戻る。「下ろしていない」「大きさが一覧と違う」なら、最後の命令（`aws s3 sync`）をもう一度実行する。「一覧を保存した後に AWS で実行された」「下ろした物が、一覧に無い」なら、命令を全部、初めから実行し直す（一覧は新しい物に置き換わる）。それでも「一覧に無い」が残るのは、S3 から無くなった物の写しなので（命令は手元の物を消さない）、人間に知らせる。SHA-256 が記録と違うときも、人間に知らせる。
 - **`--no-aws-machines` は、人間が AWS の計算機が 0 台であることを確かめた後にだけ付ける。**
-- git で管理するファイル（snapshot の閲覧の記録など）が S3 の写しと違って止まったら、どちらが新しいかを、名前と大きさと git の履歴で**人間が見て決める**。ツールは、git で管理するファイルを置かない（D71 第3.3節の注記）。
+- git で管理するファイル（snapshot の閲覧の記録など）が S3 の写しと違って止まったら、どちらが新しいかを、名前と大きさと git の履歴で**人間が見て決める**。ツールは、git で管理するファイルを置かない（D71 第3.3節の注記）。S3 の方が新しければ、その中身を PR で main に入れ、`git pull` の後に 2 行目からやり直す。**手元の方が新しいときは、今のツールでは先へ進めない**（中身が違う物が 1 つでもあると、`restore` は何も置かない）。退避の写しを書き換えて合わせることはせず、止めて人間に知らせる。
 - `check` が合格（終了コード 0）になるまで、計算の場所の PR を merge しない。
 
 ### 順 3: 試行台帳の 3 つが同じかを確かめる【Claude】
@@ -74,7 +75,7 @@ uv run python -m tools.ops.bring_home check
 uv run python -m tools.ops.ledger_return compare --s3-file ~/odyssey_ledger_return/trial_ledger_1.jsonl
 ```
 
-「結果: 同じ」（終了コード 0）になるまで、順 4 へ進まない。ほかの結果のときの進め方（正本は [D37](../design/D37_cloud_execution_aws.md) 第5.4.5.1節の注記の、D71 の仮決定 58・82・84）。直すのはツールの外で、**人間の go の後に司令塔が行う**。台帳の行の中身は開かない。
+**`--s3-file` には、いつも、いちばん新しく下ろしたファイルを渡す**（上は 1 回目の名前。順 4 の後に戻ってきたときは違う）。「結果: 同じ」（終了コード 0）になるまで、順 4 へ進まない。ほかの結果のときの進め方（正本は [D37](../design/D37_cloud_execution_aws.md) 第5.4.5.1節の注記の、D71 の仮決定 58・82・84）。直すのはツールの外で、**人間の go の後に司令塔が行う**。台帳の行の中身は開かない。
 
 | 出た結果 | すること |
 |---|---|
@@ -91,6 +92,8 @@ uv run python -m tools.ops.ledger_return compare --s3-file ~/odyssey_ledger_retu
    uv run python -m tools.ops.ledger_return patch --s3-file ~/odyssey_ledger_return/trial_ledger_1.jsonl --out ~/odyssey_ledger_return/missing_rows.patch
    ```
 
+   `--out` のファイルがもうあると、止まる。2 回目からは別の名前（`missing_rows_2.patch` など）にし、下の 2 でもその名前を使う。
+
 2. 人間の go の後に、`origin/main` から作った worktree で `git apply ~/odyssey_ledger_return/missing_rows.patch` を実行し、PR を作る。差分の中身は開かない。見るのは、行数と、当てた後の SHA-256 がツールの出した値と同じことと、CI の台帳の検査（追記だけ）の結果。
 3. いつものレビュー（Codex と設計適合レビュー）を当て、人間の答えの後に merge する。
 
@@ -103,9 +106,29 @@ uv run python -m tools.ops.ledger_return compare --s3-file ~/odyssey_ledger_retu
    uv run python -m tools.ops.ledger_return recheck --first ~/odyssey_ledger_return/trial_ledger_1.jsonl --s3-file ~/odyssey_ledger_return/trial_ledger_2.jsonl
    ```
 
-   同じでなければ、merge せずに順 3 からやり直す。
-3. 試行台帳の宣言の PR を merge する。**戻した記録の残し方**（D71 の仮決定 85）: 3 つの台帳の行数・バイト数・SHA-256、書き込みを止めた時刻、`recheck` の結果を、この PR の本文に書く【Claude】。merge の後に、D37 第5.4.5.1節の「切り替えの記録」に足す【Claude】。
+   終了コード 0 なら、3 へ進む。0 でなければ、merge せずに、下の「`recheck` が同じと出さないとき」へ進む。
+3. 試行台帳の宣言の PR を merge する。**戻した記録の残し方**（D71 の仮決定 85）: 3 つの台帳の行数・バイト数・SHA-256、書き込みを止めた時刻、最後の `recheck` の結果を、この PR の本文に書く【Claude】。merge の後に、D37 第5.4.5.1節の「切り替えの記録」に足す【Claude】。
 4. 順 2 の `bring_home check` をもう一度実行し、合格なら、計算の場所の PR を merge する。
+
+**`recheck` が同じと出さないとき**。どちらの場合も、**止めた書き込みは、止めたままにする**（元に戻す命令を実行しない）。
+
+- **「S3 の台帳が、書き込みを止める前に下ろしたファイルから変わっている」と出たとき**: 1 回目に下ろしてから書き込みを止めるまでの間に、行が足された。後で下ろしたファイルを、新しい基準にする。
+  1. 順 3 を、2 回目のファイルで行う【Claude】: `compare --s3-file ~/odyssey_ledger_return/trial_ledger_2.jsonl`。S3 が長ければ、`patch` も同じ `--s3-file` にし、`--out` は別の名前にする。PR が main に入り、実行用の worktree を合わせて、`compare` が「結果: 同じ」になるまで続ける。「結果: 止める」なら、人間に知らせる。
+  2. 別のフォルダを指定して命令を出し直し【Claude】、**■ 1 だけ**を実行する【人間】。■ 2・■ 3 はもう済んでいるので、実行しない:
+
+     ```
+     uv run python -m tools.ops.ledger_return commands --folder ~/odyssey_ledger_return_2
+     ```
+
+     ファイルは `~/odyssey_ledger_return_2/trial_ledger_1.jsonl` にできる。
+  3. 2 回目のファイルを基準にして、もう一度確かめる【Claude】:
+
+     ```
+     uv run python -m tools.ops.ledger_return recheck --first ~/odyssey_ledger_return/trial_ledger_2.jsonl --s3-file ~/odyssey_ledger_return_2/trial_ledger_1.jsonl
+     ```
+
+     終了コード 0 なら、上の 3 へ進む。書き込みを止めた後なので、ふつうは 1 回で収まる。また「変わっている」と出たら、書き込みが止まっていない。■ 3 の命令で確かめ直し、人間に知らせる。
+- **S3 は変わっておらず、main か実行用の worktree だけが違うとき**: 順 3 の表のとおりに直し（`--s3-file` は 2 回目のファイル）、同じ `recheck` の命令をもう一度実行する。下ろし直しは要らない。
 
 ### 順 5b: 封印のイメージを作り、写して、照合する【人間】
 
@@ -146,8 +169,15 @@ uv run python -m tools.ops.ledger_return compare --s3-file ~/odyssey_ledger_retu
    uv run python -m tools.ops.sealed_image compare-s3 --listing ~/odyssey_mac_migration/s3_sealed.json --inventory <移行の一覧> [--inventory <移行の一覧>]...
    ```
 
-   S3 にしか無い物があれば、出た命令で、開いたイメージの中へ下ろし、`copy` と `compare-s3` をもう一度実行する。違う物・確かめられない物があれば（終了コード 1）、先へ進まずに止める。
+   S3 にしか無い物があれば、出た命令で、開いたイメージの中へ下ろし、`copy` と `compare-s3` をもう一度実行する。違う物・確かめられない物があれば（終了コード 1）、イメージを閉じて、先へ進まずに人間に知らせる。
 6. `uv run python -m tools.ops.sealed_image verify` が通ったら、3 で出た「閉じる」命令で閉じる。
+
+**順 5b をやり直すとき**（途中で止まった、封印の取得か受入れを行った、など）は、次の点が 1 回目と違う。
+
+- イメージは作り直さない。3 の「作る」は飛ばし、「開く」から行う。`copy` は、写し終えた物を SHA-256 で確かめて飛ばす。
+- 一覧は、2 の `--json` も 5 の `--out` も別の名前で作り、後の命令にも新しい方を渡す。
+- 写した後に元が変わった物があると、`copy` は上書きせずに止まる。イメージの中の物を自分で消さず、イメージを閉じて、人間に知らせる。
+- 7.2 の一覧をもう作っていたら、イメージが変わって使えないので、7.2 からやり直す。
 
 **ツールは元を消さない。** 今の Mac の元を消す命令の文も出さない（初回に写した物のため。D71 第7.4節の 71 = B・91）。
 
@@ -262,14 +292,14 @@ uv run python -m tools.ops.mac_migration plan \
 
 1. 2 台を同じネットワークにつなぐ（有線が速い）。
 2. Mac Studio で、システム設定 → 一般 → 共有 → リモートログイン をオンにし、「リモートユーザにフルディスクアクセスを許可」もオンにする（写し先が `~/Desktop` の下なので要る見込み。未確認）。
-3. 今の Mac で、`rsync_commands.txt` の 4 つの命令を上から順に実行する（リポジトリ、ホームフォルダ、封印のイメージ、一覧のフォルダ）。途中で切れたら、同じ命令をもう一度実行する（写し終えた物は飛ばす）。
+3. 今の Mac で、`rsync_commands.txt` の 4 つの命令を上から順に実行する（リポジトリ、ホームフォルダ、封印のイメージ、一覧のフォルダ）。途中で切れたら、同じ命令をもう一度実行する（写し終えた物は飛ばす）。このとき、リモートログインはオンのまま、封印のイメージは 2 台とも閉じたままにする。
 4. リモートログインは、7.4 の照合が合格するまでオンのままにし、7.5 でイメージを開く前に切る。
 
 **リモートログインを切った後で、また写すとき**（写し直し、順 8 の 3 の出力の写しなど）は、いつもこの順で行う:
 
 1. 封印のイメージを閉じる（閉じていることを確かめる）。
 2. リモートログインと「リモートユーザにフルディスクアクセスを許可」を入れ直す。
-3. 今の Mac から `rsync` で写す。一覧にある物を写し直したときは、7.4 の照合が合格するまでやり直す。**イメージを 1 度でも開いた後は、イメージのファイルも「違う」と出る**（イメージを開いて `link` を実行すると、イメージのファイルの中身が変わるため）。そのときはイメージも写し直し、5 で開いた後に 7.5 の 3 をもう一度行う。
+3. 今の Mac から `rsync` で写す。一覧にある物を写し直したときは、7.4 の照合が合格するまでやり直す（7.4 の「不合格のとき」のとおり、別の名前で）。**イメージを 1 度でも開いた後は、イメージのファイルも「違う」と出る**（イメージを開いて `link` を実行すると、イメージのファイルの中身が変わるため）。そのときはイメージも写し直し、5 で開いた後に 7.5 の 3 をもう一度行う。
 4. 両方を切る。
 5. イメージを開き、7.5 の 4 の写した後の検査をもう一度実行する（`--after` に渡す一覧も、そこに書いたとおり）。終わったらイメージを閉じる。
 
@@ -281,11 +311,15 @@ uv run python -m tools.ops.mac_migration hash --before $D/before.json --out $D/a
 uv run python -m tools.ops.mac_migration compare --before $D/before.json --after $D/after.json --recopy $D/recopy
 ```
 
-不合格なら、出た命令で合わない物だけを写し直し、`--out` と `--recopy` を別の名前にして `hash` からやり直す。リモートログインをもう切っていたら、7.3 の「また写すとき」の順で行う。
+**不合格のとき**は、合わない物だけを写し直す。リモートログインをもう切っていたら、7.3 の「また写すとき」の順で行う。
+
+1. 合わない物の一覧（Mac Studio にできた `$D/recopy`）を、今の Mac の同じ場所に写す【人間・今の Mac】: `rsync -a sanchez@<Mac Studio の名前>.local:odyssey_mac_migration/<日付>/recopy ~/odyssey_mac_migration/<日付>/`
+2. `compare` が出した `rsync` の命令を、`<Mac Studio の名前>` を書き換えて、今の Mac で実行する【人間】。
+3. `hash` からやり直す。**`--out` も `--recopy` も、別の名前にする**（`after_2.json`・`recopy_2` など。同じ名前があると止まる）。`compare` の `--after` には、新しい方を渡す。
 
 ### 7.5 実行用の worktree、封印のリンク、写した後の検査【人間・Mac Studio】
 
-1. 実行用の worktree を作る: `git fetch origin && git worktree add -B runner/exec .claude/worktrees/runner-exec origin/main`
+1. 実行用の worktree を作る: `git fetch origin && git worktree add -B runner/exec .claude/worktrees/runner-exec origin/main`。順 7 をやり直していて、もうあるときは、作らずに進める: `git fetch origin && git -C .claude/worktrees/runner-exec merge --ff-only origin/main`
 2. **封印のイメージを開く前に、リモートログインをオフにする**（「リモートユーザにフルディスクアクセスを許可」もオフにする）。
 3. 封印のイメージを開き（順 5b の 3 の `commands` が出す「開く」命令）、中の物を読み直し、リンクを張る。`verify`・`link`・`status` が全部、終了コード 0 になることを見る:
 
@@ -338,6 +372,8 @@ launchd に登録するのは、最後に実行した検査が全部合格した
      --experiment configs/experiments/strategy_a_usdjpy_mt5_standard.yaml \
      --snapshots data/snapshots --out ~/odyssey_arm64_check/<intel か arm64> --repo-root .
    ```
+
+   同じ結果の出力がもうあると、上書きせずに止まる。やり直すときは、`--out` を別のフォルダにし、下の命令のパスもそろえる。
 
    今の Mac の出力を、7.3 の「また写すとき」の 1〜4 の順で Mac Studio へ写す【人間】。写した後に比べる:
 
@@ -392,11 +428,13 @@ Voyager Research Engine の停止の issue に「続ける」と答える。
 
 | 場面 | すること |
 |---|---|
-| 写している途中で切れた | 同じ `rsync` の命令をもう一度実行する |
-| 一覧を作った後に、今の Mac のファイルが変わった | 7.2 からやり直す（`--out` は別の名前） |
-| 今の Mac で Voyager Research Engine を再開した | 取り出したカードが全部終わりの段に着くまで待ち、順 7 を初めからやり直す。Mac Studio では登録しない |
-| 封印の取得か受入れを行った | 順 5b からやり直す |
-| 写した後の検査に落ちた | その項目を直して、検査をやり直す。登録しない。写し直すときは、7.3 の「また写すとき」の順で行う |
+| 写している途中で切れた | 同じ `rsync` の命令をもう一度実行する（7.3 の 3） |
+| 試行台帳の書き込みを止めた後に、`recheck` が同じと出さない | 書き込みは止めたまま、順 4 の「`recheck` が同じと出さないとき」へ |
+| 途中で日をまたぐなど、しばらく止める | 封印のイメージを閉じ、リモートログインを切る。試行台帳の書き込みを止めた後なら、止めたままにする。写す途中だったら、7.3 の「また写すとき」の順で続ける |
+| 一覧を作った後に、今の Mac のファイルが変わった | 7.2 からやり直す。`--out` は別の名前にし、7.4 の `D` と後の命令も、新しいフォルダに合わせる。Mac Studio でリモートログインを切った後なら、7.3 の「また写すとき」の順で写す。前に写して、新しい一覧に無い物は、Mac Studio に残る（`hash` が数を出す。消すかは人間が決める） |
+| 今の Mac で Voyager Research Engine を再開した | 取り出したカードが全部終わりの段に着くまで待ち、順 7 を 7.1 からやり直す（一覧のフォルダと命令は、上の行と同じに新しくする。Mac Studio でも `git pull --ff-only` してから写す）。Mac Studio では登録しない。試行台帳の書き込みを止めた後、宣言の PR を merge する前に再開していたら、探索の追記が失敗して止まる。書き込みを戻すか、宣言の PR を merge するかを人間が決める（D71 第5.1節） |
+| 封印の取得か受入れを行った | 順 5b の「やり直すとき」のとおりに行う。7.2 の一覧を作った後なら、続けて、上の「今の Mac のファイルが変わった」の行も行う |
+| 写した後の検査に落ちた | その項目を直して、検査をやり直す。登録しない。直す間は、イメージを閉じておく。写し直すときは、7.3 の「また写すとき」の順で行う。main が進んで試行台帳が違うと出たら、7.5 の 1 の「もうあるとき」の命令で進める |
 
 ほかの場面は D71 第5.1節の表による。
 
