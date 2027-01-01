@@ -8913,6 +8913,8 @@ class Runner:
         読むのは計画 1 つ・版のディレクトリの一覧と、記録から変わった物の付記だけ（計算機の係が
         反映のときに読む物と同じ範囲）。再現とレポートの仕事は版のディレクトリに反映しないので
         見ない。届かなければ `StoreUnavailable`（記録を変えずに次の 1 歩でやり直す）。
+
+        ここで作る文は公開の issue に出るので、物の名前が入りうる例外の文を書かない。
         """
         if record.kind not in {"run", "review"}:
             return False
@@ -8924,11 +8926,16 @@ class Runner:
         try:
             plan, result = agent_plan(raw)
             if plan.prefix != target.prefix:
-                raise ValueError(f"版のディレクトリが違う: {plan.prefix}")
-        except ValueError as exc:
-            shown = f"反映の計画を読めない: {exc}"
+                raise ValueError("計画の版のディレクトリが違う")
+        except ValueError:
+            shown = "反映の計画を読めない"
         else:
-            progress = plan_progress(target, plan)
+            try:
+                progress = plan_progress(target, plan)
+            except StoreUnavailable:
+                raise StoreUnavailable(
+                    "反映の計画と正本の照らしの途中で、研究の保存先に届かない"
+                ) from None
             if progress is PlanProgress.COMPLETE:
                 record.note = f"{lost}が、反映の計画はすべて済んでいた"
                 self._cloud_marks(ctx, record, self._planned_marks(record, result))

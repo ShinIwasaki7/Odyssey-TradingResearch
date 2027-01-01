@@ -32,7 +32,7 @@ from tests.fixtures.research_runner import (
     make_rig,
     origin_outcome,
 )
-from tests.fixtures.research_store import BUCKET, MemoryS3, memory_store
+from tests.fixtures.research_store import BUCKET, MemoryS3, memory_store, unreachable
 from tests.fixtures.runner_ci import review_ledger, trial_ledger
 from tools.cloud.compute_agent.reflect import Baseline as AgentBaseline
 from tools.cloud.compute_agent.reflect import _plan_payload, plan_ops
@@ -637,17 +637,112 @@ def test_a_partly_reflected_run_stops_without_touching_the_canonical_copy(
     assert world.reasons() == ["VERSION_DIR_CONFLICT"]  # 自動では外れない
 
 
-def test_an_unreachable_store_while_comparing_the_plan_changes_nothing(tmp_path: Path) -> None:
+def _unreadable_version_dir(world: AwsWorld, patch: pytest.MonkeyPatch) -> None:
+    """版のディレクトリの物の頭を読む所だけ、研究の保存先に届かなくする。"""
+    original = world.client.head_object
+
+    def head_object(**kwargs: Any) -> Any:
+        if str(kwargs["Key"]).startswith(f"{VERSION_DIR}/"):
+            raise unreachable()
+        return original(**kwargs)
+
+    patch.setattr(world.client, "head_object", head_object)
+
+
+#: 版のディレクトリの物の名前の代わりに入れる、特徴のある名前。
+_MARK = "Q9OBJECTNAME"
+
+
+def _everything_said(world: AwsWorld, notes: Iterable[str]) -> str:
+    """問いと知らせの issue の題・本文・書き込み、カードの止まり、仕事の記録、1 歩の知らせの行。"""
+    issues = [
+        "\n".join([issue.title, issue.body, *(comment.body for comment in issue.comments)])
+        for issue in world.rig.world.issues.values()
+    ]
+    return "\n".join(
+        [*issues, json.dumps(world.rig.card(CARD_ID)), json.dumps(world.job()), *notes]
+    )
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        "not_json",
+        "key",
+        "action",
+        "sha",
+        "baseline",
+        "prefix",
+        "result",
+        "partial",
+        "conflict",
+    ],
+)
+def test_no_object_name_reaches_the_issue_when_the_plan_is_broken(
+    tmp_path: Path, broken: str
+) -> None:
+    """止まりの問い・知らせ・状態に、計画と版のディレクトリの物の名前を出さない（issue は公開）。"""
+    world = _aws_world(tmp_path)
+    _to_c4(world)
+    _lose_with_plan(world, applied=2 if broken == "partial" else None)
+    plan_key = f"jobs/{JOB}/reflect_plan.json"
+    plan = json.loads(world.client.objects[plan_key][0])
+    extra = {"action": "put", "name": f"search/{_MARK}.json", "sha256": "0" * 64}
+    if broken == "key":
+        extra["name"] = f"../{_MARK}"
+    elif broken == "action":
+        extra["action"] = _MARK
+    elif broken == "sha":
+        extra["sha256"] = None  # type: ignore[assignment]
+    elif broken == "baseline":
+        plan["baseline"][f"search/{_MARK}.json"] = {}
+    elif broken == "prefix":
+        plan["remote_prefix"] = f"runs/experiments/{_MARK}/v1/"
+    elif broken == "result":
+        plan["result"] = {"status": _MARK, "failures": [{"kind": _MARK}]}
+    if broken != "result":
+        plan["ops"].append(extra)
+    world.put(plan_key, _MARK.encode() if broken == "not_json" else json.dumps(plan).encode())
+    if broken == "conflict":
+        world.put(f"{VERSION_DIR}/search/{_MARK}.json", b"by someone else")
+    said = _everything_said(world, world.rig.step())
+    assert world.reasons() == ["RUN_FAILED" if broken == "result" else "VERSION_DIR_CONFLICT"]
+    assert _MARK not in said
+
+
+def test_no_object_name_is_said_while_the_store_is_unreachable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """照らしの途中で届かないときの知らせと、6 時間の後の問いにも、物の名前を出さない。"""
+    world = _aws_world(tmp_path)
+    _to_c4(world)
+    _lose_with_plan(world)
+    plan_key = f"jobs/{JOB}/reflect_plan.json"
+    plan = json.loads(world.client.objects[plan_key][0])
+    name = f"{_MARK}.json"
+    plan["ops"].insert(0, {"action": "put", "name": name, "sha256": "0" * 64})
+    world.put(plan_key, json.dumps(plan).encode())
+    world.put(f"{VERSION_DIR}/{name}", b"x")
+    _unreadable_version_dir(world, monkeypatch)
+    said = _everything_said(world, world.rig.step())
+    assert "照らしの途中で、研究の保存先に届かない" in said and _MARK not in said
+    said = _everything_said(world, world.rig.step(minutes=6 * 60 + 5))
+    assert world.reasons() == ["TOOL_FAILURE"] and _MARK not in said
+
+
+def test_an_unreachable_store_while_comparing_the_plan_changes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """照らしの途中で届かなければ、記録を変えずに次の 1 歩でやり直す。"""
     world = _aws_world(tmp_path)
     _to_c4(world)
     world.put(f"jobs/{JOB}/started.json", b"{}")
     world.rig.step()
     _lose_with_plan(world)
-    world.client.fail("head_object", times=50)
-    world.rig.step()
-    assert world.job()["state"] == "J2" and world.reasons() == []
-    world.client.faults.clear()
+    with monkeypatch.context() as patch:
+        _unreadable_version_dir(world, patch)
+        world.rig.step()
+        assert world.job()["state"] == "J2" and world.reasons() == []
     world.rig.step()
     assert world.job()["state"] == "J5" and world.phase() in {"C6", "C7"}
 
