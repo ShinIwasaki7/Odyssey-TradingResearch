@@ -651,8 +651,8 @@ def stall_lines(
     """`MERGE_STALLED` の問いの背景の後に足す行（D33 §3.6）。成績の数値・判定の値は書かない。
 
     `not_asked` は、merge できると読めても Voyager Research Engine が頼まない理由（開き直された PR・
-    出来事の歴史を読めない。後片付けの PR）。必須の検査に古い落ちが残る PR でも書く
-    （D33 第15.4節の 1）。
+    出来事の歴史を読めない。後片付けの PR）。merge できると読めない PR（必須の検査が待ち・
+    実行中・一覧に無い・古い落ちが残る）でも書く（D33 第3.9節の v1.0 の注記の 1、第15.4節の 1）。
     """
     which = (
         "検査が終わらない（待ち・実行中が 90 分。待ちの時計）"
@@ -667,7 +667,7 @@ def stall_lines(
     else:
         problems = [name for name, verdict in required if verdict is not RequiredCheck.READY]
         readable = f"読めない（{'、'.join(problems) or '必須の検査の読みが無い'}）"
-        if not_asked and any(verdict is RequiredCheck.STALE_FAILURE for _, verdict in required):
+        if not_asked:
             readable += f"。実行器は merge を頼まない: {not_asked}"
     return [
         f"止まった時計: {which}",

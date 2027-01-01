@@ -652,6 +652,7 @@ def test_a_long_rebuild_writes_the_cache_on_the_way_and_keeps_old_entries(
 
 #: 画面のツールが評価の側から import してよい名前（読み口・型・照合・定数だけ）。
 _ALLOWED = {
+    "ExperimentStatus",
     "SpreadTableMark",
     "KernelValueError",
     "ContentDigest",

@@ -17,12 +17,13 @@ from typing import Any
 
 import pytest
 
-from tests.fixtures.hypothesis_cards import card_bytes, card_data, with_rationale
+from tests.fixtures.hypothesis_cards import RATIONALE, card_bytes, card_data, with_rationale
 from tests.fixtures.research_runner import FINAL, Rig, make_rig
 from tests.fixtures.runner_ci import final_ledger
 from tools.ops.hypothesis_cards.emit import dump_document
 from tools.ops.research_runner.ports import (
     ChangeOutput,
+    PrState,
     ReportOutput,
     VerdictOutput,
     WorkerPoll,
@@ -218,6 +219,41 @@ def test_a_human_card_goes_through_the_whole_loop(rig: Rig) -> None:
     _assert_ci_passed(rig)
     assert rig.world.main_head == rig.world.main
     assert not [issue for issue in rig.world.open_issues() if issue.label == "runner-stop"]
+
+
+def test_the_gate_1_pr_reads_the_card_that_the_report_pr_moved_to_done(rig: Rig) -> None:
+    """通常の順番（一巡の報告の PR が先に merge され、カードが `done/` に移った後に関所 1 の PR を
+    作る）でも、本文に種類の札と理由の欄の 3 つの文が載る（D47 §3.5・§11.2 の PR1-8）。"""
+    rig.world.put_on_main({QUEUE: card_bytes(with_rationale(card_data(), kind="CARRY"))})
+    rig.workers.add("analyst_change", _analysis(FIRST))
+    rig.workers.add("analyst_change", _analysis(SECOND))
+    rig.workers.add("analyst_report", REPORT)
+    rig.workers.add("verifier", VerdictOutput(True))
+    _run_version(rig, 1)
+    _until(rig, "C2")
+    rig.procs.finish("reproduce", 0)
+    _run_version(rig, 2)
+    _until(rig, "C2")
+    _run_version(rig, 3)
+    _until(rig, "C10")
+    rig.step()
+    rig.procs.finish("review", 0)
+    _until(rig, "C11")
+    (report,) = [pr for pr in rig.world.routine() if pr.branch == f"runner/report-{CARD_ID}"]
+    assert report.state is PrState.MERGED
+    files = rig.world.files(rig.world.main)
+    assert f"research/hypotheses/done/{CARD_ID}.yaml" in files
+    assert f"research/hypotheses/taken/{CARD_ID}.yaml" not in files
+    rig.step()
+    record = rig.world.exec_dir / "research/candidate_fixes" / ("a" * 64) / "1" / "1.yaml"
+    record.parent.mkdir(parents=True)
+    record.write_text("schema_version: 1\n", encoding="utf-8")
+    rig.procs.finish("fix", 0)
+    rig.step()
+    (fix,) = [pr for pr in rig.world.prs.values() if pr.branch.startswith("candidate-fix/")]
+    assert "カードが読めなかった" not in fix.body
+    assert "- 案の種類: キャリー" in fix.body
+    assert all(text in fix.body for text in RATIONALE.values())
 
 
 def test_the_wrapper_before_pr_b_stops_everything_without_launching(rig: Rig) -> None:

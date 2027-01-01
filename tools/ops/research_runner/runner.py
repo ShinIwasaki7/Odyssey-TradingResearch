@@ -893,6 +893,11 @@ def _finished(card: CardState) -> bool:
     return (_release_phase(card) if phase is CardPhase.C13 else phase) is CardPhase.C14
 
 
+#: 終わり方の記録（`done/<カード>.outcome.yaml`）に書いた終わりの時刻の鍵（カードの `checks`）。
+#: 終わりの PR を閉じて作り直すとき、同じ時刻を書くために覚える。
+_ENDED_AT: Final = "ended_at"
+
+
 @dataclass
 class _Context:
     state: GlobalState
@@ -1760,18 +1765,18 @@ class Runner:
             if asked is None or parse_time(str(asked)) >= ctx.now:
                 return  # 頼んでから 1 歩は待つ（眠りの後の最初の歩で、頼む前に止まらない）
         minutes = int((ctx.now - since).total_seconds() // 60)
-        self._read_stale_history(ctx, number, status)
+        self._read_stall_history(ctx, number, status)
         self._merge_stalled(ctx, number, status, clock=clock, minutes=minutes, kind=kind, card=card)
         watch["stalled"] = True
 
-    def _read_stale_history(self, ctx: _Context, number: int, status: PullStatus) -> None:
-        """必須の検査に古い落ちが残る PR を止まりに入れる直前に、PR の出来事の歴史を読む（D33
-        第15.4節の 1。D52 の決定 45）。merge できると読めない PR には merge を頼まないので、頼む
-        直前の読み（`_request_merge`）が無く、閉じられたことがあると分からない。閉じられたことが
-        あれば番号を覚え（答え 2 は「時計だけ戻す」の文になる）、読めなければ「読めない」とだけ
-        issue に書く（答え 2 の文は変えない）。"""
-        stale = any(verdict is RequiredCheck.STALE_FAILURE for _, verdict in status.required)
-        if not stale or number in ctx.state.closed_seen_prs:
+    def _read_stall_history(self, ctx: _Context, number: int, status: PullStatus) -> None:
+        """merge できると読めない PR（必須の検査が待ち・実行中・一覧に無い・古い落ちが残る）を
+        止まりに入れる直前に、PR の出来事の歴史を読む（D33 第3.9節の v1.0 の注記の 1、第15.4節の
+        1。D52 の決定 45）。merge できると読めない PR には merge を頼まないので、頼む直前の読み
+        （`_request_merge`）が無く、閉じられたことがあると分からない。閉じられたことがあれば番号を
+        覚え（答え 2 は「時計だけ戻す」の文になる）、読めなければ「読めない」とだけ issue に書く
+        （答え 2 の文は変えない）。読むのは止まりに入れる（同じ止まりに追記する）1 歩だけ。"""
+        if status.mergeable or number in ctx.state.closed_seen_prs:
             return
         try:
             closed = self.ports.github.was_closed(number)
@@ -2586,6 +2591,8 @@ class Runner:
         止めて問う（TS8。決定 D46-P16）。分析中（C7）も、再現と分析役が実行中でなければ同じに
         止めて問う（T43。D38 第13節）。段の比較中（CT）も、段・表・レポートの作り直しが実行中で
         なければ同じ（T44。D45 §22 の 51）。全体の停止の間も受け付ける（D38 の仮置き 7）。
+        対象はカードだけ。同じ並びに持つ比較の基準の試み（D45 実装 A-2）の識別子には、この命令では
+        止められないと返し、試みは続ける（止めると、問いを立てずに失敗 1 回と数えてしまう）。
         受け付けないときは状態を変えず、週の要約の issue に理由を 1 行返す（D38 の仮置き 3。
         読んだ印は呼び出し側が進めたので、同じコメントには 1 回だけ）。
         ほかの形のコメントは読まない。"""
@@ -2595,7 +2602,9 @@ class Runner:
         card_id = words[1]
         ctx.state.last_human_answer_at = at
         card = ctx.cards.get(card_id)
-        if card is None:
+        if card is not None and _is_baseline(card):
+            reply = f"{card_id} は比較の基準の試みなので、この命令では止められない"
+        elif card is None:
             reply = (
                 f"{card_id} は Voyager Research Engine の状態に無い"
                 "（取り出し前のカードは普通の PR で仮説カードキューから外す）"
@@ -5704,7 +5713,7 @@ class Runner:
             execution=execution,
             at=format_time(ctx.now),
             check_lines=lines,
-            reason_lines=card_reason_lines(self._taken_card(ctx, card)),
+            reason_lines=card_reason_lines(self._card_on_main(ctx, card)),
         )
         # 固定の記録をコミットにして送信待ちを状態に残してから、処理を外し、worktree から消す
         # （送信が失敗しても、固定の前の検査を実行し直さずに同じコミットを送り直す）。
@@ -5719,12 +5728,17 @@ class Runner:
         self.store.save_card(card)
         record.unlink()
 
-    def _taken_card(self, ctx: _Context, card: CardState) -> Card | None:
-        """main の `taken/` のカード（関所 1 の PR の本文に理由の欄を写すため。D47 §3.5）。
+    def _card_on_main(self, ctx: _Context, card: CardState) -> Card | None:
+        """main の `taken/` か `done/` のカード（関所 1 の PR の本文に理由の欄を写すため。D47
+        §3.5）。一巡の報告の PR が merge されるとカードは `done/` に移るので、`taken/` に無ければ
+        `done/` を読む（中身は同じ）。
 
-        無い・読めないなら `None`（本文に「読めなかった」と書き、PR は止めずに作る）。
+        どちらにも無い・読めないなら `None`（本文に「読めなかった」と書き、PR は止めずに作る）。
         """
-        raw = self._view(ctx).read(card_path("taken", card.card_id))
+        view = self._view(ctx)
+        raw = view.read(card_path("taken", card.card_id))
+        if raw is None:
+            raw = view.read(card_path("done", card.card_id))
         if raw is None:
             return None
         try:
@@ -6245,7 +6259,8 @@ class Runner:
             # 進行中のカードの止まりの問い）、カードを変えずに次の 1 歩でやり直す（D56 §5.7、§0.9 の
             # 仮置き 9・10）。
             return
-        outcome = card.ending or "HUMAN_ENDED"
+        ending = card.ending or "HUMAN_ENDED"
+        ended_before = card.outcome is not None and _finished(card)
         causes = [int(item) for item in card.checks.get("ci_failed_prs", [])]
         self._resend_failed_exec(ctx, card)
         self._drop_baseline_copy(card)  # 基準の実験の使い捨ての写し（D45 第18節の仮置き A3a-10）
@@ -6263,35 +6278,61 @@ class Runner:
             (place for place in ("taken", "queue") if view.read(card_path(place, card.card_id))),
             None,
         )
+        # もう終わっているカードは、どの理由の止まりで終え直しても、元の終わり方の理由・時刻・版を
+        # 保つ（D33 §3.9 の行 3「同じ中身の終わりの PR を作り直す」）。止まりの理由で書き換えると、
+        # 棄却などの本当の理由が記録から消え、出来事の記録とも食い違う。一巡の報告まで進んだ
+        # カード（`REPORTED`）は、報告の PR がまだ main に入っていなければ、報告の代わりに終わりの
+        # PR を作るので、答えた止まりの理由を書く（行 2）。
+        keep = (
+            ended_before
+            and not _is_baseline(card)
+            and (card.outcome != "REPORTED" or source is None)
+        )
+        outcome = str(card.outcome) if keep else ending
         if card.pr is not None and card.pr.get("kind") in {"prereg", "report", "done"}:
             self._close_if_open(ctx, int(card.pr["number"]))
             card.pr = None
         fix_pr = card.checks.get("fix_pr")
-        if isinstance(fix_pr, int) and outcome == "CI_FAILED" and fix_pr in causes:
+        if isinstance(fix_pr, int) and ending == "CI_FAILED" and fix_pr in causes:
             # CI の落ちで止まった原因が候補の固定の記録の PR（関所 1）なら、それを閉じる
             # （D25 §4.7 の `CI_FAILED` の行「その PR を閉じる」）。ほかの理由で終えるときは
             # 閉じない（人間が閉じる。D33 §3.9 の行 7）。人間が merge した PR は変えない。
             self._close_if_open(ctx, fix_pr)
             card.checks.pop("fix_pr")
         if source is not None:
-            self._open_done_pr(ctx, card, outcome, source=source)
+            self._open_done_pr(ctx, card, outcome, source=source, again=keep)
         # PR のコミットを作った後に「終える」の途中の印を外す（作れなければ次の 1 歩でやり直す）。
         card.ending = None
         card.outcome = outcome
-        self._finish(ctx, card, outcome)
+        if ended_before and not _is_baseline(card):
+            # 終わり（棄却を含む）は初めの 1 回だけを数える（週の要約の件数と、画面の「最近
+            # 終わったカード」が二重にならない）。
+            card.phase = CardPhase.C14.name
+            card.reservations = []
+        else:
+            self._finish(ctx, card, outcome)
         if not _is_baseline(card):
             # 基準の試みはカードの保存先を持たないので done/ に移らない（発想役のきっかけに
             # しない）。
             self._after_done(ctx)
 
     def _open_done_pr(
-        self, ctx: _Context, card: CardState, identifier: str, *, source: str
+        self,
+        ctx: _Context,
+        card: CardState,
+        identifier: str,
+        *,
+        source: str,
+        again: bool = False,
     ) -> None:
+        """カードを done/ に移す定型 PR を作る。`again` は終わりの PR の作り直しで、終わり方の記録に
+        元の終わりの時刻を書く（覚えていない古い状態では今の時刻）。"""
         view = self._view(ctx)
         raw = view.read(card_path(source, card.card_id))
+        at = str((card.checks.get(_ENDED_AT) if again else None) or format_time(ctx.now))
         files: dict[str, bytes | None] = {
             outcome_path(card.card_id): outcome_bytes(
-                card.card_id, reason=identifier, at=format_time(ctx.now), last_version=card.version
+                card.card_id, reason=identifier, at=at, last_version=card.version
             )
         }
         if raw is not None:
@@ -6316,6 +6357,7 @@ class Runner:
             ),
             record={"kind": "done", "version": card.version},
         )
+        card.checks[_ENDED_AT] = at
 
     # --- 元の実験の再現（決定 107。T16） -------------------------------------------------
 
