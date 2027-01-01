@@ -6,9 +6,9 @@
 
 from __future__ import annotations
 
-import fnmatch
 import json
 import plistlib
+import re
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -536,6 +536,52 @@ def test_nothing_is_removed_when_the_copy_does_not_match(world: _World, case: st
     assert world.tree() == before
 
 
+def _parent_into_image(world: _World, parent: str) -> None:
+    """元の途中のフォルダを消して、イメージの中の同じ名前の場所を指すリンクにする。"""
+    shutil.rmtree(world.repo / parent)
+    (world.repo / parent).symlink_to(world.mount / parent, target_is_directory=True)
+
+
+@pytest.mark.parametrize("parent", [f"data/spread_tables/{SPREAD}", "data/spread_tables", "data"])
+@pytest.mark.parametrize("when", ["before_the_list", "after_the_list"])
+def test_a_linked_parent_never_removes_the_only_copy(
+    world: _World, parent: str, when: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """途中のフォルダがイメージの中を指すと、元と写しが同じ物になる。消すと写しが無くなる。"""
+    assert world.run("copy") == 0
+    image = {path: path.read_bytes() for path in world.mount.rglob("*") if path.is_file()}
+
+    class _Late(_Human):
+        def __call__(self, prompt: str) -> str:
+            _parent_into_image(world, parent)
+            return super().__call__(prompt)
+
+    if when == "before_the_list":
+        _parent_into_image(world, parent)
+        ask: Any = _never
+    else:
+        ask = _Late("{code}")
+    capsys.readouterr()
+    assert world.run("replace", "--unit", SPREAD_SEALED, ask=ask, interactive=True) == 2
+    assert "途中のフォルダがリンク" in capsys.readouterr().err
+    assert {path: path.read_bytes() for path in world.mount.rglob("*") if path.is_file()} == image
+
+
+def test_an_original_inside_the_image_or_the_same_file_is_never_removed(world: _World) -> None:
+    assert world.run("copy") == 0
+    # リポジトリそのものがイメージの中にある（途中のリンクは無い）。
+    inner = _World(world.mount, world.home, world.mount)
+    before = {path: path.read_bytes() for path in world.mount.rglob("*") if path.is_file()}
+    assert inner.run("replace", "--unit", SPREAD_SEALED, ask=_never, interactive=True) == 2
+    # 元が、イメージの中のファイルと同じ実体（ハードリンク）。
+    file = f"{SPREAD_SEALED}/USDJPY/FORWARD_HOLDOUT/20300114T0000Z.csv"
+    (world.repo / file).unlink()
+    (world.repo / file).hardlink_to(world.mount / file)
+    assert world.run("replace", "--unit", SPREAD_SEALED, ask=_never, interactive=True) == 2
+    assert (world.repo / file).is_file()
+    assert {path: path.read_bytes() for path in world.mount.rglob("*") if path.is_file()} == before
+
+
 def test_a_change_after_the_list_was_shown_removes_nothing(world: _World) -> None:
     assert world.run("copy") == 0
 
@@ -589,6 +635,70 @@ def test_the_status_names_what_is_left_outside_and_broken_links(
 
 # --- Claude に読ませない設定（基準4） -----------------------------------------------------------
 
+#: 固定の規則で書けないので、設定では断れない物（D71 第7.3節の 78 に書いてある）。
+NOT_DENIED: Final = {
+    "data/raw/oanda_mt5/2026-10-16/USDJPY/USDJPY_2024-01_m1.csv.gz",
+    "data/new_store",
+}
+
+
+def _deny_rules() -> list[str]:
+    settings = json.loads((REPO_ROOT / ".claude/settings.json").read_text(encoding="utf-8"))
+    return [str(rule) for rule in settings["permissions"]["deny"]]
+
+
+def _denied(path: str) -> bool:
+    """`Read(//…)` の断りに当たるか（`**` はフォルダをまたぎ、`*` はまたがない）。"""
+    marks = {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*"}
+    for rule in _deny_rules():
+        if rule.startswith("Read(//"):
+            pattern = "".join(
+                marks.get(part, re.escape(part))
+                for part in re.split(r"(\*\*/|\*\*|\*)", rule.removeprefix("Read(/")[:-1])
+            )
+            if re.fullmatch(pattern, path):
+                return True
+    return False
+
+
+def test_what_the_tool_puts_into_the_image_is_what_claude_cannot_read(
+    world: _World, tmp_path: Path
+) -> None:
+    """入れる物の決め方と、設定の断りが食い違わない（漏れる物は、上の一覧だけ）。"""
+    for name in (
+        "data/swap_tables/_failed/f1/check_report.html",
+        "data/swap_tables/.staging-x-1/table.csv",
+        "data/spread_tables/.staging-x-1/other.csv",
+        "data/swap_discrepancy/_staging/s1/one.csv",
+        "data/swap_discrepancy/measure/m1/report.html",
+        "data/raw/tfx_click365/2026-12-02/one.csv",
+        "data/raw/bis_cbpol/2026-12-02/one.csv",
+        "data/raw/oanda_csv_check/2026-10-16/one.csv",
+        "data/raw/histdata/USDJPY/one.csv",
+        "data/raw/market/notes.txt",
+        f"data/snapshots/_pending/{SNAPSHOT}/USDJPY_1m_bid/FORWARD_HOLDOUT/w/bars.parquet",
+    ):
+        _put(world.repo, name)
+    readable = set()
+    for unit in _listed(world, tmp_path)["units"]:
+        name = unit["name"]
+        in_home = name.startswith("home/")
+        root = world.home if in_home else world.repo
+        top = root / name.removeprefix("home/")
+        real = Path(
+            "/Users/sanchez" if in_home else "/Users/sanchez/Desktop/Odyssey-TradingResearch"
+        )
+        for file in (
+            [path for path in top.rglob("*") if path.is_file()] if unit["folder"] else [top]
+        ):
+            if not _denied(str(real / file.relative_to(root))):
+                readable.add(name)
+    assert readable == NOT_DENIED
+
+
+def test_claude_cannot_run_the_command_that_removes_the_originals() -> None:
+    assert "Bash(*tools.ops.sealed_image*replace*)" in _deny_rules()
+
 
 @pytest.mark.parametrize(
     "path",
@@ -615,12 +725,6 @@ def test_the_status_names_what_is_left_outside_and_broken_links(
     ],
 )
 def test_claude_is_denied_the_sealed_places(path: str) -> None:
-    settings = json.loads((REPO_ROOT / ".claude/settings.json").read_text(encoding="utf-8"))
-    rules = [
-        rule.removeprefix("Read(/").removesuffix(")")
-        for rule in settings["permissions"]["deny"]
-        if rule.startswith("Read(//")
-    ]
-    assert any(fnmatch.fnmatchcase(path, rule) for rule in rules), path
+    assert _denied(path), path
     research = f"/Users/sanchez/Desktop/Odyssey-TradingResearch/{SERIES}/RESEARCH_HISTORY/x"
-    assert not any(fnmatch.fnmatchcase(research, rule) for rule in rules)
+    assert not _denied(research)

@@ -92,6 +92,23 @@ def _linked_parent(place: Path, base: Path) -> Path | None:
     return None
 
 
+def _removable(unit: Unit, *, mount: Path, repo: Path, home: Path) -> Path:
+    """消してよい元の場所（イメージの外にある、実体のフォルダ。違えば止める）。
+
+    途中のフォルダがイメージの中を指すリンクだと、元と写しが同じ物になる。照合は通るので、消すと
+    ただ 1 つの写しが消える。途中のリンクと、解いた先がイメージの中にある場所を、どちらも断る。
+    """
+    place = local_path(unit.name, repo=repo, home=home)
+    base = home if unit.name.startswith("home/") else repo
+    if linked := _linked_parent(place, base):
+        raise SealedImageError(f"元の途中のフォルダがリンク（何も消していない）: {linked}")
+    if place.is_symlink() or not place.is_dir():
+        raise SealedImageError(f"元が、実体のフォルダでない: {place}")
+    if place.resolve().is_relative_to(mount.resolve()):
+        raise SealedImageError(f"元が、イメージの中にある（何も消していない）: {place}")
+    return place
+
+
 @dataclass(frozen=True, slots=True)
 class RemovalList:
     """消してリンクに置き換える元の一覧（イメージの中の物と SHA-256 が同じと確かめた物だけ）。"""
@@ -125,9 +142,7 @@ def removal_list(
         if not unit.linked:
             raise SealedImageError(f"リンクにしない物は、このツールでは消さない: {name}")
         _require_target(mount, unit)
-        place = local_path(name, repo=repo, home=home)
-        if place.is_symlink() or not place.is_dir():
-            raise SealedImageError(f"元が、実体のフォルダでない: {place}")
+        place = _removable(unit, mount=mount, repo=repo, home=home)
         recorded = {item.name: item for item in record.files_of(unit)}
         for file, path in unit_files(place, unit).items():
             entry = recorded.get(file)
@@ -140,6 +155,9 @@ def removal_list(
 
 
 def _require_same(entry: FileEntry, source: Path, copy: Path) -> None:
+    """元と写しが、別々のファイルで、どちらも一覧と同じか（違えば止める）。"""
+    if source.samefile(copy):
+        raise SealedImageError(f"元と写しが同じファイル: {entry.name}")
     wanted = (entry.size, entry.sha256)
     if file_sha256(copy) != wanted:
         raise SealedImageError(f"イメージの中の物が一覧と合わない: {entry.name}")
@@ -167,9 +185,11 @@ def replace_with_link(
     typed = ask(f"上の元を消してリンクに置き換えるなら、{removal.approval} と打つ: ")
     if typed.strip() != removal.approval:
         return False
+    for unit in removal.units:  # 1 つでも消せない物があれば、どれも消さない
+        _removable(unit, mount=mount, repo=repo, home=home)
     for unit in removal.units:
         target = _require_target(mount, unit)
-        place = local_path(unit.name, repo=repo, home=home)
+        place = _removable(unit, mount=mount, repo=repo, home=home)
         listed = {
             item.name: item for item in removal.files if item.name.startswith(f"{unit.name}/")
         }
