@@ -264,7 +264,7 @@ def test_a_reason_without_words_is_shown_as_its_identifier() -> None:
 
 
 def test_p3_stop_reasons_are_shown_in_words_in_all_three_places(demo: Path) -> None:
-    """未解除の理由・AWS の起動・止まっているカードの行の 3 か所で、識別子でなく言葉を出す
+    """未解除の理由・AWS の起動・段の比較の起動・止まっているカードの行で、識別子でなく言葉を出す
     （D43 §9 の決定 16・17）。"""
     page = _read(demo / "variants" / "runner_reasons.html")
     words = progress_page._REASON_WORDS
@@ -272,6 +272,8 @@ def test_p3_stop_reasons_are_shown_in_words_in_all_three_places(demo: Path) -> N
     assert f"<dt>未解除の理由</dt><dd class=warn>{stop}</dd>" in page
     launch = f"止まっている（{words['CLOUD_BUDGET']}）。Mac のカードは続く"
     assert f"<dt>AWS の起動</dt><dd class=warn>{launch}</dd>" in page
+    stages = f"止まっている（{words['STAGE_FAILED_TWICE']}）。カードは進む"
+    assert f"<dt>段の比較の起動</dt><dd class=warn>{stages}</dd>" in page
     assert f"<div class='why'><b>{words['HUMAN_CARD_STOP']}</b>" in page
     for identifier in (*REASONS, "TOOL_FAILURE"):
         assert identifier not in page, identifier

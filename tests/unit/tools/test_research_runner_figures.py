@@ -133,6 +133,9 @@ class _Procs:
     def is_group_leader(self, pid: int) -> bool:
         return False
 
+    def group_alive(self, group: int) -> bool:
+        return False
+
     def signal_group(self, group: int, signal: int) -> None:
         return None
 

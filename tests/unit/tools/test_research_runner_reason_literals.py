@@ -60,6 +60,14 @@ NON_REASON_LITERALS = frozenset(
         # 比較の基準の試みの終わり方（D45 実装 A-2。止めて問わない。基準の記録の失敗の理由）。
         "BASELINE_DONE",
         "BASELINE_PREREG_REJECTED",
+        # 段の比較の表に書く「出せない」の理由（D45 §22。止めて問わない）。
+        "PROGRAM_DIFFERS",
+        "PROGRAM_UNAVAILABLE",
+        "LAUNCH_HALTED",
+        "TURNED_OFF",
+        "TOOL_FAILED",
+        "STOPPED_MIDWAY",
+        "RESULT_NOT_RECORDED",
         # エージェントの出力の値（分析役の判断・確かめ役の理由の識別子・境目の破れ）。
         "AMBIGUOUS",
         "CHANGE",

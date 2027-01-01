@@ -167,6 +167,8 @@ _REASON_WORDS: Final = {
     "CLOUD_BUDGET": "今月の AWS の費用の見込みが上限を超えるか、計算機を起こす権限が外されました",
     # 範囲「定型 PR の merge」（「merge」の欄に出る言葉と同じ。D33 第14.9節）。
     "MAIN_CI_FAILED": "main のテストが落ちた",
+    # 範囲「段の起動」（「段の比較の起動」の欄に出る。D45 §22）。
+    "STAGE_FAILED_TWICE": "段の比較の段が、2 枚のカードで続けて同じ理由で失敗しました",
     # 範囲「カード」（止まっているカードの行に出る）。
     "RUN_OVER_ESTIMATE": "バックテストが見積もりの 2 倍の時間を超えたので、一時停止しています",
     "HUMAN_CARD_STOP": "人間がこのカードを止めています",
@@ -662,6 +664,9 @@ def _header(snapshot: Snapshot, notes: Sequence[str]) -> str:
             launch = _reasons_text(runner.aws_launch_reasons)
             text = f"止まっている（{launch}）。Mac のカードは続く"
             facts.append(("AWS の起動", text, True))
+        if runner.stage_launch_reasons:
+            text = f"止まっている（{_reasons_text(runner.stage_launch_reasons)}）。カードは進む"
+            facts.append(("段の比較の起動", text, True))
         if runner.merge_hold is not None:
             # 答えの要る止まりではないので「あなたの番」には数えない（D33 の仮置き 25）。待ちは
             # 普段の動きなので、赤くするのは落ちだけ。

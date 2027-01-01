@@ -82,7 +82,7 @@ def stage_estimate_seconds(variants: int) -> int:
 
     探索の run の式（仮置き 17）の日数を、段の分（組ごとに検証区間と経路の日数だけ。選定区間は
     実行しない）に替えた、順番に実行する前提の値。上限はこの 2 倍。`variants` は実行する組の数
-    （1 か 2）。まだどこからも使わない（使うのは段を Voyager Research Engine につなぐ PR）。"""
+    （1 か 2）。"""
     if variants not in {1, _VARIANTS}:
         raise ValueError(f"組の数は 1 か {_VARIANTS}")
     return int(variants * _FIXED_DAYS * _SECONDS_PER_DAY)

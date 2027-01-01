@@ -538,6 +538,25 @@ def test_render_running_page(tmp_path: Path) -> None:
     assert "fonts.googleapis" not in page and "http://" not in page.split("<style>")[0]
 
 
+def test_render_the_stage_comparison_row_and_its_launch_stop(tmp_path: Path) -> None:
+    """段の比較中のカードは「記録・分析」に出る。段の起動だけの止まりは、全体の停止にしない
+    （D45 §22）。"""
+    stage = {"attempt": 1, "started_at": format_time(NOW), "slots": 1, "stage": 0}
+    _write_state(
+        tmp_path,
+        [_card("h-20261201-run", "CT", procs={"stage": stage})],
+        reasons=[OpenReason(reason="STAGE_FAILED_TWICE", issue=12)],
+    )
+    snapshot, _ = collect(Paths(tmp_path), NOW, None)
+    assert snapshot.runner is not None and snapshot.runner.mac_slots_used == 1
+    assert snapshot.runner.stage_launch_reasons == ("STAGE_FAILED_TWICE",)
+    page = render(snapshot, results_href="index.html", issue_base=None)
+    now = "<li class='now'><span class='st'>記録・分析</span><span class='at'>段の比較中<br>"
+    assert now in page
+    assert "Voyager Research Engine は動いています" in page
+    assert "<dt>段の比較の起動</dt>" in page and "STAGE_FAILED_TWICE" not in page
+
+
 def test_render_alarms(tmp_path: Path) -> None:
     _write_state(tmp_path, [], step_at=NOW - timedelta(minutes=20))
     snapshot, _ = collect(Paths(tmp_path), NOW, None)

@@ -312,6 +312,13 @@ def _status(repo: Path) -> int:
             f"／AWS の起動だけ止まっている（未解除の理由: {', '.join(aws_launch)}。"
             "Mac のカード・エージェント・発想役は続く）"
         )
+    stage_launch = sorted({item.reason for item in state.stage_launch_reasons()})
+    if stage_launch:
+        # 範囲「段の起動」も全体の停止に数えない（D45 §22）。
+        line += (
+            f"／段の比較の段の起動だけ止まっている（未解除の理由: {', '.join(stage_launch)}。"
+            "カードは進む）"
+        )
     hold = state.merge_hold()
     if hold is not None:
         # main の全部のテストの落ち・結果待ちで merge を控えている（D33 の決定 23）。

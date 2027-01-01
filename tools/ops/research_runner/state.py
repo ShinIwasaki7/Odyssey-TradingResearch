@@ -3,8 +3,10 @@
 
 - **カードの状態**（表 2-1 の行）: C0 待ち 〜 C14 終わりと、事前スクリーニング（D46 §8.2）の
   CS1 事前スクリーニング待ち・CS2 事前スクリーニング中（版 1 の事前登録が main に入った後・
-  起動待ち C3 の前）。`return_phase` は停止（C13）の前の状態、`reasons` は未解除の理由の集合（理由の
-  識別子と issue の番号の組。D25 §4.3）。
+  起動待ち C3 の前）、段の比較（D45 §7.2 の表 2-A）の CT 段の比較中（版 1 の実行記録が main に
+  入った後・分析中 C7 の前。段ごとの状態は `stage_runs` が別のファイルに持つ）。
+  `return_phase` は停止（C13）の前の状態、`reasons` は未解除の理由の集合（理由の識別子と issue の
+  番号の組。D25 §4.3）。
 - **全体の状態**（表 2-2 の行）: G0 稼働（理由の集合が空。範囲「AWS の起動」の理由だけなら G0。
   D40 §3.3.1）・G1 全体の停止中（それ以外の理由がある）・
   G2 動いていない（前回の「1 歩」の後に再起動した。最初の「1 歩」で G0 か G1 へ戻し、各カードに
@@ -78,6 +80,9 @@ class CardPhase(Enum):
     C4 = "C4 実行中"
     C5 = "C5 一時停止"
     C6 = "C6 記録 PR 待ち"
+    #: 段の比較（D45 §7.2・§22）: 段の一覧のあるカードの版 1 の実行記録が main に入った後、段と表が
+    #: 決まるまで。カードの保存先は `taken/`。
+    CT = "CT 段の比較中"
     C7 = "C7 分析中"
     C8 = "C8 報告中"
     C9 = "C9 報告の検査中"
@@ -324,8 +329,8 @@ class GlobalState:
         return {item.reason for item in self.reasons}
 
     def stop_reasons(self) -> list[OpenReason]:
-        """全体の停止に数える理由: 並びから範囲「AWS の起動」（D40 §3.3.1 の作り方 3）と
-        「定型 PR の merge」（D33 の決定 18）の理由を除いた残り。
+        """全体の停止に数える理由: 並びから範囲「AWS の起動」（D40 §3.3.1 の作り方 3）・
+        「定型 PR の merge」（D33 の決定 18）・「段の起動」（D45 §22）の理由を除いた残り。
         範囲「全体」だけでなく「カードと全体」「PR に合わせる」の全体の側の理由も
         残す。理由の表に無い識別子も残す（止める側に倒す）。"""
         return [item for item in self.reasons if _scope(item.reason) not in _PARTIAL_SCOPES]
@@ -333,6 +338,10 @@ class GlobalState:
     def aws_launch_reasons(self) -> list[OpenReason]:
         """範囲「AWS の起動」の理由（いまは `CLOUD_BUDGET` だけ。D40 §3.3.1）。"""
         return [item for item in self.reasons if _scope(item.reason) is Scope.AWS_LAUNCH]
+
+    def stage_launch_reasons(self) -> list[OpenReason]:
+        """範囲「段の起動」の理由（いまは `STAGE_FAILED_TWICE` だけ。D45 §22）。"""
+        return [item for item in self.reasons if _scope(item.reason) is Scope.STAGE_LAUNCH]
 
     def merge_hold(self) -> str | None:
         """merge を控えている理由（`MAIN_CI_WAIT`・`MAIN_CI_HALT`）。控えていない・まだ 1 度も
@@ -372,7 +381,7 @@ class GlobalState:
 
 
 #: 全体の停止に数えない範囲。
-_PARTIAL_SCOPES: Final = frozenset({Scope.AWS_LAUNCH, Scope.ROUTINE_MERGE})
+_PARTIAL_SCOPES: Final = frozenset({Scope.AWS_LAUNCH, Scope.ROUTINE_MERGE, Scope.STAGE_LAUNCH})
 
 
 def _scope(identifier: str) -> Scope | None:
