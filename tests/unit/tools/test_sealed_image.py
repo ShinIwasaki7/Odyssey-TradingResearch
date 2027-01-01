@@ -35,6 +35,8 @@ SWAP: Final = "b" * 64
 SPREAD: Final = "c" * 64
 _APPROVAL: Final = {"by": "人工の承認者", "at_utc": "2030-01-01T00:00:00Z"}
 SERIES: Final = f"data/snapshots/{SNAPSHOT}/USDJPY_1m_bid"
+#: 研究期間と確かめられない月のファイル（固定の規則では断れない）。
+FETCH_2024: Final = "2026-10-16/USDJPY/USDJPY_2024-01_m1.csv.gz"
 MARKET: Final = "data/raw/market/USDJPY_1h_merged.csv"
 SPREAD_SEALED: Final = f"data/spread_tables/{SPREAD}/sealed"
 TRACKED: Final = (
@@ -157,11 +159,17 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(cli, "tracked_files", lambda repo: frozenset({*TRACKED, *made.committed}))
     monkeypatch.setattr(cli, "load_sealed_mount", lambda repo: made.mount)
     monkeypatch.setattr(cli, "committed_file", lambda repo, name: made.committed.get(name))
-    # 本物の設定の断りの行を、人工の場所に読み替えて置く。
-    text = (REPO_ROOT / ".claude/settings.json").read_text(encoding="utf-8")
-    text = text.replace("//Users/sanchez/Desktop/Odyssey-TradingResearch", f"/{made.repo}")
-    _put(made.repo, ".claude/settings.json", text.replace("//Users/sanchez", f"/{made.home}"))
+    _write_settings(made, f"data/raw/oanda_mt5/{FETCH_2024}", "data/new_store/**")
     return made
+
+
+def _write_settings(world: _World, *more: str) -> None:
+    """本物の設定の断りの行を、人工の場所に読み替えて置く（`more` は、足す断りの場所）。"""
+    text = (REPO_ROOT / ".claude/settings.json").read_text(encoding="utf-8")
+    text = text.replace("//Users/sanchez/Desktop/Odyssey-TradingResearch", f"/{world.repo}")
+    payload = json.loads(text.replace("//Users/sanchez", f"/{world.home}"))
+    payload["permissions"]["deny"] += [f"Read(/{world.repo}/{name})" for name in more]
+    _put(world.repo, ".claude/settings.json", json.dumps(payload))
 
 
 # --- (a) 一覧 --------------------------------------------------------------------------------
@@ -179,6 +187,7 @@ def _listed(world: _World, tmp_path: Path) -> dict[str, Any]:
 def test_everything_that_is_not_confirmed_goes_into_the_image(
     world: _World, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    _write_settings(world)
     before = world.tree()
     assert world.run("list") == 1  # Claude に読ませない設定に無い物がある
     payload = _listed(world, tmp_path)
@@ -352,6 +361,26 @@ def test_a_file_lost_from_the_image_is_noticed(world: _World) -> None:
 def test_a_link_inside_a_source_stops_the_copy(world: _World) -> None:
     (world.repo / "data/raw/oanda/USDJPY/link.csv").symlink_to(world.repo / MARKET)
     assert world.run("copy") == 2
+
+
+def test_nothing_is_copied_while_claude_could_read_the_original(
+    world: _World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """読ませない設定に無い物が 1 つでもあれば、何も写さずに、名前と次にすることを出す。"""
+    _write_settings(world, "data/new_store/**")
+    before = world.tree()
+    assert world.run("copy") == 2
+    printed = capsys.readouterr()
+    assert f"data/raw/oanda_mt5/{FETCH_2024}" in printed.err and "data/new_store" not in printed.err
+    assert "何も写していない" in printed.err and "行を足す PR を先に入れる" in printed.err
+    assert list(world.mount.iterdir()) == [] and world.tree() == before
+    # 設定を読めなければ、断られているとは見なさない。
+    (world.repo / ".claude/settings.json").unlink()
+    assert world.run("copy") == 2
+    assert list(world.mount.iterdir()) == []
+    # 行を足せば写せる。
+    _write_settings(world, "data/new_store/**", f"data/raw/oanda_mt5/{FETCH_2024}")
+    assert world.run("copy") == 0
 
 
 # --- (d) S3 との照合 --------------------------------------------------------------------------
@@ -821,7 +850,7 @@ def test_the_status_names_what_is_left_outside_and_broken_links(
 
 #: 固定の規則で書けないので、設定では断れない物（D71 第7.4節の 78 に書いてある）。
 NOT_DENIED: Final = {
-    "data/raw/oanda_mt5/2026-10-16/USDJPY/USDJPY_2024-01_m1.csv.gz",
+    f"data/raw/oanda_mt5/{FETCH_2024}",
     "data/new_store",
 }
 
@@ -842,8 +871,10 @@ def test_what_the_tool_puts_into_the_image_is_what_claude_cannot_read(
         "data/raw/histdata/USDJPY/one.csv",
         "data/raw/market/notes.txt",
         f"data/snapshots/_pending/{SNAPSHOT}/USDJPY_1m_bid/FORWARD_HOLDOUT/w/bars.parquet",
+        "data/raw/oanda_mt5/2026-10-16/fetch_log.jsonl",
     ):
         _put(world.repo, name)
+    _write_settings(world)
     assert set(_listed(world, tmp_path)["readable_by_claude"]) == NOT_DENIED
     for name in NOT_DENIED:
         path = world.repo / name
@@ -866,6 +897,7 @@ def test_what_the_tool_puts_into_the_image_is_what_claude_cannot_read(
                 "data/raw/histdata/USDJPY/x.csv",
                 MARKET,
                 "data/raw/oanda_mt5_probe/2026-10-15/x.json",
+                "data/raw/oanda_mt5/2026-10-16/fetch_log.jsonl",
                 f"{SERIES}/HOLDOUT_SINCE_2024/20300107T0000Z/bars.parquet",
                 f"{SERIES}/FORWARD_HOLDOUT/20300107T0000Z/bars.parquet",
                 f"{SERIES}/LEGACY_HOLDOUT/bars.parquet",
@@ -880,5 +912,9 @@ def test_what_the_tool_puts_into_the_image_is_what_claude_cannot_read(
 def test_claude_is_denied_the_sealed_places(path: str) -> None:
     rules = load_deny_rules(REPO_ROOT)
     assert rules.covers(Path(path)), path
-    research = f"/Users/sanchez/Desktop/Odyssey-TradingResearch/{SERIES}/RESEARCH_HISTORY/x"
-    assert not rules.covers(Path(research))
+    for research in (
+        f"{SERIES}/RESEARCH_HISTORY/x",
+        "data/raw/oanda_mt5/2026-10-16/manifest.json",
+        "data/raw/oanda_mt5/2026-10-16/USDJPY/USDJPY_2023-12_m1.csv.gz",
+    ):
+        assert not rules.covers(Path("/Users/sanchez/Desktop/Odyssey-TradingResearch", research))

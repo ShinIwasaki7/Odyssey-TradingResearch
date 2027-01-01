@@ -5,7 +5,8 @@
 
 - `list`: イメージに入れる物・残す物・止める物の一覧を出す。
 - `commands`: イメージを作る・開く・閉じる命令を出す（ツールは実行しない）。
-- `copy`: 開いたイメージへ写し、SHA-256 で照合する。元は消さない。
+- `copy`: 開いたイメージへ写し、SHA-256 で照合する。元は消さない。止める物か、Claude に読ませない
+  設定に無い物が 1 つでもあれば、何も写さずに止まる。
 - `verify`: イメージの中の全部のファイルを読み直し、イメージの中の一覧と比べる。
 - `s3-commands`: S3 の `sealed/` の一覧を保存する命令を出す（ツールは AWS を呼ばない）。
 - `compare-s3`: 保存した一覧と移行の一覧を、手元と比べ、S3 にしか無い物を出す。
@@ -162,6 +163,11 @@ def _copy(args: argparse.Namespace, reader: ImageReader) -> int:
     if plan.stops:
         _print_stops(plan)
         raise SealedImageError("止める物があるので、何も写していない")
+    if readable := _readable_by_claude(plan, args):
+        raise SealedImageError(
+            "Claude に読ませない設定に無い物があるので、何も写していない。.claude/settings.json の"
+            "断りに行を足す PR を先に入れる:\n  " + "\n  ".join(readable)
+        )
     record = copy_units(plan.units, mount=mount, repo=args.repo_root, home=args.home, say=print)
     print(f"イメージの中: {len(record.files)} ファイル、{_size(sum(i.size for i in record.files))}")
     print("元のファイルは消していない。")
