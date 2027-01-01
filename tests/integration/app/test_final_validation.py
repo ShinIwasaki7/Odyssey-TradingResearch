@@ -617,6 +617,82 @@ def test_r4b_12_close_failed_without_the_permit_copy_takes_t_fix_from_the_fixati
     assert any("origin の候補の固定の記録から補った" in line for line in closed.lines)
 
 
+# --- 封印の足のファイルの有無（D71 第3.12節の 4、ADR-0051 第5項の 4） --------------------
+
+
+def _sealed_folders(ws: FinalWorkspace) -> list[Path]:
+    """封印の区分のフォルダ（`<snapshot>/<系列>/<区分>`）。"""
+    return sorted(
+        path
+        for path in ws.snapshots.glob("*/*/*")
+        if path.name in {"HOLDOUT_SINCE_2024", "FORWARD_HOLDOUT"}
+    )
+
+
+def _link_into(ws: FinalWorkspace, image: Path) -> None:
+    for folder in _sealed_folders(ws):
+        target = image / folder.relative_to(ws.repo)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        folder.rename(target)
+        folder.symlink_to(target, target_is_directory=True)
+
+
+@pytest.mark.parametrize("mode", [FinalMode.APPLY, FinalMode.DRY_RUN])
+def test_a_closed_disk_image_stops_before_the_consumption_and_opening_it_is_enough(
+    ws: FinalWorkspace, tmp_path: Path, mode: FinalMode
+) -> None:
+    """リンクの先が無ければ、何も書かずに終了コード 7 で断る。開き直せば、同じ命令で進む。"""
+    image, closed = tmp_path / "image", tmp_path / "closed"
+    _link_into(ws, image)
+    image.rename(closed)
+    before, head = _snapshot(ws), _head(ws)
+    runner = FakeRunner(research=ws.research)
+    outcome = _run(ws, runner, mode=mode)
+    assert (outcome.exit_code, outcome.reason) == (
+        EXIT_REFUSED,
+        FinalReason.DATA_CAPABILITY_NOT_MET,
+    )
+    assert "open the image" in outcome.detail
+    # どのファイルが無いか・いくつ無いかを書かない。
+    assert "2024" not in outcome.detail and "USDJPY" not in outcome.detail
+    assert runner.calls == ["prepare"]
+    assert _snapshot(ws) == before and _head(ws) == head and _rows(ws) == []
+    assert not _final(ws).exists()
+    closed.rename(image)
+    assert _run(ws, mode=mode).exit_code == EXIT_OK
+
+
+@pytest.mark.parametrize("damage", ["missing", "empty", "folder"])
+def test_one_unusable_sealed_price_file_stops_before_the_consumption(
+    ws: FinalWorkspace, damage: str
+) -> None:
+    (first, *_rest) = sorted(_sealed_folders(ws)[0].rglob("bars.parquet"))
+    first.unlink()
+    if damage == "empty":
+        first.write_bytes(b"")
+    elif damage == "folder":
+        first.mkdir()
+    before = _snapshot(ws)
+    outcome = _run(ws)
+    assert (outcome.exit_code, outcome.reason) == (
+        EXIT_REFUSED,
+        FinalReason.DATA_CAPABILITY_NOT_MET,
+    )
+    assert _snapshot(ws) == before and _rows(ws) == []
+
+
+def test_a_resume_with_a_closed_disk_image_is_refused_and_can_be_repeated(
+    ws: FinalWorkspace, tmp_path: Path
+) -> None:
+    _failed_once(ws)
+    image, closed = tmp_path / "image", tmp_path / "closed"
+    _link_into(ws, image)
+    image.rename(closed)
+    _refused_resume(ws)
+    closed.rename(image)
+    assert _run(ws, mode=FinalMode.RESUME).exit_code == EXIT_OK
+
+
 # --- 24: やり直しの条件（仮置き R2-21〜R2-25） -------------------------------------------------
 
 

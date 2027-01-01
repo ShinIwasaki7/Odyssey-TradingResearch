@@ -362,6 +362,27 @@ def test_the_usdjpy_path_runs_from_fetch_to_an_approved_sealed_snapshot(
     assert PRICE not in (final / "integrity_report.json").read_text(encoding="utf-8")
 
 
+def test_the_acceptance_reads_the_raw_files_through_a_link_into_the_disk_image(
+    tmp_path: Path,
+) -> None:
+    """封印の取得の原ファイルの保存先が、イメージの中を指すリンクでも受け入れられる（D71 第3.12節の
+    3）。イメージが閉じていれば、何も作らずに止まる。"""
+    repo = _repo(tmp_path)
+    image = tmp_path / "image"
+    target = image / "data/raw/oanda_mt5_sealed"
+    target.mkdir(parents=True)
+    (repo / "data/raw").mkdir(parents=True, exist_ok=True)
+    (repo / "data/raw/oanda_mt5_sealed").symlink_to(target, target_is_directory=True)
+    copy = _fetch(repo, tmp_path)
+    assert (target / FETCH_DATE / "manifest.json").is_file()
+    image.rename(tmp_path / "closed")
+    assert _accept(repo, copy) != 0
+    assert _pending(repo) == []
+    (tmp_path / "closed").rename(image)
+    assert _accept(repo, copy) == 0
+    assert len(_pending(repo)) == 1
+
+
 def test_without_an_approved_definition_nothing_is_read_or_written(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     copy = _fetch(repo, tmp_path)

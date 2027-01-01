@@ -1,0 +1,194 @@
+"""リポジトリの中のパスを、イメージの中を指すシンボリックリンクにする（D71 第3.12節の 3・4）。
+
+- `make_links`: 元の場所に何も無いときに、リンクを張る（引っ越しの後）。何も消さない。
+- `removal_list`・`replace_with_link`: 新しく受け入れた封印の物の元を消して、リンクに置き換える。
+  **消すのは、人間が一覧を見て、承認の入力をした後だけ**（ADR-0051 第2項の 4）。
+- `link_problem`: 今あるリンクが、イメージの中の正しい場所を指しているか。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Final
+
+from tools.ops.sealed_image.copying import (
+    FileEntry,
+    ImageRecord,
+    file_sha256,
+    inside,
+    unit_files,
+)
+from tools.ops.sealed_image.places import IGNORED_NAMES, SealedImageError, Unit, local_path
+
+__all__ = ["RemovalList", "link_problem", "make_links", "removal_list", "replace_with_link"]
+
+#: 承認の入力で打つ文字数（一覧のハッシュ値の先頭）。
+_APPROVAL_LENGTH: Final = 12
+
+
+def _require_target(mount: Path, unit: Unit) -> Path:
+    """リンクの先（イメージの中の、リンクでないフォルダ。違えば止める）。"""
+    target = inside(mount, unit.name)
+    if not target.is_dir() or target.resolve() != mount.resolve().joinpath(*Path(unit.name).parts):
+        raise SealedImageError(f"リンクの先が、イメージの中のフォルダでない: {target}")
+    return target
+
+
+def link_problem(place: Path, mount: Path, name: str) -> str | None:
+    """`place` が、イメージの中の `name` を指すリンクか（違えば理由。先の有無は見ない）。"""
+    if not place.is_symlink():
+        return "リンクでない"
+    if Path(os.readlink(place)) != inside(mount, name):
+        return "イメージの中の、同じ名前の場所を指していない"
+    return None
+
+
+def make_links(
+    units: Sequence[Unit], *, mount: Path, repo: Path, home: Path
+) -> tuple[list[str], list[str]]:
+    """リンクを張る（張った物, もう張ってあった物）。
+
+    1 つでも張れない物があれば、何も張らずに止める。
+    """
+    wanted: list[tuple[str, Path, Path]] = []
+    present: list[str] = []
+    problems: list[str] = []
+    for unit in units:
+        if not unit.linked:
+            continue
+        target = _require_target(mount, unit)
+        place = local_path(unit.name, repo=repo, home=home)
+        base = home if unit.name.startswith("home/") else repo
+        if linked := _linked_parent(place, base):
+            problems.append(f"{unit.name}: 途中のフォルダがリンク（{linked}）")
+        elif not os.path.lexists(place):
+            wanted.append((unit.name, place, target))
+        elif place.is_symlink():
+            problem = link_problem(place, mount, unit.name)
+            if problem is None:
+                present.append(unit.name)
+            else:
+                problems.append(f"{unit.name}: {problem}")
+        else:
+            problems.append(f"{unit.name}: 実体がある（消さない。replace で人間が置き換える）")
+    if problems:
+        raise SealedImageError("リンクを張れない（何も変えていない）:\n  " + "\n  ".join(problems))
+    for _name, place, target in wanted:
+        place.parent.mkdir(parents=True, exist_ok=True)
+        place.symlink_to(target, target_is_directory=True)
+    return [name for name, _place, _target in wanted], present
+
+
+def _linked_parent(place: Path, base: Path) -> Path | None:
+    current = base
+    for part in place.relative_to(base).parts[:-1]:
+        current = current / part
+        if current.is_symlink():
+            return current
+    return None
+
+
+@dataclass(frozen=True, slots=True)
+class RemovalList:
+    """消してリンクに置き換える元の一覧（イメージの中の物と SHA-256 が同じと確かめた物だけ）。"""
+
+    units: tuple[Unit, ...]
+    files: tuple[FileEntry, ...]
+
+    @property
+    def approval(self) -> str:
+        """承認の入力で打つ文字（一覧が変われば変わる）。"""
+        text = "".join(f"{item.name}\t{item.size}\t{item.sha256}\n" for item in self.files)
+        names = "".join(f"{unit.name}\n" for unit in self.units)
+        return hashlib.sha256((names + text).encode("utf-8")).hexdigest()[:_APPROVAL_LENGTH]
+
+
+def removal_list(
+    names: Sequence[str], record: ImageRecord, *, mount: Path, repo: Path, home: Path
+) -> RemovalList:
+    """人間が名前で指したまとまりの、消す元の一覧を作る（何も消さない）。
+
+    元のファイルとイメージの中のファイルを両方読み直し、どちらも一覧の SHA-256 と同じであることを
+    確かめる。元にだけあるファイルが 1 つでもあれば止める。
+    """
+    known = {unit.name: unit for unit in record.units}
+    units: list[Unit] = []
+    files: list[FileEntry] = []
+    for name in dict.fromkeys(names):
+        unit = known.get(name)
+        if unit is None:
+            raise SealedImageError(f"イメージの一覧に無い（先に copy を実行する）: {name}")
+        if not unit.linked:
+            raise SealedImageError(f"リンクにしない物は、このツールでは消さない: {name}")
+        _require_target(mount, unit)
+        place = local_path(name, repo=repo, home=home)
+        if place.is_symlink() or not place.is_dir():
+            raise SealedImageError(f"元が、実体のフォルダでない: {place}")
+        recorded = {item.name: item for item in record.files_of(unit)}
+        for file, path in unit_files(place, unit).items():
+            entry = recorded.get(file)
+            if entry is None:
+                raise SealedImageError(f"イメージに無いファイルが元にある: {file}")
+            _require_same(entry, path, inside(mount, file))
+            files.append(entry)
+        units.append(unit)
+    return RemovalList(units=tuple(units), files=tuple(sorted(files)))
+
+
+def _require_same(entry: FileEntry, source: Path, copy: Path) -> None:
+    wanted = (entry.size, entry.sha256)
+    if file_sha256(copy) != wanted:
+        raise SealedImageError(f"イメージの中の物が一覧と合わない: {entry.name}")
+    if file_sha256(source) != wanted:
+        raise SealedImageError(f"元がイメージの中の物と合わない: {entry.name}")
+
+
+def replace_with_link(
+    removal: RemovalList,
+    *,
+    mount: Path,
+    repo: Path,
+    home: Path,
+    ask: Callable[[str], str],
+    interactive: bool,
+) -> bool:
+    """人間の承認の入力の後に、元を消してリンクに置き換える。
+
+    承認が無ければ、何も消さずに `False`。端末からの入力でなければ受け付けない（プログラムや
+    エージェントが承認しないため）。1 つずつ、消す直前にもう一度 SHA-256 を照合する。途中で
+    止まったら、残りは消さない。同じ命令をもう一度実行すると、残りの一覧を出して続きから行う。
+    """
+    if not interactive:
+        raise SealedImageError("承認の入力は、人間が端末で行う（端末でないので、何も消していない）")
+    typed = ask(f"上の元を消してリンクに置き換えるなら、{removal.approval} と打つ: ")
+    if typed.strip() != removal.approval:
+        return False
+    for unit in removal.units:
+        target = _require_target(mount, unit)
+        place = local_path(unit.name, repo=repo, home=home)
+        listed = {
+            item.name: item for item in removal.files if item.name.startswith(f"{unit.name}/")
+        }
+        present = unit_files(place, unit)
+        if set(present) != set(listed):
+            raise SealedImageError(f"一覧を見せた後に、元のファイルが変わった: {unit.name}")
+        for name, path in present.items():
+            _require_same(listed[name], path, inside(mount, name))
+            path.unlink()
+        _remove_empty(place)
+        place.symlink_to(target, target_is_directory=True)
+    return True
+
+
+def _remove_empty(folder: Path) -> None:
+    """空になったフォルダを消す（macOS の表示の記録だけは一緒に消す。ほかの物があれば失敗する）。"""
+    for current, _folders, names in os.walk(folder, topdown=False, followlinks=False):
+        here = Path(current)
+        for name in names:
+            if name in IGNORED_NAMES:
+                (here / name).unlink()
+        here.rmdir()

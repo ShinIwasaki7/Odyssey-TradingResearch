@@ -1,7 +1,8 @@
 """最終検証の受入テストの人工の作業場（D09 §9.10.11。人工データだけ）。
 
-- **封印の snapshot**: OANDA MT5 の経路の形の manifest だけを人工に作る（足のファイルは書かない。
-  段 1〜段 4 は partition の足を読まない。段 5 の run は人工の `FinalRunner` が受け持つ）。
+- **封印の snapshot**: OANDA MT5 の経路の形の manifest だけを人工に作る（足は書かず、足のファイルの
+  場所には、足でない短い文を置く。段 1〜段 4 はファイルの有無だけを見て、partition の足を読まない。
+  段 5 の run は人工の `FinalRunner` が受け持つ）。
   partition の期間は取引週（ADR-0038 第2項）、区分は人工の取得の開始時点で 2 つに分かれる。
   人工データの封印の partition は D09 §9.8（D08 §9.5 の例外。D09 §16.4 の 7 で 2 つの封印の区分にも
   当てる）。
@@ -236,6 +237,11 @@ def write_snapshot(
     (snapshots_root / snapshot_id).mkdir(parents=True, exist_ok=True)
     store.write_integrity_report(snapshot_id, chosen)
     store.write_manifest(snapshot_id, manifest)
+    # 封印の足のファイルは、有無だけを見る検査（D71 第3.12節の 4）のための、足でない中身で置く。
+    for record in manifest.partitions:
+        bars = store.partition_file(snapshot_id, record.partition_id)
+        bars.parent.mkdir(parents=True, exist_ok=True)
+        bars.write_bytes(b"artificial placeholder, not bars")
     return snapshot_id
 
 

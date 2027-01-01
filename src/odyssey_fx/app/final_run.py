@@ -59,6 +59,7 @@ from odyssey_fx.app.composition import (
 from odyssey_fx.app.config.calendars import load_calendar
 from odyssey_fx.app.config.experiment_v2 import TEXT_ROLES, ExperimentV2, experiment_v2_from_texts
 from odyssey_fx.app.config.loader import ConfigError
+from odyssey_fx.app.config.sealed_image import SEALED_IMAGE_PATH, load_sealed_mount
 from odyssey_fx.app.config.swap_successor import SEALED_SUCCESSOR_PATH, load_sealed_successor
 from odyssey_fx.app.config.time_rules import load_approved_tables, require_approved
 from odyssey_fx.app.conversion import (
@@ -296,6 +297,8 @@ class RecordedFinalRunner:
         self._records: dict[Path, _Record] = {}
         self._compiled: dict[tuple[Path, int], CompiledStrategy] = {}
         self._planned: dict[Variant, _Planned] = {}
+        #: 暗号化したディスクイメージの開く場所（計画の段で確かめた値。D71-8 = A）。
+        self._image_mount: Path | None = None
 
     def _main(self) -> GitHoldoutAccessLog:
         """main（origin の既定ブランチ）を読む口。渡されていなければ作り、取得してから返す。"""
@@ -646,12 +649,36 @@ class RecordedFinalRunner:
         research = load_spread_table(self._spread_tables_root, found.ref)
         if isinstance(research, SpreadTableUnavailable):
             return spread_refusal(SpreadStop(SpreadStopKind.FILES, research.cause))
+        mount = self._confirmed_mount()
+        if isinstance(mount, SpreadStop):
+            return spread_refusal(mount)
+        self._image_mount = mount
         problem = series_files_problem(
-            self._spread_tables_root / found.ref.version_id, found.part, weeks
+            self._spread_tables_root / found.ref.version_id, found.part, weeks, image_mount=mount
         )
         if problem is not None:
             return spread_refusal(SpreadStop(SpreadStopKind.FILES, problem))
         return found.ref
+
+    def _confirmed_mount(self) -> Path | None | SpreadStop:
+        """暗号化したディスクイメージの開く場所（D71-8 = A。決まっていなければ `None`）。
+
+        リンクを通す場所を決める設定なので、指し示しのファイルと同じに、main と 1 字も違わないことを
+        確かめてから使う。
+        """
+        try:
+            mount = load_sealed_mount(self._repo_root)
+        except ConfigError as error:
+            return SpreadStop(
+                SpreadStopKind.FILES, f"ディスクイメージの開く場所の設定が読めない: {error}"
+            )
+        if mount is not None and not same_as_main(
+            self._main(), SEALED_IMAGE_PATH, self._repo_root / SEALED_IMAGE_PATH
+        ):
+            return SpreadStop(
+                SpreadStopKind.FILES, "ディスクイメージの開く場所の設定のファイルが main と違う"
+            )
+        return mount
 
     def _swap_successor(
         self,
@@ -970,6 +997,7 @@ class RecordedFinalRunner:
             symbol=str(planned.config.execution_series.symbol),
             point=point,
             exclude=conversion_reads,
+            image_mount=self._image_mount,
         )
 
     def _swap_table(
