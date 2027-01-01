@@ -10,10 +10,12 @@ name: macOS arm64
 #
 # 落ちても、期待値を取り直さない。落ちたテストの名前を人間に知らせる（D71-1 の問い直しになる）。
 #
-# paths は、この 5 つのテストの結果を変えうるファイルだけを並べる。research/ と、定型 PR が足す
+# paths は、この 5 つのテストが読み込むファイルを並べる（src/、テスト、tools/ のうち import される物、
+# configs/ のうち開かれる物、依存の固定）。import の抜けは
+# tests/architecture/test_macos_arm64_workflow.py が見つける。research/ と、定型 PR が足す
 # configs/experiments/・configs/strategies/ のファイルは入れない。Voyager Research Engine は、必須でない
-# 検査の落ちと待ちも定型 PR の合否に数えるので、定型 PR では起動させない
-# （tests/architecture/test_macos_arm64_workflow.py が確かめる）。
+# 検査でも、落ちると定型 PR の merge を頼まず、CI の落ちとして扱う（待ちと実行中は数えない）。だから
+# 定型 PR では起動させない（同じテストが確かめる）。
 on:
   push:
     branches: [main]
@@ -24,10 +26,20 @@ on:
       - pyproject.toml
       - uv.lock
       - src/**
+      - tests/__init__.py
       - tests/conftest.py
       - tests/fixtures/**
       - tests/golden/**
       - tests/integration/app/**
+      - tools/__init__.py
+      - tools/ci/**
+      - tools/ops/__init__.py
+      - tools/ops/research_runner/__init__.py
+      - tools/ops/research_runner/reasons.py
+      - tools/ops/research_runner/state.py
+      - tools/ops/swap_discrepancy/__init__.py
+      - tools/ops/swap_discrepancy/helpers.py
+      - tools/ops/swap_ingest/**
       - configs/calendars/**
       - configs/datasources/**
       - configs/policies/**
@@ -79,6 +91,6 @@ jobs:
       - name: Python is arm64
         run: uv run --frozen python -c "import platform; m = platform.machine(); print(m, platform.python_version()); raise SystemExit(m != 'arm64')"
 
-      # 5 つの並びは、AWS の計算機での確かめ（tools/cloud/aws/odyssey_foundation.yaml の selfcheck）と同じ。
+      # 5 つの並びは、AWS の計算機での検証（tools/cloud/aws/odyssey_foundation.yaml の selfcheck）と同じ。
       - name: pytest
         run: uv run --frozen pytest -q tests/integration/app/test_mt5_run_identity.py tests/integration/app/test_artifact_tree_identity.py tests/integration/app/test_search_artifact_identity.py tests/integration/app/test_search_artifact_identity_trending.py tests/golden
