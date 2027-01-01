@@ -260,6 +260,7 @@ from tools.ops.research_runner.ledger_rows import (
     finished_verdict,
     has_candidate_row,
     has_consumption_row,
+    review_proceeded,
     review_result,
     review_row_count,
     screening_experiments,
@@ -429,6 +430,7 @@ from tools.ops.research_runner.state import (
     write_json,
 )
 from tools.ops.research_runner.storage import (
+    STORAGE_PATH,
     load_usage,
     measure,
     save_usage,
@@ -474,6 +476,8 @@ from tools.ops.research_runner.texts import (
     STAGE_NOTICE_INTRO,
     STAGE_NOTICE_TITLE,
     STOP_LABEL,
+    STORAGE_CONFIG_NOTICE_INTRO,
+    STORAGE_CONFIG_NOTICE_TITLE,
     STORAGE_NOTICE_INTRO,
     STORAGE_NOTICE_TITLE,
     STRAY_TITLE,
@@ -519,6 +523,7 @@ from tools.ops.research_runner.texts import (
     stall_lines,
     stall_question,
     storage_notice_line,
+    storage_timeout_line,
     stray_body,
     stray_line,
     weekly_body,
@@ -585,6 +590,8 @@ _LAUNCH_GIT: Final = "launch_git"
 _EXEC_SEND: Final = "exec_send"
 #: 研究が使うディスクの量の知らせの記録の名前（D70 §3.3）。
 _STORAGE_NOTICE: Final = "storage"
+#: 目安の設定の形が違う知らせの記録の名前（D70 の仮決定 26）。
+_STORAGE_CONFIG_NOTICE: Final = "storage_config"
 #: カードの段の外の PR（実行記録・発想役のカード）で、検査の再実行がツールの失敗で続いたとき、
 #: 「1 回やった」とみなすまでの歩の数（後片付けの PR の仮置き。カードの段の T4 と同じ「1 回やり
 #: 直して、2 回目で諦める」）。
@@ -3716,10 +3723,11 @@ class Runner:
             return False
         if all(place_done(card.checks, place) for place in places_of(card.version)):
             return True
-        if not self._tidy_target(card):
+        target = self._tidy_target(card)
+        if target is False:
             return True
-        if not self._settled(card):
-            return False  # 報告の PR の merge・止まりの解除の後に片づける
+        if target is None or not self._settled(card):
+            return False  # 審査台帳が読めた後・報告の PR の merge や止まりの解除の後に片づける
         return self._recorded_on_main(ctx, card) is False
 
     @staticmethod
@@ -9540,35 +9548,55 @@ class Runner:
         """経路 (1) の条件の (1)〜(3)（D32 §3.2、D70 §3.1）: 候補でない終わり（`_tidy_target`）・
         未解除の理由が 0 件で一巡の報告の PR が残っていない（`_settled`）・一巡の記録が main に
         入った（`_recorded_on_main`。PR がそもそも作られなかったカードは消さない）。"""
-        return (
+        if not (
             self._settled(card)
             and card.phase == CardPhase.C14.name
             and self._recorded_on_main(ctx, card) is True
-            and self._tidy_target(card)
-        )
+        ):
+            return False
+        target = self._tidy_target(card)
+        if target is None:
+            note = (
+                f"{card.card_id}: 審査台帳が無いか読めない行があり、候補でないことを確かめられない"
+                "ので、出力を消さずに待つ"
+            )
+            if note not in ctx.notes:
+                ctx.notes.append(note)
+        return target is True
 
-    def _tidy_target(self, card: CardState) -> bool:
+    def _tidy_target(self, card: CardState) -> bool | None:
         """候補でない終わりか（D70-1 = A）: 終わりの段に着いたカードのうち、採用審査が「進める」
         でないもの全部。比較の基準の試みは入らない。カードが C14 に入った後は変わらない。
 
         審査が台帳に「進める」の行を書いた後、結果を状態に写す前に人間がカードを終えると、状態には
-        結果が残らない。そのカードも候補として残す（審査台帳の行を見る）。"""
+        結果が残らない。そのカードも候補として残す（審査台帳の行を見る）。状態の結果が「進めない」で
+        ないのに審査台帳を読めなければ `None`（候補でないと確かめられない。消さずに待つ。
+        D70 §4.2、仮決定 22）。"""
         if (
             card.phase != CardPhase.C14.name
             or _is_baseline(card)
             or card.review not in _NOT_CANDIDATE
         ):
             return False
-        return card.review == "NOT_ADVANCE" or not self._proceeded_in_ledger(card)
+        if card.review == "NOT_ADVANCE":
+            return True
+        proceeded = self._proceeded_in_ledger(card)
+        return None if proceeded is None else not proceeded
 
-    def _proceeded_in_ledger(self, card: CardState) -> bool:
-        """審査台帳の、このカードのどれかの版の最新の行が「進める」か。"""
-        ledger = self._exec_file(REVIEW_LEDGER)
-        return any(
-            review_result(ledger, str(info["experiment_id"]), int(info.get("execution", 0)))
-            == "PROCEED"
-            for info in card.executions.values()
-            if info.get("experiment_id")
+    def _proceeded_in_ledger(self, card: CardState) -> bool | None:
+        """審査台帳の、このカードのどれかの版の最新の行が「進める」か。台帳のファイルが無い・
+        読めない・読めない行があるときは `None`。"""
+        try:
+            ledger = self._exec_file(REVIEW_LEDGER)
+        except OSError:
+            ledger = None
+        return review_proceeded(
+            ledger,
+            [
+                (str(info["experiment_id"]), int(info.get("execution", 0)))
+                for info in card.executions.values()
+                if info.get("experiment_id")
+            ],
         )
 
     @staticmethod
@@ -10003,21 +10031,53 @@ class Runner:
             (active if key in ongoing else others).update(ids or ())
         return active - others
 
+    def _storage_config_broken(self, ctx: _Context, view: RepoView, detail: str) -> None:
+        """目安の設定の形が違う: 測れないことを、答えを求めない知らせの issue に 1 行書く（同じ
+        中身の間は 1 回だけ。黙って知らせが止まらないように。D70 の仮決定 26。事前スクリーニングの
+        設定の前例 `_screening_config_broken` と同じ形）。研究は止めない。書けなければ次の 1 歩で
+        やり直す。"""
+        ctx.notes.append(f"研究が使うディスクの量を測れない: {detail}")
+        try:
+            self._notice_once(
+                name=_STORAGE_CONFIG_NOTICE,
+                title=STORAGE_CONFIG_NOTICE_TITLE,
+                intro=STORAGE_CONFIG_NOTICE_INTRO,
+                key=_sha(view.read(STORAGE_PATH) or b""),
+                line=f"- {detail}・{format_time(ctx.now)}",
+            )
+        except ToolFailure as exc:
+            ctx.notes.append(f"目安の設定の形の知らせを書けない（次の 1 歩でやり直す）: {exc}")
+
     def _storage_notices(self, ctx: _Context) -> None:
         """研究が使うディスクの量と版のディレクトリの数が目安を超えたら、答えを求めない知らせの
         issue に、項目ごとに 1 行書く（D70 §3.2 の 6・§3.3、仮決定 6）。止めない・消さない。
+        設定の形が違えば、測らずに、そのことを別の知らせの issue に書く（仮決定 26）。
 
         測るのは 1 日 1 回（日本時間の日付が変わった後の最初の 1 歩）。測った値を残すので、GitHub に
         書けなかった 1 歩の次は、測り直さずに書くだけをやり直す。測れなかった項目も 1 行書く
         （知らせが無いことを「超えていない」と読み違えないため）。目安の下に戻った項目は、次に
         超えたときにまた 1 行書く。"""
-        limits = storage_limits(self._view(ctx))
+        view = self._view(ctx)
+        try:
+            limits = storage_limits(view)
+        except ToolFailure as exc:
+            self._storage_config_broken(ctx, view, str(exc))
+            return
+        broken = self.paths.notices_dir / f"{_STORAGE_CONFIG_NOTICE}.json"
+        issue, written = self._notice_record(broken)
+        if written:  # 形が直った: また違ったら、新しく 1 行書く
+            write_json(broken, {"issue": issue, "written": []})
         if limits is None:
             return
         day = ctx.now.astimezone(JST).strftime("%Y-%m-%d")
         usage = load_usage(self.paths.storage_usage_path)
         if usage is None or usage.day != day:
-            usage = measure(self.paths.repo, day=day, active=self._active_runs(ctx))
+            usage = measure(
+                self.paths.repo,
+                day=day,
+                active=self._active_runs(ctx),
+                limit_seconds=limits.measure_seconds,
+            )
             save_usage(self.paths.storage_usage_path, usage)
         items: tuple[tuple[str, str, int | None, int, Callable[[int], str]], ...] = (
             ("total", "研究全体の大きさ", usage.total, limits.total, gb),
@@ -10038,7 +10098,18 @@ class Runner:
         )
         settled: set[str] = set()
         lines: list[tuple[str, str]] = []
+        late = [what for name, what, *_ in items if name in usage.timed_out]
+        if late:
+            # 時間切れは、測れなかった項目をまとめて 1 行（D70 の仮決定 27）。
+            line = storage_timeout_line(
+                what="・".join(late), seconds=limits.measure_seconds, at=format_time(ctx.now)
+            )
+            lines.append(("timeout", line))
+        else:
+            settled.add("timeout")
         for name, what, used, limit, show in items:
+            if name in usage.timed_out:
+                continue
             unread = f"{name}:unread"
             if used is not None:
                 settled.add(unread)
@@ -10339,8 +10410,14 @@ class Runner:
         if card.review == "ADVANCE":
             return "候補のカード（Voyager Research Engine は消さない）"
         if card.phase == CardPhase.C14.name:
-            if not self._tidy_target(card):
-                return "審査の結果を確かめられない終わり（Voyager Research Engine は消さない）"
+            target = self._tidy_target(card)
+            if target is None:
+                return "審査台帳を読めない（読めるまで Voyager Research Engine は消さない）"
+            if not target:
+                return (
+                    "審査台帳では候補か、審査の結果の値が読めない終わり"
+                    "（Voyager Research Engine は消さない）"
+                )
             if self._settled(card):
                 return (
                     "一巡の記録が main にあると確かめられない終わり"

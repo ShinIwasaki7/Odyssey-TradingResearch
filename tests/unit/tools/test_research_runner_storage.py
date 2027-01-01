@@ -25,7 +25,11 @@ from tools.ops.research_runner.storage import (
     save_usage,
     storage_limits,
 )
-from tools.ops.research_runner.texts import NOTICE_LABEL, STORAGE_NOTICE_TITLE
+from tools.ops.research_runner.texts import (
+    NOTICE_LABEL,
+    STORAGE_CONFIG_NOTICE_TITLE,
+    STORAGE_NOTICE_TITLE,
+)
 
 pytestmark = pytest.mark.repo_inputs(
     "docs/data/oanda_mt5_full_fetch_2026-10-16/",
@@ -35,7 +39,10 @@ pytestmark = pytest.mark.repo_inputs(
 
 GB = 1000**3
 REPO = Path(__file__).resolve().parents[3]
-CONFIG = b"schema_version: 1\ntotal_gb: 150\nrun_details_gb: 50\nversion_dirs: 4000\n"
+CONFIG = (
+    b"schema_version: 1\ntotal_gb: 150\nrun_details_gb: 50\n"
+    b"version_dirs: 4000\nmeasure_seconds: 120\n"
+)
 
 
 def _hex(seed: str) -> str:
@@ -52,22 +59,31 @@ def _put(path: Path, size: int = 1) -> Path:
 
 
 def test_the_shipped_settings_are_the_approved_values() -> None:
-    assert storage_limits(DirView(REPO)) == StorageLimits(150 * GB, 50 * GB, 4000)
+    assert storage_limits(DirView(REPO)) == StorageLimits(150 * GB, 50 * GB, 4000, 120)
 
 
 def test_without_the_file_there_are_no_limits(tmp_path: Path) -> None:
     assert storage_limits(DirView(tmp_path)) is None
 
 
+def _config(**changes: str | None) -> str:
+    """設定の人工の文（`None` の項目は書かない）。"""
+    names = ("total_gb", "run_details_gb", "version_dirs", "measure_seconds")
+    values = {"schema_version": "1", **dict.fromkeys(names, "1"), **changes}
+    return "".join(f"{key}: {value}\n" for key, value in values.items() if value is not None)
+
+
 @pytest.mark.parametrize(
     "text",
     [
         "schema_version: 1\n",
-        "schema_version: 2\ntotal_gb: 1\nrun_details_gb: 1\nversion_dirs: 1\n",
-        "schema_version: 1\ntotal_gb: 1\nrun_details_gb: 1\nversion_dirs: 1\nextra: 1\n",
-        "schema_version: 1\ntotal_gb: 0\nrun_details_gb: 1\nversion_dirs: 1\n",
-        "schema_version: 1\ntotal_gb: true\nrun_details_gb: 1\nversion_dirs: 1\n",
-        "schema_version: 1\ntotal_gb: 1.5\nrun_details_gb: 1\nversion_dirs: 1\n",
+        _config(schema_version="2"),
+        _config(extra="1"),
+        _config(measure_seconds=None),
+        _config(total_gb="0"),
+        _config(measure_seconds="0"),
+        _config(total_gb="true"),
+        _config(total_gb="1.5"),
         "- 1\n",
     ],
 )
@@ -100,7 +116,7 @@ def test_measure_separates_kept_runs_from_ongoing_ones(tmp_path: Path) -> None:
     _put(runs / "viewer" / "index.html", 600_000)
     for name in ("v1", "v2", "notes"):
         _put(runs / "experiments" / "c_one" / name / "record.json")
-    usage = measure(tmp_path, day="2026-11-24", active={_hex("active")})
+    usage = measure(tmp_path, day="2026-11-24", active={_hex("active")}, limit_seconds=60)
     assert usage.total is not None and usage.total >= 1_500_000
     assert usage.run_details is not None and 300_000 <= usage.run_details < 600_000
     assert usage.version_dirs == 2
@@ -113,11 +129,11 @@ def test_what_cannot_be_measured_is_none_not_small(
     _put(tmp_path / "elsewhere" / "experiments" / "c" / "v1" / "r.json")
     (tmp_path / "repo").mkdir()
     (tmp_path / "repo" / "runs").symlink_to(tmp_path / "elsewhere")
-    usage = measure(tmp_path / "repo", day="d", active=set())
+    usage = measure(tmp_path / "repo", day="d", active=set(), limit_seconds=60)
     assert usage == StorageUsage("d", None, None, None)
     plain = tmp_path / "plain"
     _put(plain / "runs" / _hex("a") / "t.bin")
-    assert measure(plain, day="d", active=None).run_details is None
+    assert measure(plain, day="d", active=None, limit_seconds=60).run_details is None
     original = os.listdir
 
     def refused(path: Path) -> list[str]:
@@ -126,18 +142,37 @@ def test_what_cannot_be_measured_is_none_not_small(
         return original(path)
 
     monkeypatch.setattr(os, "listdir", refused)
-    usage = measure(plain, day="d", active=set())
+    usage = measure(plain, day="d", active=set(), limit_seconds=60)
     assert usage.total is None and usage.run_details is None and usage.version_dirs == 0
+
+
+def test_measuring_stops_at_the_time_limit(tmp_path: Path) -> None:
+    """全部の項目を合わせて上限を超えたら、やめる。終わった項目の値は残り、終わらなかった項目は
+    小さい値ではなく「測れない（時間切れ）」になる。"""
+    _put(tmp_path / "runs" / "experiments" / "c" / "v1" / "r.json")
+    for number in range(50):
+        _put(tmp_path / "runs" / _hex("a") / f"{number}.bin")
+    ticks = {"now": 0.0}
+
+    def clock() -> float:
+        ticks["now"] += 1.0
+        return ticks["now"]
+
+    usage = measure(tmp_path, day="d", active=set(), limit_seconds=20, clock=clock)
+    assert usage == StorageUsage("d", None, None, 1, ("run_details", "total"))
+    assert ticks["now"] < 30  # 超えた後は、たどり続けない
 
 
 def test_a_broken_usage_file_is_measured_again(tmp_path: Path) -> None:
     path = tmp_path / "usage.json"
     assert load_usage(path) is None
-    for text in ("{", "[]", '{"day": "d"}', '{"day": "d", "total": "1"}'):
+    whole = '{"day": "d", "total": "1", "run_details": 1, "version_dirs": 1, "timed_out": []}'
+    for text in ("{", "[]", '{"day": "d"}', whole):
         path.write_text(text, encoding="utf-8")
         assert load_usage(path) is None
-    save_usage(path, StorageUsage("d", 1, None, 3))
-    assert load_usage(path) == StorageUsage("d", 1, None, 3)
+    usage = StorageUsage("d", None, None, 3, ("run_details", "total"))
+    save_usage(path, usage)
+    assert load_usage(path) == usage
 
 
 # --- 知らせ（1 歩を通す） -----------------------------------------------------------------------
@@ -156,7 +191,10 @@ def _measured(
     """測った値を、呼ばれた順に `values` に差し替える（最後の値をくり返す）。測った日を返す。"""
     days: list[str] = []
 
-    def fake(repo: Path, *, day: str, active: object) -> StorageUsage:
+    def fake(
+        repo: Path, *, day: str, active: object, limit_seconds: float, **_: object
+    ) -> StorageUsage:
+        assert limit_seconds == 120
         days.append(day)
         return StorageUsage(day, *values[min(len(days), len(values)) - 1])
 
@@ -164,8 +202,8 @@ def _measured(
     return days
 
 
-def _issues(rig: Rig) -> list[FakeIssue]:
-    return [issue for issue in rig.world.issues.values() if issue.title == STORAGE_NOTICE_TITLE]
+def _issues(rig: Rig, title: str = STORAGE_NOTICE_TITLE) -> list[FakeIssue]:
+    return [issue for issue in rig.world.issues.values() if issue.title == title]
 
 
 def _lines(issue: FakeIssue) -> list[str]:
@@ -246,6 +284,50 @@ def test_a_notice_that_could_not_be_written_is_retried_without_measuring(
     down["on"] = False
     rig.step()
     assert len(days) == 1 and len(_issues(rig)) == 1
+
+
+def test_a_time_out_is_one_line_and_is_told_once_while_it_lasts(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    late = ("run_details", "total")
+    values = iter([late, late, (), late])
+
+    def fake(repo: Path, *, day: str, **_: object) -> StorageUsage:
+        names = next(values)
+        value = None if names else 1
+        return StorageUsage(day, value, value, 1, names)
+
+    monkeypatch.setattr(runner_module, "measure", fake)
+    for expected in (1, 1, 1, 2):
+        rig.step(minutes=24 * 60)
+        (issue,) = _issues(rig)
+        assert len(_lines(issue)) == expected
+    assert _lines(issue)[0].startswith(
+        "- 研究全体の大きさ・残している run の詳細の大きさを測れなかった（時間切れ。上限 120 秒）・"
+    )
+    assert rig.state()["reasons"] == []
+
+
+def test_broken_settings_are_told_once_and_stop_nothing(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """設定の形が違うと、測らずに、答えの要らない知らせの issue に 1 行書く。同じ中身が続く間は 1 回
+    だけ。直れば次の 1 歩から測り、また違えば新しく 1 行書く。"""
+    days = _measured(monkeypatch, (1, 1, 1))
+    broken = CONFIG.replace(b"150", b"many")
+    rig.world.put_on_main({STORAGE_PATH: broken})
+    for _ in range(2):
+        rig.step()
+    (issue,) = _issues(rig, STORAGE_CONFIG_NOTICE_TITLE)
+    assert issue.label == NOTICE_LABEL and len(_lines(issue)) == 1
+    assert "total_gb が 1 以上の整数でない" in _lines(issue)[0]
+    assert days == [] and rig.state()["reasons"] == []
+    rig.world.put_on_main({STORAGE_PATH: CONFIG})
+    rig.step()
+    assert len(days) == 1
+    rig.world.put_on_main({STORAGE_PATH: broken})
+    rig.step()
+    assert len(_lines(issue)) == 2
 
 
 def test_without_settings_nothing_is_measured(

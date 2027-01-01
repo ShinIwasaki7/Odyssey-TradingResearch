@@ -11,7 +11,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -23,6 +23,7 @@ __all__ = [
     "has_consumption_row",
     "latest_verdicts",
     "lineage_of_execution",
+    "review_proceeded",
     "review_result",
     "review_row_count",
     "screening_experiments",
@@ -101,6 +102,40 @@ def review_result(
     """
     results = _review_results(data, experiment_id, execution)[after:]
     return results[-1] if results else None
+
+
+def review_proceeded(data: bytes | None, executions: Iterable[tuple[str, int]]) -> bool | None:
+    """審査台帳で、`executions`（実験の識別子と実行番号）のどれかの最新の行が「進める」か。
+
+    `None` は「決められない」: 台帳が無い・読めない（`data` が `None`）か、読めない行が 1 つでもある
+    （その行が、どの実行の最新の行かを確かめられない）。ほかの関数は読めない行を飛ばすが、終わった
+    カードの片づけは「行が無い」を消してよい根拠にするので、飛ばさない（D70 §4.2、仮決定 22）。
+    """
+    if data is None:
+        return None
+    if any(
+        review_result(data, experiment_id, execution) == "PROCEED"
+        for experiment_id, execution in executions
+    ):
+        return True
+    lines = [line for line in data.splitlines() if line.strip()]
+    return False if all(_readable_review(line) for line in lines) else None
+
+
+def _readable_review(line: bytes) -> bool:
+    """審査台帳の 1 行として、実験の識別子・実行番号・結果の語彙が読めるか。"""
+    try:
+        row = json.loads(line)
+    except (ValueError, RecursionError):
+        return False
+    if not isinstance(row, dict):
+        return False
+    body = _body(row)
+    return (
+        isinstance(body.get("experiment_id"), str)
+        and type(body.get("execution")) is int
+        and body.get("result") in REVIEW_RESULTS
+    )
 
 
 def finished_verdict(data: bytes | None, experiment_id: str, execution: int) -> str | None:

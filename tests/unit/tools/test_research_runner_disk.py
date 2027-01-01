@@ -22,6 +22,7 @@ import pytest
 from tests.fixtures.research_runner import START, FakeSystem, Rig, _Crash, _kill, make_rig
 from tools.ops.research_runner import runner as runner_module
 from tools.ops.research_runner.disk import file_digest, tree_size
+from tools.ops.research_runner.ledger_rows import review_proceeded
 from tools.ops.research_runner.ports import RunIdsUnreadable
 from tools.ops.research_runner.state import (
     CardState,
@@ -289,6 +290,82 @@ def _open_pr(rig: Rig) -> dict[str, Any]:
     return {"kind": "report", "number": number}
 
 
+def _review_ledger(rig: Rig) -> Path:
+    return rig.world.exec_dir / "research/adoption_reviews.jsonl"
+
+
+def _review_row(result: str, seed: str = "e") -> str:
+    """審査台帳の 1 行（人工。`{digest, entry, prev}` の形）。"""
+    entry = {"experiment_id": seed * 64, "execution": 1, "result": result}
+    return json.dumps({"digest": "0", "entry": entry, "prev": None}) + "\n"
+
+
+@pytest.mark.parametrize("review", [None, "DEFERRED"])
+@pytest.mark.parametrize("ledger", ["missing", "unreadable", "broken", "cut", "unknown_result"])
+def test_without_a_readable_review_ledger_the_card_waits(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, ledger: str, review: str | None
+) -> None:
+    """審査台帳のファイルが無い・読めない・壊れた行がある 1 歩では、候補でないことを確かめられない。
+    状態の結果が「進めない」でないカードは消さずに待ち、理由を 1 歩のログに書く。読めるようになった
+    後の 1 歩で消える。状態が「進めない」のカードは待たない（D70 §4.2、仮決定 22）。"""
+    executions = {"1": {"experiment_id": "e" * 64, "execution": 1}}
+    waiting = _card(HUMAN, EXP_H, 1, review=review, gate=False, repro=None, executions=executions)
+    decided = _card(AI, EXP_A, 1, repro=None)
+    _save(rig, waiting, decided)
+    _runs_of(rig, {(EXP_H, 1): (_hex("h"),), (EXP_A, 1): (_hex("a"),)})
+    path = _review_ledger(rig)
+    good = _review_row("DEFERRED")
+    original = Path.read_bytes
+
+    def refused(self: Path) -> bytes:
+        if self == path:
+            raise PermissionError("試験: 読めない")
+        return original(self)
+
+    if ledger == "missing":
+        path.unlink()
+    elif ledger == "broken":
+        _put(path, good + "{broken\n")
+    elif ledger == "cut":
+        _put(path, good + _review_row("PROCEED")[:-9])
+    elif ledger == "unknown_result":
+        _put(path, good + _review_row("SOMETHING_ELSE"))
+    runs = rig.world.repo / "runs"
+    runner, origin = rig.runner(), rig.world.main
+    store = StateStore(rig.paths.state_dir)
+    state = store.load_global()
+    assert state is not None
+    cards = {HUMAN: waiting, AI: decided}
+    with monkeypatch.context() as patch:
+        if ledger == "unreadable":
+            patch.setattr(Path, "read_bytes", refused)
+        for _ in range(2):  # 片づけの段だけを通す
+            ctx = runner_module._Context(state, cards, rig.clock.now(), origin)
+            runner._tidy(ctx)
+    assert (runs / _hex("h")).exists() and not (runs / _hex("a")).exists()
+    assert sum(f"{HUMAN}: 審査台帳が無いか" in note for note in ctx.notes) == 1
+    assert not waiting.checks.get("deleted_places") and not waiting.checks.get("kept_places")
+    _put(path, good)
+    runner._tidy(runner_module._Context(state, cards, rig.clock.now(), origin))
+    assert not (runs / _hex("h")).exists()
+
+
+def test_the_latest_readable_review_row_decides() -> None:
+    """最新の行が「進める」なら候補。古い「保留」の後の「進める」も、ほかのカードの壊れた行も、
+    見落とさない。別のカードの「進める」は数えない。"""
+    mine = [("e" * 64, 1)]
+
+    def read(*rows: str) -> bool | None:
+        return review_proceeded("".join(rows).encode(), mine)
+
+    assert read() is False
+    assert read(_review_row("DEFERRED"), _review_row("PROCEED")) is True
+    assert read(_review_row("PROCEED"), "{broken\n") is True
+    assert read(_review_row("DEFERRED"), _review_row("PROCEED", "f")) is False
+    assert read(_review_row("PROCEED", "f"), '{"entry": {"result": "PROCEED"}}\n') is None
+    assert read("[]\n") is None and review_proceeded(None, mine) is None
+
+
 #: 候補でない終わり方（D70 §2.2 の 2 の (1)(2)(3)。関門の合格・審査の結果・終わり方の識別子）。
 _ENDINGS: dict[str, tuple[bool, str | None, str]] = {
     "gate_failed": (False, None, "GATE_FAILED"),
@@ -347,8 +424,7 @@ def test_cards_that_are_not_finished_non_candidates_are_left_alone(rig: Rig, var
         review = variant
     elif variant == "proceed_row":
         fields["executions"] = {"2": {"experiment_id": "e" * 64, "execution": 1}}
-        row = {"experiment_id": "e" * 64, "execution": 1, "entry": {"result": "PROCEED"}}
-        _put(rig.world.exec_dir / "research/adoption_reviews.jsonl", json.dumps(row) + "\n")
+        _put(_review_ledger(rig), _review_row("PROCEED"))
     elif variant == "unknown_review":
         review = "SOMETHING_ELSE"
     elif variant == "reason":

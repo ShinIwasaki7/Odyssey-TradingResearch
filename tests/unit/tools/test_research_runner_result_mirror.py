@@ -916,6 +916,26 @@ def test_row5_every_ending_that_is_not_a_candidate_switches_after_its_cleanup(
     assert world.places.results_on_s3(MAC)
 
 
+def test_a_card_waiting_for_the_review_ledger_does_not_switch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """審査台帳が無くて片づけを待つカードは、切り替えも待つ（D70 の仮決定 22・23）。"""
+    world = _world(tmp_path, monkeypatch)
+    _save(world, _card(world, MAC, EXP, phase="C14", review=None, checks={}))
+    world.files(EXP, 1, RUNNING)
+    ledger = world.rig.world.exec_dir / "research/adoption_reviews.jsonl"
+    ledger.unlink()
+    runner = world.rig.runner()
+    card = StateStore(world.rig.paths.state_dir).load_card(MAC)
+    state = StateStore(world.rig.paths.state_dir).load_global()
+    assert state is not None
+    ctx = _Context(state, {MAC: card}, world.rig.clock.now(), world.rig.world.main)
+    assert not runner._switch_ready(ctx, card)
+    ledger.write_bytes(b"")
+    runner._tidy(ctx)
+    assert runner._switch_ready(ctx, card)
+
+
 def test_a_switched_card_without_its_local_copy_is_kept_not_marked_deleted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
