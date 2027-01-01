@@ -34,6 +34,8 @@ from tests.fixtures.research_runner import (
 )
 from tests.fixtures.research_store import BUCKET, MemoryS3, memory_store
 from tests.fixtures.runner_ci import review_ledger, trial_ledger
+from tools.cloud.compute_agent.reflect import Baseline as AgentBaseline
+from tools.cloud.compute_agent.reflect import _plan_payload, plan_ops
 from tools.ops.hypothesis_cards.generate import experiment_path
 from tools.ops.hypothesis_cards.repo import ToolFailure
 from tools.ops.research_runner.bundle import REVIEW_LEDGER
@@ -53,7 +55,7 @@ from tools.ops.research_runner.compute import (
 )
 from tools.ops.research_runner.repro import MANIFEST_FILE, OUTCOME_FILE
 from tools.ops.research_runner.runner import CloudPorts
-from tools.ops.research_runner.store import LocalStore, VersionStores
+from tools.ops.research_runner.store import LocalStore, VersionStores, sha256_hex
 
 pytestmark = pytest.mark.repo_inputs(
     "docs/data/oanda_mt5_full_fetch_2026-10-16/",
@@ -474,6 +476,180 @@ def test_a_lost_machine_after_the_start_row_is_a_run_failure(tmp_path: Path) -> 
     world.machines.gone(JOB)
     world.rig.step()
     assert "RUN_FAILED" in world.reasons()
+
+
+# --- 反映の計画があるまま計算機が消えた（D37 §5.3.3 の 2027-01-01 の注記） --------------------
+
+_RESULT: dict[str, Any] = {
+    "status": "ok",
+    "failures": [],
+    "exit_code": 0,
+    "timed_out": False,
+    "conflicts": [],
+}
+
+
+def _lose_with_plan(
+    world: AwsWorld,
+    job: str = JOB,
+    *,
+    version_dir: str = VERSION_DIR,
+    result: dict[str, Any] | None = _RESULT,
+    exit_code: int = 0,
+    applied: int | None = None,
+) -> list[str]:
+    """計算機の係が計画を書き、先頭の `applied` 個の操作（`None` はすべて）を済ませ、`done.json` を
+    書く前に消えた形を作る。計画の中身は計算機の係の関数で作る。計画の物の名前を返す。"""
+    prefix = f"{version_dir}/"
+    store = memory_store(world.client)
+    infos = [store.info(info.key) for info in store.list(version_dir)]
+    baseline = {
+        info.key.removeprefix(prefix): AgentBaseline(sha256=info.sha256 or "", etag=info.etag)
+        for info in infos
+        if info is not None
+    }
+    files = {
+        "started_at_utc.txt": b"2026-12-06T00:00:00Z\n",
+        "finished_at_utc.txt": b"2026-12-06T01:00:00Z\n",
+        "time.log": b"  1  maximum resident set size\n",
+        "exit_code.txt": f"{exit_code}\n".encode(),
+    }
+    if exit_code == 0:
+        files[MANIFEST_FILE] = NAME_ONLY
+        files[OUTCOME_FILE] = origin_outcome(world.rig.world.main)
+        files["search/ledger_execution.json"] = b'{"execution": 1}'
+    local = {name: entry.sha256 for name, entry in baseline.items()}
+    local |= {name: sha256_hex(data) for name, data in files.items()}
+    ops = plan_ops(local, baseline)
+    world.put(f"jobs/{job}/started.json", b"{}")
+    world.put(f"jobs/{job}/reflect_plan.json", _plan_payload(prefix, baseline, ops, result))
+    for op in ops[:applied]:
+        world.put(prefix + op.name, files[op.name])
+    world.ledger.data = trial_ledger(2)
+    world.machines.gone(job)
+    return [op.name for op in ops]
+
+
+def _version_objects(world: AwsWorld) -> dict[str, bytes]:
+    return {
+        key: data
+        for key, (data, _) in world.client.objects.items()
+        if key.startswith(f"{VERSION_DIR}/")
+    }
+
+
+def test_a_fully_reflected_run_without_a_done_mark_is_taken(tmp_path: Path) -> None:
+    """計画がすべて済んでいれば、反映し終わりとして結果を採る（計算し直さない）。"""
+    world = _aws_world(tmp_path)
+    _to_c4(world)
+    _lose_with_plan(world)
+    world.client.calls.clear()
+    world.rig.step()
+    job = world.job()
+    assert (job["state"], job["status"], job["exit_code"]) == ("J5", "ok", 0)
+    assert world.phase() in {"C6", "C7"}, world.rig.card(CARD_ID)["reasons"]
+    assert world.reasons() == []
+    assert world.rig.card(CARD_ID)["executions"]["1"]["execution"] == 1
+    assert len(world.machines.launched) == 1
+    # 照らしは読むだけで、計画は 1 回だけ読む。
+    plan_reads = [
+        kwargs["Key"]
+        for name, kwargs in world.client.calls
+        if name == "get_object" and kwargs["Key"].endswith("reflect_plan.json")
+    ]
+    assert plan_reads == [f"jobs/{JOB}/reflect_plan.json"]
+    written = [
+        k["Key"] for name, k in world.client.calls if name in {"put_object", "delete_object"}
+    ]
+    assert not any(key.startswith(f"{VERSION_DIR}/") for key in written)
+
+
+@pytest.mark.parametrize(
+    ("result", "exit_code", "said"),
+    [
+        ({**_RESULT, "exit_code": 6}, 6, "終了コード 6"),
+        ({**_RESULT, "exit_code": 124, "timed_out": True}, 124, "時間の上限で消した"),
+        (
+            {**_RESULT, "status": "failed", "failures": [{"kind": "incomplete_run"}]},
+            0,
+            "上げきれず",
+        ),
+        # 結果を決められない: 終了コード 0 が正本にあっても採らない。
+        (None, 0, "計画に仕事の結果が書かれていない"),
+        ({**_RESULT, "exit_code": None}, 0, "終了コードが無い"),
+        ({**_RESULT, "status": "partial"}, 0, "status が無いか知らない値"),
+    ],
+    ids=["exit", "timed_out", "failed", "no_result", "no_exit_code", "bad_status"],
+)
+def test_a_fully_reflected_run_that_failed_or_is_unclear_is_asked(
+    tmp_path: Path, result: dict[str, Any] | None, exit_code: int, said: str
+) -> None:
+    world = _aws_world(tmp_path)
+    _to_c4(world)
+    _lose_with_plan(world, result=result, exit_code=exit_code)
+    world.rig.step()
+    assert world.phase() == "C13" and world.reasons() == ["RUN_FAILED"]
+    assert said in world.rig.card(CARD_ID)["reasons"][0]["detail"]
+    assert world.job()["state"] == "J5" and len(world.machines.launched) == 1
+
+
+def test_a_fully_reflected_run_keeps_its_artifact_conflict(tmp_path: Path) -> None:
+    world = _aws_world(tmp_path)
+    _to_c4(world)
+    _lose_with_plan(world, result={**_RESULT, "conflicts": [{"kind": "RUN_ARTIFACT_CONFLICT"}]})
+    world.rig.step()
+    assert world.reasons() == ["RUN_ARTIFACT_CONFLICT"]
+
+
+@pytest.mark.parametrize("case", ["partial", "untouched", "conflict", "unreadable", "other_dir"])
+def test_a_partly_reflected_run_stops_without_touching_the_canonical_copy(
+    tmp_path: Path, case: str
+) -> None:
+    """計画が済みきっていなければ、正本を変えずに `VERSION_DIR_CONFLICT` で止めて知らせる。"""
+    world = _aws_world(tmp_path)
+    _to_c4(world)
+    _lose_with_plan(world, applied={"partial": 2, "untouched": 0}.get(case))
+    if case == "conflict":
+        world.put(f"{VERSION_DIR}/time.log", b"by someone else")
+    plan_key = f"jobs/{JOB}/reflect_plan.json"
+    if case == "unreadable":
+        world.put(plan_key, b"{}")
+    if case == "other_dir":
+        raw = world.client.objects[plan_key][0]
+        world.put(plan_key, raw.replace(b"/v1/", b"/v2/"))
+    before = _version_objects(world)
+    world.rig.step()
+    assert world.phase() == "C13" and world.reasons() == ["VERSION_DIR_CONFLICT"]
+    assert _version_objects(world) == before
+    shown = {
+        "partial": "照らし: 途中",
+        "untouched": "照らし: 手つかず",
+        "conflict": "照らし: 食い違い",
+    }.get(case, "反映の計画を読めない")
+    body = world.rig.world.issue_for("VERSION_DIR_CONFLICT").body
+    assert "done.json を書く前に消えた" in body and shown in body
+    assert world.job()["state"] == "J5" and len(world.machines.launched) == 1
+    # 開始の行は e9 と同じく実行記録の PR で git に入れる。
+    state = world.rig.state()
+    asked = any(item["purpose"] == "ledger" for item in world.rig.card(CARD_ID)["exec_requests"])
+    assert asked or state["exec_pr"] or state["exec_sending"]
+    world.rig.step(minutes=60)
+    assert world.reasons() == ["VERSION_DIR_CONFLICT"]  # 自動では外れない
+
+
+def test_an_unreachable_store_while_comparing_the_plan_changes_nothing(tmp_path: Path) -> None:
+    """照らしの途中で届かなければ、記録を変えずに次の 1 歩でやり直す。"""
+    world = _aws_world(tmp_path)
+    _to_c4(world)
+    world.put(f"jobs/{JOB}/started.json", b"{}")
+    world.rig.step()
+    _lose_with_plan(world)
+    world.client.fail("head_object", times=50)
+    world.rig.step()
+    assert world.job()["state"] == "J2" and world.reasons() == []
+    world.client.faults.clear()
+    world.rig.step()
+    assert world.job()["state"] == "J5" and world.phase() in {"C6", "C7"}
 
 
 def test_a_machine_never_ready_is_terminated_after_seventy_minutes(tmp_path: Path) -> None:
@@ -1058,6 +1234,25 @@ def test_a_review_with_an_unknown_exit_code_stops_without_an_automatic_retry(
     _done(world, job, 1)
     world.rig.step()
     assert world.reasons() == ["REVIEW_FAILED"] and _launched_jobs(world) == [job]
+
+
+@pytest.mark.parametrize("copied", [True, False], ids=["with_ledger_copy", "without_it"])
+def test_a_fully_reflected_review_needs_the_ledger_copy(tmp_path: Path, copied: bool) -> None:
+    """審査台帳の写しは版のディレクトリの反映の後に上がる。写しがあれば結果を採り、無ければ結果を
+    決められないので、採らずに止めて問う。"""
+    world, job = _review_world(tmp_path)
+    if copied:
+        world.put(f"jobs/{job}/adoption_reviews.jsonl", review_ledger(1))
+    _lose_with_plan(world, job, version_dir=f"runs/experiments/{EXPERIMENT}/v2")
+    world.rig.step()
+    assert world.job(job)["state"] == "J5" and _launched_jobs(world) == [job]
+    local = world.rig.world.exec_dir / REVIEW_LEDGER
+    if copied:
+        assert world.job(job)["status"] == "ok" and local.read_bytes() == review_ledger(1)
+        assert "REVIEW_FAILED" not in world.reasons()
+    else:
+        assert world.reasons() == ["REVIEW_FAILED"]
+        assert "審査台帳の写しが上がっていない" in world.rig.world.issue_for("REVIEW_FAILED").body
 
 
 def test_a_failed_review_keeps_its_ledger_rows_and_asks(tmp_path: Path) -> None:

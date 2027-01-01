@@ -62,6 +62,7 @@ import yaml
 from tools.cloud.compute_agent.job import (
     DONE_FILE,
     JOB_FILE,
+    REFLECT_PLAN_FILE,
     STARTED_FILE,
     BaselineSpec,
     JobSpec,
@@ -130,10 +131,12 @@ from tools.ops.research_runner.bundle import REVIEW_LEDGER as REVIEW_LEDGER
 from tools.ops.research_runner.bundle import TRIAL_LEDGER as TRIAL_LEDGER
 from tools.ops.research_runner.cloud import (
     DONE_STATUS_OK,
+    DONE_STATUS_UNKNOWN,
     LAUNCH_RETRY_LIMIT,
     LOST_GRACE,
     UNREACHABLE_LIMIT,
     CloudUnavailable,
+    DoneMarks,
     Effect,
     JobEvent,
     JobRecord,
@@ -146,6 +149,7 @@ from tools.ops.research_runner.cloud import (
     UnreachableClock,
     find_strays,
     job_id_for,
+    marks_of,
     month_of,
     month_spend,
     parse_done,
@@ -330,7 +334,14 @@ from tools.ops.research_runner.reasons import (
     reason,
     stall_variant,
 )
-from tools.ops.research_runner.reflect import NEVER_REFLECTED, VersionDirConflict, reflect_files
+from tools.ops.research_runner.reflect import (
+    NEVER_REFLECTED,
+    PlanProgress,
+    VersionDirConflict,
+    agent_plan,
+    plan_progress,
+    reflect_files,
+)
 from tools.ops.research_runner.repro import (
     MANIFEST_FILE,
     OLD_MISMATCH_DETAIL,
@@ -8772,7 +8783,7 @@ class Runner:
             return
         ctx.notes.append(f"{card.card_id}: 計算機を起こせない（次の 1 歩でやり直す）: {detail}")
 
-    def _cloud_observe(self, ctx: _Context, record: JobRecord) -> JobRecord:
+    def _cloud_observe(self, ctx: _Context, card: CardState, record: JobRecord) -> JobRecord:
         """J1・J2 の仕事の印と計算機の状態を読み、出来事を e4 → e5・e6 → e7 → e13 の順に当てる
         （D37 §5.8 の「1 歩で複数の印を見つけたとき」）。"""
         if record.state not in {JobState.J1.name, JobState.J2.name}:
@@ -8786,20 +8797,15 @@ class Runner:
         if done is not None:
             # 読む項目は `status`・`failures[].kind`・`exit_code`・`timed_out`・`conflicts[].kind`
             # だけ（D37 §5.2.1 の表）。`status` が `failed` なら終了コードが 0 でも失敗。
-            marks = parse_done(done, record.job_id)
-            record.status = marks.status
-            record.failures = list(marks.failures)
-            record.exit_code = marks.exit_code
-            record.timed_out = marks.timed_out
-            record.conflicts = list(marks.conflicts)
-            record.ended_at = format_time(ctx.now)
-            self._apply_job(ctx, record, JobEvent.E6 if record.timed_out else JobEvent.E5)
+            self._cloud_marks(ctx, record, parse_done(done, record.job_id))
             return record
         machines = self._cloud().machines.find(record.job_id)
         launched = parse_time(record.launched_at or record.created_at)
         alive = any(machine.alive for machine in machines) or (
             not machines and ctx.now - launched < LAUNCH_GRACE
         )
+        if not alive and self._cloud_lost_with_plan(ctx, card, record):
+            return record
         if not alive:
             record.ended_at = format_time(ctx.now)
             record.note = "計算機が消えた（done.json が無い）"
@@ -8816,6 +8822,74 @@ class Runner:
             )
             self._apply_job(ctx, record, JobEvent.E13)
         return record
+
+    def _cloud_marks(self, ctx: _Context, record: JobRecord, marks: DoneMarks) -> None:
+        """反映し終わった仕事の結果を記録に写す（e5・e6）。"""
+        record.status = marks.status
+        record.failures = list(marks.failures)
+        record.exit_code = marks.exit_code
+        record.timed_out = marks.timed_out
+        record.conflicts = list(marks.conflicts)
+        record.ended_at = format_time(ctx.now)
+        self._apply_job(ctx, record, JobEvent.E6 if record.timed_out else JobEvent.E5)
+
+    def _cloud_lost_with_plan(self, ctx: _Context, card: CardState, record: JobRecord) -> bool:
+        """`done.json` が無いまま消えた仕事の反映の計画を、正本の一覧と照らす（D37 §5.3.3 の
+        2027-01-01 の注記。人間の決定）。計画が無ければ何もせずに `False`（e7・e9 のまま）。
+
+        - すべて済み: 反映し終わりとして、計画に書いてある結果（`done.json` と同じ項目）を採る。
+          結果が計画に無い（前の計算機の係）・審査台帳の写しがまだ上がっていないときは、結果を
+          決められないので、採らずに `unknown` として止めて問う（run は `RUN_FAILED`、審査は
+          `REVIEW_FAILED`）。
+        - ほか（途中・手つかず・食い違い・計画を読めない）: 正本を変えずに `VERSION_DIR_CONFLICT`。
+
+        読むのは計画 1 つ・版のディレクトリの一覧と、記録から変わった物の付記だけ（計算機の係が
+        反映のときに読む物と同じ範囲）。再現とレポートの仕事は版のディレクトリに反映しないので
+        見ない。届かなければ `StoreUnavailable`（記録を変えずに次の 1 歩でやり直す）。
+        """
+        if record.kind not in {"run", "review"}:
+            return False
+        raw = self._remote().read(job_key(record.job_id, REFLECT_PLAN_FILE))
+        if raw is None:
+            return False
+        lost = "計算機が done.json を書く前に消えた"
+        target = self._cloud_version_dir(card, record.version)
+        try:
+            plan, result = agent_plan(raw)
+            if plan.prefix != target.prefix:
+                raise ValueError(f"版のディレクトリが違う: {plan.prefix}")
+        except ValueError as exc:
+            shown = f"反映の計画を読めない: {exc}"
+        else:
+            progress = plan_progress(target, plan)
+            if progress is PlanProgress.COMPLETE:
+                record.note = f"{lost}が、反映の計画はすべて済んでいた"
+                self._cloud_marks(ctx, record, self._planned_marks(record, result))
+                return True
+            shown = f"反映の計画と正本の一覧の照らし: {progress.value}"
+        record.note = f"{lost}。{shown}。正本は変えていない"
+        marks = DoneMarks(DONE_STATUS_UNKNOWN, (), None, False, ("VERSION_DIR_CONFLICT",))
+        self._cloud_marks(ctx, record, marks)
+        return True
+
+    def _planned_marks(self, record: JobRecord, result: Mapping[str, Any] | None) -> DoneMarks:
+        """反映がすべて済んでいた仕事の結果（決められなければ `unknown`。理由は記録の `note`）。"""
+        why = "計画に仕事の結果が書かれていない"
+        if result is not None:
+            try:
+                marks = marks_of(result, f"jobs/{record.job_id}/{REFLECT_PLAN_FILE} の result")
+            except ToolFailure as exc:
+                why = str(exc)
+            else:
+                copied = (
+                    record.kind != "review"
+                    or self._remote().info(job_key(record.job_id, REVIEW_COPY)) is not None
+                )
+                if marks.exit_code is not None and copied:
+                    return marks
+                why = "終了コードが無い" if copied else "審査台帳の写しが上がっていない"
+        record.note += f"。結果を決められないので採らない（{why}）"
+        return DoneMarks(DONE_STATUS_UNKNOWN, (), None, False, ())
 
     def _cloud_launch_run(self, ctx: _Context, card: CardState) -> None:
         """探索の run を外の仕事にする（D37 §5.1。起動の前の検査は仮置き 46）。"""
@@ -8911,7 +8985,7 @@ class Runner:
         if record is None:
             self._tool_failure(ctx, card, "外の仕事の記録が無い")
             return
-        record = self._cloud_observe(ctx, record)
+        record = self._cloud_observe(ctx, card, record)
         state = record.state_enum
         if state is JobState.J3:
             self._cloud_run_result(ctx, card, record)
@@ -8921,19 +8995,23 @@ class Runner:
             self._tool_failure(ctx, card, f"外の仕事 {record.job_id} は拾い終わっている")
 
     def _cloud_stop_finished(
-        self, ctx: _Context, card: CardState, identifier: str, detail: str
+        self, ctx: _Context, card: CardState, identifier: str, record: JobRecord
     ) -> None:
         """終わった run を停止に残す（`RUN_ARTIFACT_CONFLICT`・`VERSION_DIR_CONFLICT`）。"""
         (card.run or {})["finished"] = True
         card.return_phase = CardPhase.C3.name
         card.phase = CardPhase.C13.name
-        self._stop_card(ctx, card, identifier, detail)
+        detail = f"外の仕事 {record.job_id}"
+        self._stop_card(ctx, card, identifier, detail, appendix=_lost_lines(record))
+        if record.status == DONE_STATUS_UNKNOWN:
+            # 反映の途中で消えた run の台帳の行（開始の行など）も、e9 と同じく git に入れる。
+            self._request_exec(ctx, card, "ledger")
 
     def _cloud_run_result(self, ctx: _Context, card: CardState, record: JobRecord) -> None:
         """e8: `done.json` と版のディレクトリの終了の印を読み、いまの終わりの拾い方へ。"""
         conflict = _conflict_of(record)
         if conflict is not None:
-            self._cloud_stop_finished(ctx, card, conflict, f"外の仕事 {record.job_id}")
+            self._cloud_stop_finished(ctx, card, conflict, record)
         elif record.timed_out:
             # 問いの背景に「時間の上限で消した」と上限の値を書く（D37 §5.5。再実行の上限は
             # 前の上限 ＋ 見積り 1 倍。仮置き 37）。
@@ -9235,7 +9313,7 @@ class Runner:
                     )
                 self._cloud_fire(ctx, card, record)
                 continue
-            record = self._cloud_observe(ctx, record)
+            record = self._cloud_observe(ctx, card, record)
             if name == "reproduce" and _finished(card):
                 # 終わったカードの再現は、終わりを拾わず、値も段も変えない（D56 §5.7 の表の下の
                 # 文）。仕事の記録（計算機の見張り）だけを進める。
@@ -9251,6 +9329,7 @@ class Runner:
                         card,
                         conflict,
                         f"外の仕事 {record.job_id}（{name}）",
+                        appendix=_lost_lines(record),
                         variant=REPRO_CONFLICT if repro else None,
                     )
                     self._apply_job(ctx, record, JobEvent.E8)
@@ -12049,11 +12128,19 @@ _CONFLICT_KINDS: Final = ("RUN_ARTIFACT_CONFLICT", "VERSION_DIR_CONFLICT")
 def _cloud_failed_text(record: JobRecord) -> str:
     """計算機の係が失敗として終わった仕事の問いの文（上げきれなかった物の種類だけ。場所・説明・
     成績は書かない。D37 §5.2.1 の 16）。"""
+    if record.status == DONE_STATUS_UNKNOWN:
+        return f"{record.note}（外の仕事 {record.job_id}）"
     kinds = "・".join(record.failures) or "種類なし"
     return (
         f"計算機の係が結果を上げきれずに失敗として終わった（done.json の status が failed。"
         f"上げきれなかった物の種類: {kinds}。上げきれた物は反映済み。外の仕事 {record.job_id}）"
     )
+
+
+def _lost_lines(record: JobRecord) -> tuple[str, ...]:
+    """食い違いの止まりの問いに足す行（`done.json` の前に計算機が消えたときだけ。反映の計画と
+    正本の照らし。物の名前は書かない）。"""
+    return (record.note,) if record.status == DONE_STATUS_UNKNOWN else ()
 
 
 def _note_unasked(ctx: _Context, card: CardState, exc: ToolFailure) -> None:

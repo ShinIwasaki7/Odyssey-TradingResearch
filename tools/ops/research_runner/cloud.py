@@ -55,6 +55,7 @@ from tools.ops.research_runner.state import format_time, parse_time, write_json
 __all__ = [
     "DONE_STATUS_FAILED",
     "DONE_STATUS_OK",
+    "DONE_STATUS_UNKNOWN",
     "EC2_OPERATIONS",
     "LEDGER_OPERATIONS",
     "LOST_GRACE",
@@ -86,6 +87,7 @@ __all__ = [
     "job_id_for",
     "month_of",
     "month_spend",
+    "marks_of",
     "parse_done",
     "plan_launch",
     "run_instances_request",
@@ -119,6 +121,9 @@ _TRANSIENT_STATUS: Final = frozenset({500, 502, 503, 504})
 #: どちらかを書く。
 DONE_STATUS_FAILED: Final = STATUS_FAILED
 DONE_STATUS_OK: Final = STATUS_OK
+#: `done.json` の前に計算機が消え、反映はすべて済んでいたが、結果を決められない仕事の記録の
+#: `status`（計算機の係は書かない。結果を採らずに止めて問う。D37 §5.3.3 の 2027-01-01 の注記）。
+DONE_STATUS_UNKNOWN: Final = "unknown"
 _DONE_STATUSES: Final = frozenset({STATUS_OK, STATUS_FAILED})
 #: `done.json` の `failures[].kind` のうち、Voyager Research Engine が名前のまま問いの文に出す種類。
 #: ほかの値は `other` と書く（場所と説明は読まない。成績を含まない形に保つ）。
@@ -616,8 +621,9 @@ class JobRecord:
 
     @property
     def failed(self) -> bool:
-        """計算機の係が失敗として終わった（`status` が `failed`。終了コードが 0 でも失敗）。"""
-        return self.status == DONE_STATUS_FAILED
+        """計算機の係が失敗として終わった（`status` が `failed`。終了コードが 0 でも失敗）か、
+        反映は済んだが結果を決められない（`unknown`）。"""
+        return self.status in {DONE_STATUS_FAILED, DONE_STATUS_UNKNOWN}
 
     #: 失われた・止めた理由の短い文。
     note: str = ""
@@ -674,6 +680,11 @@ def parse_done(raw: bytes, job_id: str) -> DoneMarks:
         raise ToolFailure(f"{name} を読めない: {exc}") from exc
     if not isinstance(payload, dict):
         raise ToolFailure(f"{name} が対応表でない")
+    return marks_of(payload, name)
+
+
+def marks_of(payload: Mapping[str, Any], name: str) -> DoneMarks:
+    """`done.json` と同じ名前の項目の対応表を読む（`done.json` と、反映の計画の `result`）。"""
     status = payload.get("status")
     if status not in _DONE_STATUSES:
         raise ToolFailure(f"{name} の status が無いか知らない値（ok・failed のどちらでもない）")

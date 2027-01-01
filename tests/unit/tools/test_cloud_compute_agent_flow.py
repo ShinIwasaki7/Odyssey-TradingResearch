@@ -37,6 +37,7 @@ from tools.cloud.compute_agent.job import (
 )
 from tools.cloud.compute_agent.store import StoreError, file_sha256
 from tools.cloud.compute_agent.upload import upload_other_outputs, upload_runs
+from tools.ops.research_runner.cloud import marks_of
 from tools.ops.run_experiment import EXIT_TIMED_OUT
 
 JOB = "card-run-v1-a1"
@@ -720,6 +721,26 @@ def test_incomplete_run_marks_done_as_failed(tmp_path: Path) -> None:
     # 完成した物（版のディレクトリ）は、コマンドが失敗したときと同じく反映する
     assert s.store.text(VD + "exit_code.txt") == "0\n"
     assert s.store.keys(f"jobs/{JOB}/staging/") == []
+
+
+@pytest.mark.parametrize("mode", ["ok", "fail", "incomplete", "link_run", "sleep", "conflict"])
+def test_the_plan_carries_the_same_result_as_the_done_mark(tmp_path: Path, mode: str) -> None:
+    """反映の計画に書く結果は、その後に書く `done.json` と同じ（D37 §5.3.3 の 2027-01-01 の注記）。
+    `done.json` の前に計算機が消えたとき、Voyager Research Engine はこの結果を採る。"""
+    s = Setup(tmp_path)
+    s.put_job(s.spec(time_limit_seconds=60) if mode == "sleep" else s.spec())
+    if mode == "conflict":  # 同じ run の、別の結果の完成済みの詳細が正本にある
+        s.store.seed(f"runs/{RUN}/manifest.json", b"{}")
+    s.agent(mode="ok" if mode == "conflict" else mode).run()
+    done = s.done()
+    result = json.loads(s.store.text(f"jobs/{JOB}/reflect_plan.json"))["result"]
+    marks = marks_of(result, "計画")
+    assert marks == marks_of(done, "done.json")
+    assert (marks.status == "failed") is (mode in {"incomplete", "link_run"})
+    assert marks.timed_out is (mode == "sleep")
+    assert marks.conflicts == (("RUN_ARTIFACT_CONFLICT",) if mode == "conflict" else ())
+    # 種類だけを書く（場所と説明は書かない）。
+    assert all(set(item) == {"kind"} for item in [*result["failures"], *result["conflicts"]])
 
 
 @pytest.mark.parametrize(

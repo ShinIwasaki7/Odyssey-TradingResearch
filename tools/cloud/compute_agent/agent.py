@@ -330,6 +330,26 @@ def _signal_group(group: int, sig: signal.Signals) -> None:
         pass
 
 
+def _planned_result(
+    ran: _Ran, total: UploadResult, failures: Sequence[Mapping[str, str]]
+) -> dict[str, Any]:
+    """版のディレクトリの反映が済んだときの仕事の結果（`done.json` と同じ名前の項目。種類だけ）。
+
+    run の詳細とほかの成果物は反映の前に上げ終えているので、反映の計画を書く時に決まっている
+    （D37 §5.3.3 の 2027-01-01 の注記。`reflect` の説明）。
+    """
+    kinds = [item["kind"] for item in failures]
+    kinds += [FAILURE_UNSUPPORTED_FILE for _ in total.unsupported]
+    kinds += [FAILURE_INCOMPLETE_RUN for _ in total.incomplete]
+    return {
+        "status": STATUS_FAILED if kinds else STATUS_OK,
+        "failures": [{"kind": kind} for kind in kinds],
+        "exit_code": ran.exit_code,
+        "timed_out": ran.timed_out,
+        "conflicts": [{"kind": item["kind"]} for item in total.conflicts],
+    }
+
+
 def _group_alive(group: int) -> bool:
     """プロセスグループにまだ誰かいるか（信号 0 で確かめる）。"""
     try:
@@ -984,6 +1004,7 @@ class Agent:
                     remote_prefix=version_dir.remote_prefix(job.output_prefix),
                     baseline=fetched.baseline,
                     plan_key=self._key(REFLECT_PLAN_FILE),
+                    result=_planned_result(ran, total, failures),
                 )
                 if outcome.conflict is not None:
                     conflicts.append(
