@@ -25,7 +25,6 @@
       "Read(//Users/sanchez/Desktop/Odyssey-TradingResearch/data/swap_tables/.staging-*/**)",
       "Read(//Users/sanchez/Desktop/Odyssey-TradingResearch/data/spread_tables/.staging-*/**)",
       "Read(//Users/sanchez/Desktop/Odyssey-TradingResearch/data/swap_discrepancy/**)",
-      "Bash(*tools.ops.sealed_image*replace*)",
       "Read(//Users/sanchez/odyssey_d50_spread/**/table.csv)",
       "Read(//Users/sanchez/odyssey_d50_spread/**/correction.json)",
       "Read(//Users/sanchez/odyssey_d50_spread/**/view/**)",

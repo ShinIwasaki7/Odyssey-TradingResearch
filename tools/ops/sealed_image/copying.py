@@ -5,8 +5,8 @@
 
 一覧には、**初回に写した物**（引っ越しの前の Mac の元）と、その後に新しく受け入れて足した物の区別も
 残す。初回の終わりは、引っ越した先で `link` が全部のリンクを張り終え、イメージの外に実体が 1 つも
-残っていないときに書く。それより前に写した物は、何回に分けて写しても、全部初回の物である。元を消す操作
-（`replace`）は、初回の物には使えない（D71 第7.1節: 今の Mac の元を消すことは決めていない）。
+残っていないときに書く。それより前に写した物は、何回に分けて写しても、全部初回の物である。初回の物
+には、消す命令の文も出さない（D71 第7.1節: 今の Mac の元を消すことは決めていない）。
 """
 
 from __future__ import annotations
@@ -74,6 +74,10 @@ class ImageRecord:
 
     def files_of(self, unit: Unit) -> tuple[FileEntry, ...]:
         return tuple(item for item in self.files if _belongs(item.name, unit))
+
+    def arrived_later(self, name: str) -> bool:
+        """初回の写しが終わった後に足したまとまりか（見分けられなければ `False`）。"""
+        return self.initial_done and name in self.later
 
     def payload(self) -> dict[str, Any]:
         return {
@@ -242,7 +246,7 @@ def _rebuild(units: dict[str, Unit], mount: Path, old: ImageRecord | None) -> Im
 
 
 def finish_initial(record: ImageRecord, mount: Path) -> None:
-    """初回の写しが終わったことを、一覧に書く（書いた後に足す物から、`replace` の対象になる）。"""
+    """初回の写しが終わったことを、一覧に書く（書いた後に足す物からが、「後から足した物」になる）。"""
     _save(replace(record, initial_done=True), mount)
 
 

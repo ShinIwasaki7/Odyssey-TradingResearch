@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import plistlib
+import shlex
 import shutil
 import subprocess
 from dataclasses import dataclass, field
@@ -32,6 +33,7 @@ REPO_ROOT: Final = Path(__file__).resolve().parents[3]
 SNAPSHOT: Final = "a" * 64
 SWAP: Final = "b" * 64
 SPREAD: Final = "c" * 64
+_APPROVAL: Final = {"by": "人工の承認者", "at_utc": "2030-01-01T00:00:00Z"}
 SERIES: Final = f"data/snapshots/{SNAPSHOT}/USDJPY_1m_bid"
 MARKET: Final = "data/raw/market/USDJPY_1h_merged.csv"
 SPREAD_SEALED: Final = f"data/spread_tables/{SPREAD}/sealed"
@@ -80,6 +82,14 @@ class _World:
     #: 今のコミットに入っているファイル（名前 → 中身）。
     committed: dict[str, bytes] = field(default_factory=dict)
 
+    def record_spread(self, version: str, approval: object, *, committed: bool = True) -> None:
+        """幅の表の版の記録（承認の欄つき）を置く。"""
+        name = f"data/spread_tables/{version}/manifest.json"
+        text = json.dumps({"id": version, "approval": approval})
+        _put(self.repo, name, text)
+        if committed:
+            self.committed[name] = text.encode("utf-8")
+
     def reader(self, mount: Path) -> AttachedImage | None:
         assert mount == self.mount
         return AttachedImage("artificial.sparseimage", self.encrypted) if self.attached else None
@@ -107,6 +117,7 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _World:
     made.mount.mkdir()
     for name in TRACKED:
         _put(made.repo, name)
+    made.record_spread(SPREAD, _APPROVAL)
     _put(
         made.repo,
         f"data/swap_tables/{SWAP}/manifest.json",
@@ -273,7 +284,9 @@ def test_the_attached_image_is_read_from_hdiutil(monkeypatch: pytest.MonkeyPatch
 
 
 @pytest.mark.parametrize("case", ["undecided", "closed", "plain_folder", "not_encrypted", "link"])
-@pytest.mark.parametrize("command", [("copy",), ("link",), ("replace", "--unit", SPREAD_SEALED)])
+@pytest.mark.parametrize(
+    "command", [("copy",), ("link",), ("removal-commands", "--unit", SPREAD_SEALED)]
+)
 def test_nothing_is_done_unless_an_encrypted_image_is_open(
     world: _World, monkeypatch: pytest.MonkeyPatch, case: str, command: tuple[str, ...]
 ) -> None:
@@ -290,12 +303,8 @@ def test_nothing_is_done_unless_an_encrypted_image_is_open(
         world.mount.rename(world.mount.with_name("real"))
         world.mount.symlink_to(world.mount.with_name("real"))
     before = world.tree()
-    assert world.run(*command, ask=_never, interactive=True) == 2
+    assert world.run(*command) == 2
     assert world.tree() == before
-
-
-def _never(prompt: str) -> str:
-    raise AssertionError(f"承認を聞いてはいけない: {prompt}")
 
 
 # --- (c) 写しと照合 ---------------------------------------------------------------------------
@@ -468,16 +477,14 @@ def test_links_are_made_where_nothing_is(world: _World) -> None:
     assert world.run("status") == 0
 
 
-@pytest.mark.parametrize("case", ["real_folder", "elsewhere", "linked_parent"])
-def test_no_link_is_made_when_one_place_is_taken(
+@pytest.mark.parametrize("case", ["elsewhere", "linked_parent"])
+def test_no_link_is_made_when_a_link_points_elsewhere(
     world: _World, tmp_path: Path, case: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert world.run("copy") == 0
     _new_machine(world)
     place = world.repo / SPREAD_SEALED
-    if case == "real_folder":
-        place.mkdir()
-    elif case == "elsewhere":
+    if case == "elsewhere":
         place.symlink_to(tmp_path / "elsewhere")
     else:
         place.parent.rename(tmp_path / "moved")
@@ -488,21 +495,34 @@ def test_no_link_is_made_when_one_place_is_taken(
     assert world.tree() == before
 
 
-# --- (f) 元を消してリンクに置き換える ----------------------------------------------------------
+def test_a_first_item_left_outside_says_what_the_human_does(
+    world: _World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """引っ越し先に初回の物の空のフォルダが残っても、行き止まりにならない。"""
+    assert world.run("copy") == 0
+    _new_machine(world)
+    place = world.repo / SPREAD_SEALED
+    place.mkdir()
+    capsys.readouterr()
+    assert world.run("link") == 1
+    (line,) = [item for item in capsys.readouterr().out.splitlines() if "残した: " in item]
+    assert SPREAD_SEALED in line and "人間が中を見て手で消して" in line
+    assert "removal-commands" not in line  # 断られる命令を案内しない
+    assert place.is_dir() and not place.is_symlink()  # 何も消さない
+    assert (world.repo / "data/raw/oanda").is_symlink()  # ほかの物には張る
+    place.rmdir()
+    assert world.run("link") == 0
+    record = load_record(world.mount)
+    assert record is not None and record.initial_done
+
+
+# --- (f) 元と写しを比べ直し、人間が消す命令の文を出す --------------------------------------------
 
 #: 引っ越しの後に受け入れて承認した、幅の表の後継の版。
 NEW: Final = "e" * 64
 NEW_SEALED: Final = f"data/spread_tables/{NEW}/sealed"
 NEW_RECORD: Final = f"data/spread_tables/{NEW}/manifest.json"
 NEW_FILE: Final = f"{NEW_SEALED}/USDJPY/FORWARD_HOLDOUT/20300121T0000Z.csv"
-_APPROVAL: Final = {"by": "人工の承認者", "at_utc": "2030-01-01T00:00:00Z"}
-
-
-def _write_record(world: _World, approval: object, *, committed: bool = True) -> None:
-    text = json.dumps({"id": NEW, "approval": approval})
-    _put(world.repo, NEW_RECORD, text)
-    if committed:
-        world.committed[NEW_RECORD] = text.encode("utf-8")
 
 
 @pytest.fixture
@@ -511,77 +531,86 @@ def arrived(world: _World) -> _World:
     assert world.run("copy") == 0
     _new_machine(world)
     assert world.run("link") == 0
-    _write_record(world, _APPROVAL)
+    world.record_spread(NEW, _APPROVAL)
     _put(world.repo, NEW_FILE)
     _put(world.repo, f"{NEW_SEALED}/USDJPY/HOLDOUT_SINCE_2024/20300107T0000Z.csv")
     assert world.run("copy") == 0
     return world
 
 
-def _replace(world: _World, *units: str, **options: Any) -> int:
+def _removal(world: _World, *units: str) -> int:
     argv = [part for unit in units or (NEW_SEALED,) for part in ("--unit", unit)]
-    return world.run("replace", *argv, **{"interactive": True, **options})
+    return world.run("removal-commands", *argv)
 
 
-class _Human:
-    """承認を打つ人間の代わり（`{code}` は、画面の一覧の最後の行にある承認の文字）。"""
-
-    def __init__(self, answer: str, capsys: pytest.CaptureFixture[str]) -> None:
-        self.answer = answer
-        self.capsys = capsys
-        self.printed = ""
-
-    def __call__(self, prompt: str) -> str:
-        self.printed = self.capsys.readouterr().out
-        last = self.printed.splitlines()[-1]
-        assert last.startswith("承認の文字")
-        code = last.split(": ")[1]
-        assert code not in prompt  # 問いの文には出さない
-        return self.answer.format(code=code)
+def _commands(printed: str) -> list[str]:
+    return [line for line in printed.splitlines() if line.startswith("rm ")]
 
 
-def test_the_original_is_removed_only_after_the_approval(
+def _refused(world: _World, capsys: pytest.CaptureFixture[str], *units: str) -> str:
+    """断って、命令の文を 1 つも出さず、何も変えないこと（理由を返す）。"""
+    before = world.tree()
+    capsys.readouterr()
+    assert _removal(world, *units) == 2
+    printed = capsys.readouterr()
+    assert printed.out == ""
+    assert world.tree() == before
+    return printed.err
+
+
+def test_the_tool_prints_the_command_and_the_human_removes(
     arrived: _World, capsys: pytest.CaptureFixture[str]
 ) -> None:
     before = arrived.tree()
-    for answer in ("", "yes", "y", "{code}x"):
-        assert _replace(arrived, ask=_Human(answer, capsys)) == 1
-        assert arrived.tree() == before
-    # 端末でなければ、承認を聞かずに断る。
-    assert _replace(arrived, ask=_never, interactive=False) == 2
-    assert arrived.tree() == before
+    image = _in_image(arrived)
     capsys.readouterr()
-    human = _Human("{code}", capsys)
-    assert _replace(arrived, ask=human) == 0
+    assert _removal(arrived) == 0
+    printed = capsys.readouterr().out
+    assert arrived.tree() == before and _in_image(arrived) == image  # ツールは何も消さない
     place = arrived.repo / NEW_SEALED
-    assert place.is_symlink() and place.resolve() == (arrived.mount / NEW_SEALED).resolve()
+    assert _commands(printed) == [f"rm -r {shlex.quote(str(place))}"]  # 指した物だけ
     for one in place.rglob("*.csv"):  # 一覧に名前・大きさ・SHA-256 が出る
-        assert file_sha256(one)[1] in human.printed
-    # ほかの物は変わらない。
+        assert file_sha256(one)[1] in printed
+    # 消す前の link は、次にすることを案内して、何も変えない。
+    assert arrived.run("link") == 1
+    (line,) = [item for item in capsys.readouterr().out.splitlines() if "残した: " in item]
+    assert f"removal-commands --unit {NEW_SEALED}" in line
+    assert arrived.tree() == before
+    # 人間が消した後に、リンクを張る。
+    shutil.rmtree(place)
+    assert arrived.run("link") == 0
+    assert place.is_symlink() and place.resolve() == (arrived.mount / NEW_SEALED).resolve()
     after = arrived.tree()
     assert {key: value for key, value in before.items() if NEW_SEALED not in key} == {
         key: value for key, value in after.items() if NEW_SEALED not in key
     }
-    assert arrived.run("status") == 0
+    assert arrived.run("status") == 0 and arrived.run("verify") == 0
+
+
+def test_an_interrupted_removal_can_be_continued(
+    arrived: _World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """人間が途中まで消して止まっても、残りを比べ直して、同じ命令の文が出る。"""
+    (arrived.repo / NEW_FILE).unlink()
+    capsys.readouterr()
+    assert _removal(arrived) == 0
+    printed = capsys.readouterr().out
+    assert NEW_FILE not in printed and len(_commands(printed)) == 1
 
 
 def test_what_was_copied_before_the_move_can_never_be_removed(
     world: _World, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """今の Mac の元（初回に写した物）は、何回に分けて写しても、名前で指しても消せない。"""
+    """今の Mac の元（初回に写した物）は、何回に分けて写しても、消す命令の文が出ない。"""
     linked = sorted(name for name, is_linked in EXPECTED.items() if is_linked)
     assert world.run("copy") == 0
-    _write_record(world, _APPROVAL)
+    world.record_spread(NEW, _APPROVAL)
     _put(world.repo, NEW_FILE)
     _put(world.repo, "data/raw/oanda/EURUSD/late.csv")
     assert world.run("copy") == 0  # 2 回目の写しで足した物も、初回の物
-    assert world.run("link") == 2  # 実体が残っているので、初回は終わらない
-    before = world.tree()
-    capsys.readouterr()
+    assert world.run("link") == 1  # 実体が残っているので、初回は終わらない
     for name in (*linked, NEW_SEALED):
-        assert _replace(world, name, ask=_never) == 2
-        assert "初回に写した物" in capsys.readouterr().err
-    assert world.tree() == before
+        assert "初回に写した物" in _refused(world, capsys, name)
 
 
 def test_the_first_copy_is_not_finished_while_anything_is_left_outside(world: _World) -> None:
@@ -599,13 +628,15 @@ def test_the_first_copy_is_not_finished_while_anything_is_left_outside(world: _W
     assert record is not None and record.initial_done and not record.later
 
 
-def test_a_first_item_stays_a_first_item_after_the_move(arrived: _World) -> None:
-    """初回の物の元を後から戻しても、大きなまとまりに入れ直しても、消せる物にはならない。"""
+def test_a_first_item_stays_a_first_item_after_the_move(
+    arrived: _World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """初回の物の元を後から戻しても、大きなまとまりに入れ直しても、初回の物のまま。"""
     place = arrived.repo / "data/raw/oanda"
     place.unlink()
     shutil.copytree(arrived.mount / "data/raw/oanda", place)
     assert arrived.run("copy") == 0
-    assert _replace(arrived, "data/raw/oanda", ask=_never) == 2
+    assert "初回に写した物" in _refused(arrived, capsys, "data/raw/oanda")
     # ファイルごとに入れた物（初回）を含む、新しいまとまり。
     (arrived.repo / TRACKED[-1]).unlink()
     table = "data/swap_discrepancy/inputs/tfx/t1/table.csv"
@@ -615,7 +646,7 @@ def test_a_first_item_stays_a_first_item_after_the_move(arrived: _World) -> None
     record = load_record(arrived.mount)
     assert record is not None and "data/swap_discrepancy" in {unit.name for unit in record.units}
     assert record.later == {NEW_SEALED}
-    assert _replace(arrived, "data/swap_discrepancy", ask=_never) == 2
+    assert "初回に写した物" in _refused(arrived, capsys, "data/swap_discrepancy")
 
 
 @pytest.mark.parametrize(
@@ -628,13 +659,12 @@ def test_a_first_item_stays_a_first_item_after_the_move(arrived: _World) -> None
     ],
 )
 def test_a_record_that_cannot_tell_the_first_items_stops(
-    arrived: _World, change: dict[str, object]
+    arrived: _World, change: dict[str, object], capsys: pytest.CaptureFixture[str]
 ) -> None:
     path = arrived.mount / RECORD_FILE
     payload = json.loads(path.read_text(encoding="utf-8"))
     path.write_text(json.dumps({**payload, **change}), encoding="utf-8")
-    assert _replace(arrived, ask=_never) == 2
-    assert not (arrived.repo / NEW_SEALED).is_symlink()
+    _refused(arrived, capsys)
 
 
 @pytest.mark.parametrize(
@@ -645,23 +675,32 @@ def test_a_spread_version_is_linked_only_after_its_approval(
 ) -> None:
     """承認のときの検査はリンクを断るので、承認の前にリンクへ置き換えると、承認できなくなる。"""
     if case == "no_approval":
-        _write_record(arrived, None)
+        arrived.record_spread(NEW, None)
     elif case == "malformed":
-        _write_record(arrived, {"by": " ", "at_utc": "2030-01-01T00:00:00Z"})
+        arrived.record_spread(NEW, {"by": " ", "at_utc": "2030-01-01T00:00:00Z"})
     elif case == "not_committed":
         arrived.committed.clear()
     elif case == "changed":
-        _write_record(arrived, {**_APPROVAL, "by": "別の人"}, committed=False)
+        arrived.record_spread(NEW, {**_APPROVAL, "by": "別の人"}, committed=False)
     elif case == "no_record":
         (arrived.repo / NEW_RECORD).unlink()
     else:
         text = json.dumps({"id": SPREAD, "approval": _APPROVAL})
         _put(arrived.repo, NEW_RECORD, text)
         arrived.committed[NEW_RECORD] = text.encode("utf-8")
-    capsys.readouterr()
-    assert _replace(arrived, ask=_never) == 2
-    assert "承認済みと確かめられない" in capsys.readouterr().err
-    assert not (arrived.repo / NEW_SEALED).is_symlink()
+    assert "承認済みと確かめられない" in _refused(arrived, capsys)
+    # 実体が残っている間の link の案内も、断られる命令ではなく、承認が先だと言う。
+    assert arrived.run("link") == 1
+    told = capsys.readouterr().out
+    assert "承認済みと確かめられない" in told and "removal-commands" not in told
+    # 元が無くても、承認の前の版にはリンクを張らない（ほかの物は張る）。
+    place = arrived.repo / NEW_SEALED
+    shutil.rmtree(place)
+    (arrived.repo / "data/raw/oanda").unlink()
+    assert arrived.run("link") == 1
+    assert not place.exists() and not place.is_symlink()
+    assert (arrived.repo / "data/raw/oanda").is_symlink()
+    assert "承認済みと確かめられない" in capsys.readouterr().out
 
 
 def test_the_approval_is_read_from_the_commit(tmp_path: Path) -> None:
@@ -674,7 +713,9 @@ def test_the_approval_is_read_from_the_commit(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("case", ["extra", "changed", "image_changed", "unlisted", "unlinked"])
-def test_nothing_is_removed_when_the_copy_does_not_match(arrived: _World, case: str) -> None:
+def test_no_command_is_printed_when_the_copy_does_not_match(
+    arrived: _World, case: str, capsys: pytest.CaptureFixture[str]
+) -> None:
     unit = NEW_SEALED
     if case == "extra":
         _put(arrived.repo, f"{NEW_SEALED}/extra.csv")
@@ -687,9 +728,8 @@ def test_nothing_is_removed_when_the_copy_does_not_match(arrived: _World, case: 
         _put(arrived.repo, f"{unit}/one.csv")
     else:
         unit = MARKET
-    before = arrived.tree()
-    assert _replace(arrived, unit, ask=_never) == 2
-    assert arrived.tree() == before
+    _refused(arrived, capsys, unit)
+    _refused(arrived, capsys, NEW_SEALED, unit)  # 1 つでも合わなければ、どれも出さない
 
 
 def _parent_into_image(world: _World, parent: str) -> None:
@@ -705,68 +745,25 @@ def _in_image(world: _World) -> dict[Path, bytes]:
 
 
 @pytest.mark.parametrize("parent", [f"data/spread_tables/{NEW}", "data/spread_tables", "data"])
-@pytest.mark.parametrize("when", ["before_the_list", "after_the_list"])
-def test_a_linked_parent_never_removes_the_only_copy(
-    arrived: _World, parent: str, when: str, capsys: pytest.CaptureFixture[str]
+def test_a_linked_parent_is_never_offered_for_removal(
+    arrived: _World, parent: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """途中のフォルダがイメージの中を指すと、元と写しが同じ物になる。消すと写しが無くなる。"""
-    image = _in_image(arrived)
-
-    class _Late(_Human):
-        def __call__(self, prompt: str) -> str:
-            _parent_into_image(arrived, parent)
-            return super().__call__(prompt)
-
-    if when == "before_the_list":
-        _parent_into_image(arrived, parent)
-        ask: Any = _never
-    else:
-        ask = _Late("{code}", capsys)
-    capsys.readouterr()
-    assert _replace(arrived, ask=ask) == 2
-    assert "途中のフォルダがリンク" in capsys.readouterr().err
-    assert _in_image(arrived) == image
+    _parent_into_image(arrived, parent)
+    assert "途中のフォルダがリンク" in _refused(arrived, capsys)
 
 
-def test_an_original_inside_the_image_or_the_same_file_is_never_removed(
+def test_an_original_inside_the_image_or_the_same_file_is_never_offered(
     arrived: _World, capsys: pytest.CaptureFixture[str]
 ) -> None:
     # リポジトリそのものがイメージの中にある（途中のリンクは無い）。
     _put(arrived.mount, NEW_RECORD, (arrived.repo / NEW_RECORD).read_text(encoding="utf-8"))
-    image = _in_image(arrived)
     inner = _World(arrived.mount, arrived.home, arrived.mount)
-    capsys.readouterr()
-    assert _replace(inner, ask=_never) == 2
-    assert "イメージの中にある" in capsys.readouterr().err
+    assert "イメージの中にある" in _refused(inner, capsys)
     # 元が、イメージの中のファイルと同じ実体（ハードリンク）。
     (arrived.repo / NEW_FILE).unlink()
     (arrived.repo / NEW_FILE).hardlink_to(arrived.mount / NEW_FILE)
-    assert _replace(arrived, ask=_never) == 2
-    assert "同じファイル" in capsys.readouterr().err
-    assert (arrived.repo / NEW_FILE).is_file() and _in_image(arrived) == image
-
-
-def test_a_change_after_the_list_was_shown_removes_nothing(
-    arrived: _World, capsys: pytest.CaptureFixture[str]
-) -> None:
-    class _Slow(_Human):
-        def __call__(self, prompt: str) -> str:
-            _put(arrived.repo, f"{NEW_SEALED}/late.csv")
-            return super().__call__(prompt)
-
-    before = arrived.tree()
-    assert _replace(arrived, ask=_Slow("{code}", capsys)) == 2
-    after = arrived.tree()
-    assert {key: after[key] for key in before} == before
-
-
-def test_an_interrupted_removal_can_be_continued(
-    arrived: _World, capsys: pytest.CaptureFixture[str]
-) -> None:
-    (arrived.repo / NEW_FILE).unlink()  # 途中まで消して止まった
-    assert _replace(arrived, ask=_Human("{code}", capsys)) == 0
-    assert (arrived.repo / NEW_SEALED).is_symlink()
-    assert arrived.run("verify") == 0
+    assert "同じファイル" in _refused(arrived, capsys)
 
 
 # --- (g) 状態 --------------------------------------------------------------------------------
@@ -830,11 +827,6 @@ def test_what_the_tool_puts_into_the_image_is_what_claude_cannot_read(
     assert world.run("list") == 0
     (world.repo / ".claude/settings.json").unlink()
     assert world.run("list") == 2  # 設定を読めなければ、断られているとは言わない
-
-
-def test_claude_cannot_run_the_command_that_removes_the_originals() -> None:
-    settings = json.loads((REPO_ROOT / ".claude/settings.json").read_text(encoding="utf-8"))
-    assert "Bash(*tools.ops.sealed_image*replace*)" in settings["permissions"]["deny"]
 
 
 @pytest.mark.parametrize(

@@ -9,15 +9,15 @@
 - `verify`: イメージの中の全部のファイルを読み直し、イメージの中の一覧と比べる。
 - `s3-commands`: S3 の `sealed/` の一覧を保存する命令を出す（ツールは AWS を呼ばない）。
 - `compare-s3`: 保存した一覧と移行の一覧を、手元と比べ、S3 にしか無い物を出す。
-- `link`: 元の場所に何も無い物に、イメージの中を指すリンクを張る（引っ越しの後）。全部張り終えると、
+- `removal-commands`: 新しく受け入れて写した物の元と写しを、その場で比べ直し、人間が自分で実行する、
+  消す命令の文を出す。**ツールは元を消さない**。初回に写した物には出さない。
+- `link`: 元の場所に何も無い所にだけ、イメージの中を指すリンクを張る。引っ越し先で全部張り終えると、
   初回の写しが終わったことを、イメージの中の一覧に書く。
-- `replace`: 新しく受け入れた物の元を、人間が端末で承認を打った後に消し、リンクに置き換える。初回に
-  写した物には使えない。
 - `status`: イメージが開いているか、リンクの先があるか、イメージの外に残っている実体が無いか。
 
 イメージの開く場所は `configs/sealed/disk_image.yaml` の `mount_point`（人間が決める）。
 
-終了コード: 0 = 済んだ、1 = 合わない物・残っている物がある、承認が無かった、2 = 前提・引数の誤り
+終了コード: 0 = 済んだ、1 = 合わない物・残っている物がある、2 = 前提・引数の誤り
 （止めた）。出すのは、ファイルの名前・大きさ・SHA-256・件数だけで、中身は出さない。
 """
 
@@ -27,8 +27,9 @@ import argparse
 import json
 import sys
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from pathlib import Path
+from shlex import quote
 from typing import Final
 
 from odyssey_fx.app.config.loader import ConfigError
@@ -51,8 +52,8 @@ from tools.ops.sealed_image.image import (
 from tools.ops.sealed_image.links import (
     link_problem,
     make_links,
-    removal_list,
-    replace_with_link,
+    originals_to_remove,
+    removal_commands,
 )
 from tools.ops.sealed_image.places import (
     Plan,
@@ -215,31 +216,36 @@ def _link(args: argparse.Namespace, reader: ImageReader) -> int:
     record = load_record(mount)
     if record is None:
         raise SealedImageError("イメージの中に一覧が無い（copy をまだ実行していない）")
-    made, present = make_links(record.units, mount=mount, repo=args.repo_root, home=args.home)
-    print(f"張ったリンク: {len(made)} 件、もう張ってあったリンク: {len(present)} 件")
-    for name in made:
-        print(f"  {name}")
-    if not record.initial_done:
+    result = make_links(
+        record, mount=mount, repo=args.repo_root, home=args.home, committed=committed_file
+    )
+    print(
+        f"張ったリンク: {len(result.made)} 件、もう張ってあったリンク: {len(result.present)} 件、"
+        f"張らずに残した物: {len(result.left)} 件"
+    )
+    for name in result.made:
+        print(f"  張った: {name}")
+    for name, why in result.left:
+        print(f"  残した: {name}: {why}")
+    if not record.initial_done and not result.left:
         plan = _plan(args)
         if plan.units or plan.stops:
-            print(
-                f"イメージの外に実体が残っている（{len(plan.units) + len(plan.stops)} 件。status で"
-                "見る）ので、初回の写しが終わったことは書いていない。"
-            )
+            print("初回の写しが終わったことは書いていない。イメージの外に、次の実体が残っている:")
+            for name in (*(unit.name for unit in plan.units), *(name for name, _ in plan.stops)):
+                print(f"  {name}")
+            print("引っ越し先なら、人間が中を見て手で消してから、もう一度 link を実行する。")
             return 1
         finish_initial(record, mount)
         print("初回の写しが終わったことを、イメージの中の一覧に書いた。")
-    return 0
+    return 1 if result.left else 0
 
 
-def _replace(
-    args: argparse.Namespace, reader: ImageReader, ask: Callable[[str], str], interactive: bool
-) -> int:
+def _removal_commands(args: argparse.Namespace, reader: ImageReader) -> int:
     mount = require_open(load_sealed_mount(args.repo_root), reader)
     record = load_record(mount)
     if record is None:
         raise SealedImageError("イメージの中に一覧が無い（copy をまだ実行していない）")
-    removal = removal_list(
+    originals = originals_to_remove(
         args.unit,
         record,
         mount=mount,
@@ -247,24 +253,20 @@ def _replace(
         home=args.home,
         committed=committed_file,
     )
-    print("消してリンクに置き換える元（全部、イメージの中の物と SHA-256 が同じと確かめた）:")
-    for item in removal.files:
+    print(f"今、元と写しの SHA-256 が同じと確かめた物（{len(originals.files)} ファイル）:")
+    for item in originals.files:
         print(f"  {item.name}\t{item.size}\t{item.sha256}")
-    for unit in removal.units:
-        print(f"フォルダ: {unit.name}")
-    print(f"承認の文字（この一覧から計算した値）: {removal.approval}")
-    done = replace_with_link(
-        removal,
-        mount=mount,
-        repo=args.repo_root,
-        home=args.home,
-        ask=ask,
-        interactive=interactive,
+    print("# ツールは何も消していない。一覧を見て、消すのは人間が自分で行う（1 つずつ実行する）。")
+    print(
+        "# 時間を空けたとき・元が変わったかもしれないときは、この命令をもう一度実行して比べ直す。"
     )
-    if not done:
-        print("承認の入力が無かったので、何も消していない。")
-        return 1
-    print(f"{len(removal.units)} 件をリンクに置き換えた。")
+    for line in removal_commands(originals):
+        print(line)
+    print("# 消した後に、リンクを張る")
+    print(
+        "uv run python -m tools.ops.sealed_image"
+        f" --repo-root {quote(str(args.repo_root))} --home {quote(str(args.home))} link"
+    )
     return 0
 
 
@@ -323,9 +325,11 @@ def _parser() -> argparse.ArgumentParser:
     )
     against.add_argument("--bucket", default=_BUCKET, help="研究の保存先の名前")
     sub.add_parser("link", help="元の場所に何も無い物に、リンクを張る")
-    replace = sub.add_parser("replace", help="元を消してリンクに置き換える（人間の承認の入力の後）")
-    replace.add_argument(
-        "--unit", action="append", required=True, help="置き換える物の名前（何回でも書ける）"
+    removal = sub.add_parser(
+        "removal-commands", help="元と写しを比べ直し、人間が消す命令の文を出す（何も消さない）"
+    )
+    removal.add_argument(
+        "--unit", action="append", required=True, help="消す元の名前（何回でも書ける）"
     )
     sub.add_parser("status", help="イメージ・リンク・残っている実体を見る")
     return parser
@@ -335,8 +339,6 @@ def main(
     argv: Sequence[str] | None = None,
     *,
     reader: ImageReader = attached_image,
-    ask: Callable[[str], str] = input,
-    interactive: bool | None = None,
 ) -> int:
     args = _parser().parse_args(argv)
     args.repo_root = args.repo_root.resolve()
@@ -357,9 +359,8 @@ def main(
                 return _compare_s3(args, reader)
             case "link":
                 return _link(args, reader)
-            case "replace":
-                terminal = sys.stdin.isatty() if interactive is None else interactive
-                return _replace(args, reader, ask, terminal)
+            case "removal-commands":
+                return _removal_commands(args, reader)
             case _:
                 return _status(args, reader)
     except (SealedImageError, ConfigError, OSError) as error:
