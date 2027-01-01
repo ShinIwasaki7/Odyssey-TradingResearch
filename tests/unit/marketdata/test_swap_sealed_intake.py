@@ -127,6 +127,44 @@ def test_missing_and_zero_values_are_filled_and_the_last_week_ends_with_the_csv(
     assert build.files[0].entry.sha256 == hashlib.sha256(build.files[0].data).hexdigest()
 
 
+# --- 片方の向きだけが空欄の行（D29 §3.3 の 2027-01-01 の注記）------------------------------------
+
+
+def _with_texts(long_text: str, short_text: str) -> bytes:
+    """2024-01-09 の EUR/USD の値の欄だけを差し替えた人工の CSV。"""
+    rows = _rows(date(2024, 1, 2), date(2024, 1, 12))
+    return csv_bytes(
+        [RESEARCH_ROW]
+        + [
+            [*r[:2], long_text, short_text] if r[:2] == ["2024-01-09", "EUR/USD"] else r
+            for r in rows
+        ]
+    )
+
+
+@pytest.mark.parametrize(
+    ("blank", "zero", "lines"),
+    [
+        (("", "-2.5"), ("0", "-2.5"), ("LONG,0,true", "SHORT,-2.5,false")),
+        (("2.5", ""), ("2.5", "0"), ("LONG,2.5,false", "SHORT,0,true")),
+    ],
+    ids=["long", "short"],
+)
+def test_one_blank_side_is_filled_like_a_zero_without_any_trace_in_the_checks(
+    blank: tuple[str, str], zero: tuple[str, str], lines: tuple[str, str]
+) -> None:
+    build = _build(_with_texts(*blank))
+    assert build.checks.passed
+    body = b"".join(f.data for f in build.files if f.entry.symbol == "EURUSD").decode()
+    for line in lines:
+        assert f"2024-01-09,EURUSD,{line}\n" in body
+    # 出してよい結果も書き出すファイルも、0 と書かれた CSV と同じ（空欄の件数・日付は出ない）。
+    same = _build(_with_texts(*zero))
+    assert (build.checks, build.ingested, build.files) == (same.checks, same.ingested, same.files)
+    shown = repr(build) + str(build.checks.record())
+    assert "2024-01-09" not in shown and "2.5" not in shown
+
+
 # --- 検査 7・9（警告の有無だけ。D29-25 (a)）------------------------------------------------------
 
 
@@ -147,6 +185,12 @@ def _failing_cases() -> dict[str, bytes]:
     bad_value = [
         r if r[0] != "2024-01-09" or r[1] != "USD/JPY" else [r[0], r[1], "9x.5", r[3]] for r in rows
     ]
+    texts = {  # 両方の空欄と、片方が空欄で残りが読めない値・空白の文字だけの欄
+        "check1_both_blank": ("", ""),
+        "check1_space": (" ", SEALED_MARKER),
+        "check1_blank_and_space": ("", " "),
+        "check1_blank_and_bad": ("", "9x.5"),
+    }
     duplicated = [*rows, ["2024-01-09", "USD/JPY", SEALED_MARKER, SEALED_MARKER]]
     missing_pair = [r for r in rows if r[1] != "GBP/USD"]
     extra_column = [r if r[0] != "2024-01-09" or r[1] != "USD/JPY" else [*r, "1"] for r in rows]
@@ -155,6 +199,7 @@ def _failing_cases() -> dict[str, bytes]:
         "check1_columns": csv_bytes([RESEARCH_ROW, *extra_column]),
         "check3": csv_bytes([RESEARCH_ROW, *duplicated]),
         "check10": csv_bytes([RESEARCH_ROW, *missing_pair]),
+        **{name: _with_texts(*pair) for name, pair in texts.items()},
     }
 
 
@@ -163,7 +208,7 @@ def test_a_failed_check_builds_nothing_and_names_only_the_check(case: str) -> No
     data = _failing_cases()[case]
     build = _build(data)
     assert build.ingested is None and build.files == ()
-    expected = {"check1_value": 1, "check1_columns": 1, "check3": 3, "check10": 10}[case]
+    expected = int(case.split("_")[0].removeprefix("check"))
     assert expected in build.checks.failed_checks()
     shown = repr(build) + str(build.checks.record())
     for leak in (SEALED_MARKER, "2024-01-09", "9x.5", "99.9", "line"):
