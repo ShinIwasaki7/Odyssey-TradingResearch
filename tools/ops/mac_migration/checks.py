@@ -241,6 +241,8 @@ def postcheck(
         differs.append(f"無い {len(result.missing)} 個、違う {len(result.different)} 個")
     source = payload.get("source_launchd")
     return [
+        # イメージを使う検査より先に見る（仮決定 88: イメージを開く前に切る）。
+        _remote_login(roots, host, volumes),
         _check(
             "~/odyssey_d50_seen/ のファイル",
             [f"無い: {name}" for name in SEEN_FILES if not (seen / name).is_file()],
@@ -261,7 +263,6 @@ def postcheck(
             [] if source == [] else ["写す前の一覧に、外れていたことの記録が無い"],
         ),
         _check("この Mac の launchd にまだ登録していない", launchd_problems(host)),
-        _remote_login(host),
     ]
 
 
@@ -285,12 +286,20 @@ def _exec_problems(roots: Roots, host: Host) -> list[str]:
     return problems
 
 
-def _remote_login(host: Host) -> Check:
-    """リモートログイン（sshd）が切れているか（仮決定 88）。"""
+def _remote_login(roots: Roots, host: Host, volumes: Path) -> Check:
+    """リモートログイン（sshd）が切れているか。封印のイメージが開いている間に入っていれば、その
+    組み合わせも理由に出す（仮決定 88）。"""
     name = "リモートログインが切れている"
     reply = host.run(["launchctl", "print", "system/com.openssh.sshd"])
     if reply.code == 0:
-        return Check(name, ("オンになっている。写しが全部終わったら切る",))
+        problems = ["オンになっている。封印のイメージを開く前に切る"]
+        try:
+            opened = _mount_point(roots, volumes).exists()
+        except ValueError:
+            opened = False  # 場所が決まっていないことは、封印のリンクの検査が不合格にする
+        if opened:
+            problems.append("封印のイメージが開いている間に入っている。すぐにイメージを閉じる")
+        return Check(name, tuple(problems))
     if b"Could not find service" in reply.out + reply.err:
         return Check(name)
     return Check(name, human=("システム設定 → 一般 → 共有 → リモートログイン",))

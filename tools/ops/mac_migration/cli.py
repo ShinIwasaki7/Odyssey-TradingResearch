@@ -278,7 +278,12 @@ def _report(plan: Plan, *, names_only: bool) -> str:
     lines += [
         "",
         f"写した後は、ファイルシステムの圧縮が外れて「大きさ」の列の量になりうる。写す前の検査には"
-        f" `--copy-bytes {total[1]}` を渡す。",
+        f" `--copy-bytes {total[1]}` を渡す。"
+        + (
+            ""
+            if plan.image_name is not None
+            else "この合計に、封印のイメージのファイルの大きさは入っていないので、足して渡す。"
+        ),
         "",
         "## 写さない物（今の Mac を消すと無くなる。全部の名前は `not_copied.tsv`）",
         "",

@@ -640,6 +640,7 @@ def test_names_only_reads_no_state_and_gives_no_commands(world: World) -> None:
     code, text = world.main("plan", "--out", str(folder), "--names-only")
     assert code == 0
     assert "rsync -a" not in text
+    assert "イメージのファイルの大きさは入っていない" in text
     assert sorted(item.name for item in folder.iterdir()) == ["not_copied.tsv", "report.md"]
     assert not [call for call in world.host.calls if call[0] != "git"]
 
@@ -817,6 +818,12 @@ def test_postcheck_looks_at_remote_login(moved: Moved) -> None:
     key = ("launchctl", "print", "system/com.openssh.sshd")
     moved.world.host.replies[key] = Reply(0)
     assert _failed(moved) == {"リモートログインが切れている"}
+    opened = moved.post()["リモートログインが切れている"]
+    assert "イメージが開いている間" in opened.problems[1]
+    inside = moved.volumes / "sealed"
+    inside.rename(moved.volumes / "closed")
+    assert len(moved.post()["リモートログインが切れている"].problems) == 1
+    (moved.volumes / "closed").rename(inside)
     moved.world.host.replies[key] = Reply(1)
     found = moved.post()["リモートログインが切れている"]
     assert found.human and not found.problems and not found.ok
