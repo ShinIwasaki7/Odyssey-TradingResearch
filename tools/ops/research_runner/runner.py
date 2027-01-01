@@ -2602,6 +2602,8 @@ class Runner:
         止めて問う（TS8。決定 D46-P16）。分析中（C7）も、再現と分析役が実行中でなければ同じに
         止めて問う（T43。D38 第13節）。段の比較中（CT）も、段・表・レポートの作り直しが実行中で
         なければ同じ（T44。D45 §22 の 51）。全体の停止の間も受け付ける（D38 の仮置き 7）。
+        対象はカードだけ。同じ並びに持つ比較の基準の試み（D45 実装 A-2）の識別子は「状態に無い」と
+        返す（止めると、問いを立てずに失敗 1 回と数えてしまう）。
         受け付けないときは状態を変えず、週の要約の issue に理由を 1 行返す（D38 の仮置き 3。
         読んだ印は呼び出し側が進めたので、同じコメントには 1 回だけ）。
         ほかの形のコメントは読まない。"""
@@ -2611,7 +2613,7 @@ class Runner:
         card_id = words[1]
         ctx.state.last_human_answer_at = at
         card = ctx.cards.get(card_id)
-        if card is None:
+        if card is None or _is_baseline(card):
             reply = (
                 f"{card_id} は Voyager Research Engine の状態に無い"
                 "（取り出し前のカードは普通の PR で仮説カードキューから外す）"
