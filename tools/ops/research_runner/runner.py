@@ -896,17 +896,6 @@ def _finished(card: CardState) -> bool:
 #: 終わり方の記録（`done/<カード>.outcome.yaml`）に書いた終わりの時刻の鍵（カードの `checks`）。
 #: 終わりの PR を閉じて作り直すとき、同じ時刻を書くために覚える。
 _ENDED_AT: Final = "ended_at"
-#: 答えが「終わりの PR を閉じて作り直す」になる止まりの理由（D33 §3.9 の行 3）。
-_REDO_STOPS: Final = frozenset({"MERGE_STALLED", "CI_FAILED"})
-
-
-def _first_outcome(card: CardState) -> str | None:
-    """終わったカードの、元の終わり方の理由（終わりの PR を作り直すときに保つ）。一巡の報告まで
-    進んだカード（`REPORTED`。終わりの PR でなく報告の PR を持つ。D33 §3.9 の行 2）と、比較の基準の
-    試み（終わりの PR を持たない）には無い。"""
-    if _is_baseline(card) or card.outcome == "REPORTED":
-        return None
-    return card.outcome
 
 
 @dataclass
@@ -2602,8 +2591,8 @@ class Runner:
         止めて問う（TS8。決定 D46-P16）。分析中（C7）も、再現と分析役が実行中でなければ同じに
         止めて問う（T43。D38 第13節）。段の比較中（CT）も、段・表・レポートの作り直しが実行中で
         なければ同じ（T44。D45 §22 の 51）。全体の停止の間も受け付ける（D38 の仮置き 7）。
-        対象はカードだけ。同じ並びに持つ比較の基準の試み（D45 実装 A-2）の識別子は「状態に無い」と
-        返す（止めると、問いを立てずに失敗 1 回と数えてしまう）。
+        対象はカードだけ。同じ並びに持つ比較の基準の試み（D45 実装 A-2）の識別子には、この命令では
+        止められないと返し、試みは続ける（止めると、問いを立てずに失敗 1 回と数えてしまう）。
         受け付けないときは状態を変えず、週の要約の issue に理由を 1 行返す（D38 の仮置き 3。
         読んだ印は呼び出し側が進めたので、同じコメントには 1 回だけ）。
         ほかの形のコメントは読まない。"""
@@ -2613,7 +2602,9 @@ class Runner:
         card_id = words[1]
         ctx.state.last_human_answer_at = at
         card = ctx.cards.get(card_id)
-        if card is None or _is_baseline(card):
+        if card is not None and _is_baseline(card):
+            reply = f"{card_id} は比較の基準の試みなので、この命令では止められない"
+        elif card is None:
             reply = (
                 f"{card_id} は Voyager Research Engine の状態に無い"
                 "（取り出し前のカードは普通の PR で仮説カードキューから外す）"
@@ -6269,12 +6260,7 @@ class Runner:
             # 仮置き 9・10）。
             return
         ending = card.ending or "HUMAN_ENDED"
-        # もう終わっているカードの終わりの PR の作り直し（D33 §3.9 の行 3「同じ中身の終わりの PR を
-        # 作り直す」。答えた止まりは `MERGE_STALLED` か `CI_FAILED`）では、元の終わり方の理由と
-        # 時刻を保つ。止まりの理由で書き換えると、棄却などの本当の理由が記録から消える。
         ended_before = card.outcome is not None and _finished(card)
-        first = _first_outcome(card) if ended_before and ending in _REDO_STOPS else None
-        outcome = first or ending
         causes = [int(item) for item in card.checks.get("ci_failed_prs", [])]
         self._resend_failed_exec(ctx, card)
         self._drop_baseline_copy(card)  # 基準の実験の使い捨ての写し（D45 第18節の仮置き A3a-10）
@@ -6292,6 +6278,17 @@ class Runner:
             (place for place in ("taken", "queue") if view.read(card_path(place, card.card_id))),
             None,
         )
+        # もう終わっているカードは、どの理由の止まりで終え直しても、元の終わり方の理由・時刻・版を
+        # 保つ（D33 §3.9 の行 3「同じ中身の終わりの PR を作り直す」）。止まりの理由で書き換えると、
+        # 棄却などの本当の理由が記録から消え、出来事の記録とも食い違う。一巡の報告まで進んだ
+        # カード（`REPORTED`）は、報告の PR がまだ main に入っていなければ、報告の代わりに終わりの
+        # PR を作るので、答えた止まりの理由を書く（行 2）。
+        keep = (
+            ended_before
+            and not _is_baseline(card)
+            and (card.outcome != "REPORTED" or source is None)
+        )
+        outcome = str(card.outcome) if keep else ending
         if card.pr is not None and card.pr.get("kind") in {"prereg", "report", "done"}:
             self._close_if_open(ctx, int(card.pr["number"]))
             card.pr = None
@@ -6303,7 +6300,7 @@ class Runner:
             self._close_if_open(ctx, fix_pr)
             card.checks.pop("fix_pr")
         if source is not None:
-            self._open_done_pr(ctx, card, outcome, source=source, again=first is not None)
+            self._open_done_pr(ctx, card, outcome, source=source, again=keep)
         # PR のコミットを作った後に「終える」の途中の印を外す（作れなければ次の 1 歩でやり直す）。
         card.ending = None
         card.outcome = outcome
