@@ -45,7 +45,11 @@ class DeadlineAction(Enum):
 
 @dataclass(frozen=True, slots=True)
 class BarsDeadline:
-    """確認期限を本数で数える（D04 §10.1）。Trigger の系列の確定足で数える。"""
+    """期限を足の本数で数える（D04 §10.1）。数える系列は使う場所で決まる。
+
+    確認期限は確認足の系列の確定足で数える（D05 §7.7）。入力待ちの期限（`WaitForInput`）は
+    足りない入力の系列で数え、出力参照だけが足りないときは起動条件の系列で数える（D05 §6.8）。
+    """
 
     bars: int
     kind: str = "BARS"
