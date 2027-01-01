@@ -8,13 +8,13 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
-import yaml
-
+from odyssey_fx.app.config.loader import ConfigError
+from odyssey_fx.app.config.sealed_image import SEALED_IMAGE_PATH, load_sealed_mount
 from tools.ops.mac_migration.data_rules import (
     Kind,
     Records,
@@ -56,13 +56,12 @@ ICLOUD_KEYS: Final = (
     "com.apple.finder",
     {"FXICloudDriveDesktop": "デスクトップの同期", "FXICloudDriveDocuments": "書類の同期"},
 )
-#: イメージの開く場所の設定（封印のイメージの PR（D71 第6節の順 8）が足す。形は
-#: `src/odyssey_fx/app/config/sealed_image.py`。その PR の merge の後に、その読み方に替える）。
-MOUNT_CONFIG: Final = "configs/sealed/disk_image.yaml"
-_MOUNT_NAME: Final = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}")
 SEEN_FILES: Final = ("pending_judgments.md", "seen_conversations.md")
 _DENY: Final = re.compile(r"Read\(/(/[^)]*)\)")
-VOLUMES: Final = Path("/Volumes")
+
+
+#: リポジトリのルートディレクトリ → イメージの開く場所（決まっていなければ `None`）。
+MountReader = Callable[[Path], Path | None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -230,10 +229,17 @@ def postcheck(
     before: Mapping[tuple[str, str], Digest],
     payload: Mapping[str, Any],
     after: Mapping[tuple[str, str], Digest],
-    volumes: Path = VOLUMES,
+    read_mount: MountReader = load_sealed_mount,
 ) -> list[Check]:
     """写した後の検査。不合格があれば launchd に登録しない。`payload` は、写す前の一覧のファイルの
-    残りの項目（今の Mac の launchd の状態と、封印の物の元のパス）。"""
+    残りの項目（今の Mac の launchd の状態と、封印の物の元のパス）、`read_mount` は、リポジトリの
+    設定からイメージの開く場所を読む関数。"""
+    mount: Path | None = None
+    unset = f"イメージの開く場所が決まっていない（{SEALED_IMAGE_PATH} の mount_point）"
+    try:
+        mount = read_mount(roots.repo)
+    except ConfigError as exc:
+        unset = f"イメージの開く場所の設定を読めない（{exc}）"
     seen = roots.home / "odyssey_d50_seen"
     result = compare(before, after)
     differs = []
@@ -242,7 +248,7 @@ def postcheck(
     source = payload.get("source_launchd")
     return [
         # イメージを使う検査より先に見る（仮決定 88: イメージを開く前に切る）。
-        _remote_login(roots, host, volumes),
+        _remote_login(host, mount),
         _check(
             "~/odyssey_d50_seen/ のファイル",
             [f"無い: {name}" for name in SEEN_FILES if not (seen / name).is_file()],
@@ -251,7 +257,7 @@ def postcheck(
         _check("実行用の worktree と試行台帳", _exec_problems(roots, host)),
         _check(
             "封印のリンクの先がイメージの中にある（イメージを開いて実行する）",
-            _sealed_problems(roots, payload.get("sealed"), volumes),
+            [unset] if mount is None else _sealed_problems(roots, payload.get("sealed"), mount),
         ),
         _check(
             "イメージを閉じても、ふだんの研究が読む物が欠けない",
@@ -286,18 +292,15 @@ def _exec_problems(roots: Roots, host: Host) -> list[str]:
     return problems
 
 
-def _remote_login(roots: Roots, host: Host, volumes: Path) -> Check:
+def _remote_login(host: Host, mount: Path | None) -> Check:
     """リモートログイン（sshd）が切れているか。封印のイメージが開いている間に入っていれば、その
     組み合わせも理由に出す（仮決定 88）。"""
     name = "リモートログインが切れている"
     reply = host.run(["launchctl", "print", "system/com.openssh.sshd"])
     if reply.code == 0:
         problems = ["オンになっている。封印のイメージを開く前に切る"]
-        try:
-            opened = _mount_point(roots, volumes).exists()
-        except ValueError:
-            opened = False  # 場所が決まっていないことは、封印のリンクの検査が不合格にする
-        if opened:
+        # 場所が決まっていないことは、封印のリンクの検査が不合格にする。
+        if mount is not None and mount.exists():
             problems.append("封印のイメージが開いている間に入っている。すぐにイメージを閉じる")
         return Check(name, tuple(problems))
     if b"Could not find service" in reply.out + reply.err:
@@ -305,27 +308,11 @@ def _remote_login(roots: Roots, host: Host, volumes: Path) -> Check:
     return Check(name, human=("システム設定 → 一般 → 共有 → リモートログイン",))
 
 
-def _mount_point(roots: Roots, volumes: Path) -> Path:
-    """git で管理する設定の、イメージの開く場所。決まっていない・形が違えば `ValueError`。"""
-    try:
-        config = yaml.safe_load((roots.repo / MOUNT_CONFIG).read_text(encoding="utf-8"))
-        mount = Path(config["mount_point"])
-    except (OSError, yaml.YAMLError, KeyError, TypeError) as exc:
-        raise ValueError(f"イメージの開く場所が決まっていない（{MOUNT_CONFIG}）") from exc
-    if mount.parent != volumes or not _MOUNT_NAME.fullmatch(mount.name):
-        raise ValueError(f"イメージの開く場所の形が違う（{MOUNT_CONFIG}）")
-    return mount
-
-
-def _sealed_problems(roots: Roots, sealed: Any, volumes: Path) -> list[str]:
+def _sealed_problems(roots: Roots, sealed: Any, mount: Path) -> list[str]:
     """今の Mac にあった封印の物が、リンクを通して、イメージの中に同じ大きさであるか。名前と大きさ
     だけを見る。"""
     if not isinstance(sealed, list) or not sealed:
         return ["写す前の一覧に、封印の物の記録が無い"]
-    try:
-        mount = _mount_point(roots, volumes)
-    except ValueError as exc:
-        return [str(exc)]
     counts = {"リンクを通らない": 0, "リンクの先が無い": 0, "イメージの外": 0, "大きさが違う": 0}
     example: dict[str, str] = {}
 

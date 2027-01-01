@@ -3,7 +3,8 @@
 研究の計算と記録を Mac Studio 1 台に移す手順。**何をするか・順番の正本は [D71](../design/D71_mac_studio_unification.md) 第4節**で、この文書は、だれが・どのコマンドを・どの順で実行するかを書く。食い違ったら D71 に従う。
 
 - 作成: 2027-01-01（D71 第6節の順 5 の PR）。まだ 1 回も通しで実行していない。
-- 「順 N の PR のツール」は、D71 第6節の表の順 N の PR が作るツール。コマンドの名前は、その PR が main に入ったら書き足す。
+- AWS を呼ぶ命令・イメージを作る命令・消す命令は、ツールが文として出す。**実行するのは人間だけ**で、ツールも Claude も実行しない。
+- `<…>` は、自分の値に置き換える所。
 - 【人間】【Claude】は、実行する人。AWS の命令、launchd、認証、macOS の設定、封印のイメージを開く操作、写す操作は、人間だけが行う。
 - コマンドは、断りが無ければリポジトリのフォルダ（`/Users/sanchez/Desktop/Odyssey-TradingResearch`）で実行する。2 台とも同じ場所にする。
 
@@ -24,16 +25,123 @@
 3. 探索の実行が、今の Mac にも AWS にも 0 本。
 4. AWS の計算機が 0 台（【人間】が AWS の画面で見る）。
 
-**順 5b は、順 8 の PR が main に入り、作業をするチェックアウトで `git pull` した後に行う。** イメージを初めて開く前に、開く場所を Claude に読ませない設定が入っている必要がある（D71 第3.12節の 5）。
+**順 5b は、順 8 の PR が main に入り、作業をするチェックアウトで `git pull` した後に行う（2027-01-02 に main に入った）。** イメージを初めて開く前に、開く場所を Claude に読ませない設定が入っている必要がある（D71 第3.12節の 5）。
 
 | 順 | すること | だれが | コマンド |
 |---|---|---|---|
-| 1 | S3 の一覧を保存し、研究の保存先を `~/odyssey_s3_return/` に下ろす。試行台帳の最新を下ろす。順 3 の PR を main に入れ、`git pull` した後に行う | 人間 | 順 3・順 4 の PR のツールが出す命令 |
-| 2 | 下ろした物を照合し、`data/` と `runs/` に戻し、場所の記録に書く | Claude | 順 3 の PR のツール |
-| 3 | 試行台帳が、S3 の最新・origin/main・実行用の worktree で同じことを確かめる | Claude（足りない行の PR の merge は人間） | 順 4 の PR のツール |
-| 4 | 台帳の保存先への書き込みを止め、もう一度順 3 の比べをする。試行台帳の宣言の PR、計算の場所の PR の順に merge する | 人間 | 順 4 の PR のツールが出す命令 |
+| 1 | S3 の一覧を保存し、研究の保存先を `~/odyssey_s3_return/` に下ろす。試行台帳の最新を下ろす。作業をするチェックアウトで `git pull` した後に行う | 人間 | 下の「順 1」 |
+| 2 | 下ろした物を照合し、`data/` と `runs/` に戻し、場所の記録に書く | Claude | 下の「順 2」 |
+| 3 | 試行台帳が、S3 の最新・origin/main・実行用の worktree で同じことを確かめる | Claude（足りない行の PR の merge は人間） | 下の「順 3」 |
+| 4 | 台帳の保存先への書き込みを止め、もう一度順 3 の比べをする。試行台帳の宣言の PR、計算の場所の PR の順に merge する | 人間 | 下の「順 4」 |
 | 5 | AWS と S3 を呼ばないことを、組み立てた Voyager Research Engine を通すテストで確かめる（本物の 1 歩は実行しない） | Claude | 計算の場所の PR に書く |
-| 5b | 封印のイメージを作り、写して照合する。S3 の `sealed/` を手元と照合する。**この後、引っ越しが終わるまで、封印の取得と受入れを行わない**（行ったら、この順をやり直す） | 人間 | 順 8 の PR のツール |
+| 5b | 封印のイメージを作り、写して照合する。S3 の `sealed/` を手元と照合する。**この後、引っ越しが終わるまで、封印の取得と受入れを行わない**（行ったら、この順をやり直す） | 人間 | 下の「順 5b」 |
+
+### 順 1: S3 から下ろす【人間】
+
+1. S3 の物を戻すツールで、始める前の検査をし、命令を出す（検査に落ちたら、命令は出ない）:
+
+   ```
+   uv run python -m tools.ops.bring_home commands --profile <人間が使う AWS のプロファイル>
+   ```
+
+2. 出た命令を、上から順に実行する。中身は、AWS の計算機が 0 台かを見る → フォルダを作る → 一覧を保存する → 大きさと空きを見る（`bring_home listing`）→ `sealed/` のほかの全部を下ろす。計算機が 0 台でない・空きが足りないと出たら、止まる。途中で切れたら、最後の命令をもう一度実行する。
+3. 試行台帳を戻すツールの命令を出し、**「■ 1. 台帳の最新を下ろす」だけ**を実行する（■ 2 からは順 4）:
+
+   ```
+   uv run python -m tools.ops.ledger_return commands
+   ```
+
+   下ろす先は `~/odyssey_ledger_return/`。下ろし直すときは `--folder <別のフォルダ>` を付けて、命令を出し直す。
+
+### 順 2: 照合して、`data/` と `runs/` に戻す【Claude】
+
+```
+uv run python -m tools.ops.bring_home verify
+uv run python -m tools.ops.bring_home restore
+uv run python -m tools.ops.bring_home restore --go --no-aws-machines
+uv run python -m tools.ops.bring_home check
+```
+
+- 2 行目は下見で、何も置かない。数と、止める理由を見てから 3 行目へ進む。途中で止まったら、3 行目をもう一度実行する。
+- **`--no-aws-machines` は、人間が AWS の計算機が 0 台であることを確かめた後にだけ付ける。**
+- git で管理するファイル（snapshot の閲覧の記録など）が S3 の写しと違って止まったら、どちらが新しいかを、名前と大きさと git の履歴で**人間が見て決める**。ツールは、git で管理するファイルを置かない（D71 第3.3節の注記）。
+- `check` が合格（終了コード 0）になるまで、計算の場所の PR を merge しない。
+
+### 順 3: 試行台帳の 3 つが同じかを確かめる【Claude】
+
+```
+uv run python -m tools.ops.ledger_return compare --s3-file ~/odyssey_ledger_return/trial_ledger_1.jsonl
+```
+
+「結果: 同じ」（終了コード 0）になるまで、順 4 へ進まない。ほかの結果のときの進め方（正本は [D37](../design/D37_cloud_execution_aws.md) 第5.4.5.1節の注記の、D71 の仮決定 58・82・84）。直すのはツールの外で、**人間の go の後に司令塔が行う**。台帳の行の中身は開かない。
+
+| 出た結果 | すること |
+|---|---|
+| S3 が長い（origin/main に行が足りない） | 下の手順で、足りない行を足すだけの PR を main に入れてから、比べ直す |
+| 実行用の worktree が古い（S3 と origin/main は同じ） | 実行用の worktree を `origin/main` まで早送りしてから、比べ直す |
+| 実行用の worktree に、コミットしていない変更がある | そのファイルが S3 か `origin/main` と同じだとツールが出したときだけ、`HEAD` の版に戻し、足りない行の PR が main に入った後に早送りする。**どちらとも違うときは、戻さずに止めて人間に知らせる** |
+| 止める（人間に知らせる） | 何も変えずに、人間に知らせる |
+
+足りない行を main に入れる PR の作り方:
+
+1. 差分のファイルを、リポジトリの外に書く:
+
+   ```
+   uv run python -m tools.ops.ledger_return patch --s3-file ~/odyssey_ledger_return/trial_ledger_1.jsonl --out ~/odyssey_ledger_return/missing_rows.patch
+   ```
+
+2. 人間の go の後に、`origin/main` から作った worktree で `git apply ~/odyssey_ledger_return/missing_rows.patch` を実行し、PR を作る。差分の中身は開かない。見るのは、行数と、当てた後の SHA-256 がツールの出した値と同じことと、CI の台帳の検査（追記だけ）の結果。
+3. いつものレビュー（Codex と設計適合レビュー）を当て、人間の答えの後に merge する。
+
+### 順 4: 書き込みを止めて、宣言を切り替える【人間】
+
+1. 順 1 の 3 で出した命令の **■ 2（書き込みを止める。管理者の AWS CloudShell）→ ■ 3（止まったことを確かめる。`AccessDenied` と出れば止まっている）→ ■ 4（下ろし直す）** を、順に実行する。■ 2 の最後に出る時刻を控える。
+2. もう一度確かめる【Claude】:
+
+   ```
+   uv run python -m tools.ops.ledger_return recheck --first ~/odyssey_ledger_return/trial_ledger_1.jsonl --s3-file ~/odyssey_ledger_return/trial_ledger_2.jsonl
+   ```
+
+   同じでなければ、merge せずに順 3 からやり直す。
+3. 試行台帳の宣言の PR を merge する。**戻した記録の残し方**（D71 の仮決定 85）: 3 つの台帳の行数・バイト数・SHA-256、書き込みを止めた時刻、`recheck` の結果を、この PR の本文に書く【Claude】。merge の後に、D37 第5.4.5.1節の「切り替えの記録」に足す【Claude】。
+4. 順 2 の `bring_home check` をもう一度実行し、合格なら、計算の場所の PR を merge する。
+
+### 順 5b: 封印のイメージを作り、写して、照合する【人間】
+
+1. **先に**、イメージの名前を人間が決め、`configs/sealed/disk_image.yaml` の `mount_point` を `/Volumes/<名前>` にする小さい PR を main に入れて、`git pull` する（D71 第7.4節の 70）。PR は Claude が作り、merge は人間が決める。空のままだと、下のツールは止まる。
+2. 入れる物の一覧を出し、ファイルに保存する（7.2 の `--sealed-list` に渡す）:
+
+   ```
+   mkdir -p ~/odyssey_mac_migration
+   uv run python -m tools.ops.sealed_image list --json ~/odyssey_mac_migration/sealed_list.json
+   ```
+
+   止める物か、Claude に読ませない設定に無い物が出たら（終了コード 1）、先へ進まずに直す。やり直すときは、`--json` を別の名前にする（上書きしない）。
+3. イメージを作る・開く・閉じる命令を出し、出たとおりに「作る」から「開く」まで実行する。ファイルは `~/<名前>.sparseimage` にできる。作った直後に 1 回、閉じて開き直し、パスフレーズで開けることを確かめる。パスフレーズは、どこにも保存しない:
+
+   ```
+   uv run python -m tools.ops.sealed_image commands
+   ```
+
+4. 写す。元は消えない:
+
+   ```
+   uv run python -m tools.ops.sealed_image copy
+   ```
+
+5. S3 の `sealed/` の一覧を保存する命令を出して実行し、手元と比べる。移行の一覧は `~/odyssey_migration/<日付>/inventory.json` で、あるだけ全部を渡す:
+
+   ```
+   uv run python -m tools.ops.sealed_image s3-commands --out ~/odyssey_mac_migration/s3_sealed.json
+   uv run python -m tools.ops.sealed_image compare-s3 --listing ~/odyssey_mac_migration/s3_sealed.json --inventory <移行の一覧> [--inventory <移行の一覧>]...
+   ```
+
+   S3 にしか無い物があれば、出た命令で、開いたイメージの中へ下ろし、`copy` と `compare-s3` をもう一度実行する。違う物・確かめられない物があれば（終了コード 1）、先へ進まずに止める。
+6. `uv run python -m tools.ops.sealed_image verify` が通ったら、3 で出た「閉じる」命令で閉じる。
+
+**ツールは元を消さない。** 今の Mac の元を消す命令の文も出さない（初回に写した物のため。D71 第7.4節の 71 = B・91）。
+
+### 順 5b の後に、先に行っておくこと
 
 順 5b の後に、次を行っておくと、当日の待ちが減る。
 
@@ -48,7 +156,7 @@
    - origin に無いコミットを持つブランチ・stash・未コミットの変更のある worktree を、push するか捨てるか。
    - ほかの `~/odyssey_*` のうち、写す物（`--also odyssey_…` で足す）。見分けられる範囲は 2 つに分かれる。中に `data/` というフォルダがあれば、その下には、リポジトリの `data/` と同じ見分けが当たる（下の 4）。**それ以外の中身は、封印の形の名前を除くだけで、2024 年以降の値があるかをツールは見分けられない。** 含む物は `--also` で足さず、封印のイメージに入れる。
 
-3. 【人間】リポジトリの `data/` の中の「2024 年以降を含まないと確かめられない」物は、全部、封印のイメージに入れる（順 8 の PR のツールの一覧に入る）。**リポジトリの `data/` に、イメージの一覧に無いその種類の物が 1 つでも残ると、写す前の一覧は作れない。** 暗号化しない形で写す道は無い。イメージの一覧に、ふだんの研究が読む研究期間の物が入っていても止まる（イメージを閉じると欠けるため）。止まったら、人間に知らせる（D71 第3.12節の 2）。
+3. 【人間】リポジトリの `data/` の中の「2024 年以降を含まないと確かめられない」物は、全部、封印のイメージに入れる（`sealed_image list` の一覧に入る）。**リポジトリの `data/` に、イメージの一覧に無いその種類の物が 1 つでも残ると、写す前の一覧は作れない。** 暗号化しない形で写す道は無い。イメージの一覧に、ふだんの研究が読む研究期間の物が入っていても止まる（イメージを閉じると欠けるため）。止まったら、人間に知らせる（D71 第3.12節の 2）。
 4. 退避の写し（`~/odyssey_s3_return/`）と、`--also` で足したフォルダの中の `data/` の下にも、同じ見分けが当たる。研究期間だけと確かめられた物のほかは写らず、`not_copied.tsv` に出る（こちらは、あっても止まらない）。
 
 **大きさの注意**（2027-01-01 に名前と大きさだけを調べた値）: run の詳細は、今の Mac ではファイルシステムの圧縮が効いていて 14.5 GB だが、中身の長さは 114.6 GB ある。`rsync` はこの圧縮を引き継がないので、Mac Studio では 115 GB 前後を使う見込み。
@@ -128,7 +236,7 @@ git fetch --prune origin && git pull --ff-only
 uv run python -m tools.ops.mac_migration plan \
   --out ~/odyssey_mac_migration/<日付> \
   --image <封印のイメージのファイル> \
-  --sealed-list <順 8 の PR のツールが出した一覧の JSON> \
+  --sealed-list ~/odyssey_mac_migration/sealed_list.json \
   --target sanchez@<Mac Studio の名前>.local \
   [--also <足して写す物>]...
 ```
@@ -151,7 +259,7 @@ uv run python -m tools.ops.mac_migration plan \
 
 1. 封印のイメージを閉じる（閉じていることを確かめる）。
 2. リモートログインと「リモートユーザにフルディスクアクセスを許可」を入れ直す。
-3. 今の Mac から `rsync` で写す。一覧にある物を写し直したときは、7.4 の照合が合格するまでやり直す。
+3. 今の Mac から `rsync` で写す。一覧にある物を写し直したときは、7.4 の照合が合格するまでやり直す。**イメージを 1 度でも開いた後は、イメージのファイルも「違う」と出る**（`link` が中の一覧に書き足すため）。そのときはイメージも写し直し、5 で開いた後に 7.5 の 3 をもう一度行う。
 4. 両方を切る。
 5. イメージを開き、7.5 の 4 の写した後の検査をもう一度実行する（`--after` に渡す一覧も、そこに書いたとおり）。終わったらイメージを閉じる。
 
@@ -169,7 +277,15 @@ uv run python -m tools.ops.mac_migration compare --before $D/before.json --after
 
 1. 実行用の worktree を作る: `git fetch origin && git worktree add -B runner/exec .claude/worktrees/runner-exec origin/main`
 2. **封印のイメージを開く前に、リモートログインをオフにする**（「リモートユーザにフルディスクアクセスを許可」もオフにする）。
-3. 封印のイメージを開き、リンクを張る（順 8 の PR のツール）。
+3. 封印のイメージを開き（順 5b の 3 の `commands` が出す「開く」命令）、中の物を読み直し、リンクを張る。`verify`・`link`・`status` が全部、終了コード 0 になることを見る:
+
+   ```
+   uv run python -m tools.ops.sealed_image verify
+   uv run python -m tools.ops.sealed_image link
+   uv run python -m tools.ops.sealed_image status
+   ```
+
+   `link` が全部張り終えると、初回の写しが終わったことが、イメージの中の一覧に書かれる。
 4. イメージを開いたまま、写した後の検査を実行する:
 
    ```
@@ -188,7 +304,13 @@ launchd に登録するのは、最後に実行した検査が全部合格した
 
 ## 順 8: 同じ結果が出るかを確かめる【Claude・Mac Studio】
 
-1. 人工のデータの固定値のテスト:
+1. 人工のデータの固定値のテスト。実行する前に、Apple シリコンの CI の job（`.github/workflows/macos-arm64.yml`）の、`main` の直近の結果を見る（D71 第7.3節の 80）:
+
+   ```
+   gh run list --workflow macos-arm64.yml --branch main --limit 3
+   ```
+
+   落ちていたら、期待値を変えずに人間に報告する。ただし、GitHub のランナーが割り当てられずに「失敗」になることがある。**テストが 1 件も実行されていない実行は、結果と数えずに、やり直す**（`gh run rerun <実行の番号>`）。通っていたら、Mac Studio で実行する:
 
    ```
    uv run --frozen pytest -q tests/integration/app/test_mt5_run_identity.py \
@@ -243,9 +365,18 @@ launchd に登録するのは、最後に実行した検査が全部合格した
 
 ## 順 10: 再開する【人間】
 
-再開の前に、順 8 の PR（封印のイメージ）が main に入っていることを確かめる。Voyager Research Engine の停止の issue に「続ける」と答える。
+Voyager Research Engine の停止の issue に「続ける」と答える。
 
 再開の後の片づけ（D71 第3.11節）: AWS の資源は、Mac Studio で最初のカードが終わりの段に着いた後に、人間が消す。
+
+## 引っ越しの後に、封印の物を新しく受け入れたとき【人間】
+
+受け入れた物は、暗号化していない形でできるので、イメージへ移す（D71 第7.4節の「使う順」の 8）。幅の表の版は、承認の記録をコミットした後に行う。
+
+1. イメージを開き、`uv run python -m tools.ops.sealed_image copy` で写す。
+2. 元と写しを比べ直し、消す命令の文を出す: `uv run python -m tools.ops.sealed_image removal-commands --unit <名前>`
+3. **ツールは元を消さない。** 出た一覧を見て、出た命令を人間が自分で実行する（D71 第7.4節の 71 = B）。時間を空けたら、2 からやり直す。
+4. `link`、`status` の順に実行し、イメージを閉じる。
 
 ## 止まったとき
 
