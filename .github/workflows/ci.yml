@@ -28,7 +28,7 @@ concurrency:
 # （忘れると tests/unit/tools/test_research_runner_main_ci.py が落ちる）。
 #
 # 使う部品（uses）は 40 桁のコミットで、uv は 1 つの正確な版で固定し、いつ実行されても同じツールで確かめる。上げるときは
-# PR で、ledger.yml も一緒に直す（tests/architecture/test_build_and_ci_pins.py が確かめる）。
+# PR で、ledger.yml と macos-arm64.yml も一緒に直す（tests/architecture/test_build_and_ci_pins.py が確かめる）。
 jobs:
   # 全部の実行か絞った実行かと、使う台の番号を、1 回だけ決める（D52 の仮置き 41）。台ごとに決めると、
   # 途中でラベルが付いたときに読みが割れ、どの台も実行しないテストが黙って出る。

@@ -2064,6 +2064,8 @@ uv run --frozen python -m tools.cloud.migration verify --bucket <研究の置き
 
 記録: `research_ux_2026-11-30/aws_machine_check_2026-12-05/`（版管理の外。手順のスクリプトと試験の出力）。費用は 0.05 ドル未満、計算機 2 台は消え、一時のバケットは削除済み。
 
+**【2027-01-01 注記（[D71](D71_mac_studio_unification.md) 第3.7節の 1。PR #720）】** 同じ 5 つのテスト（件数は 97 に増えた）が、GitHub の CI の macOS 26.7.3（Apple シリコン、arm64、Python 3.12.13）でも合格した。約 40 秒。main 53bee657 に、ワークフローとそのテストだけを足したコミットで実行した。
+
 ### 8.2 本物のデータでの確かめ方（移行のとき。人間の go の後。決定 17）【案】
 
 - **比べ方**: D35 §5.3 の層 3 と同じ。同じ実験の設定 `configs/experiments/strategy_a_usdjpy_mt5_standard.yaml`（順 3 の検証戦略 A・標準の組。探索でない単一の実行）を、同じコミットで Mac と AWS で 1 本ずつ走らせ、`tools/ops/regression_digest.py --before <Mac の runs/<run_id>/> --after <AWS の runs/<run_id>/>` で、識別子の列（run の識別子・環境の要約値など）を除いた評価の 5 表と判断の履歴の表を比べる。出すのは一致・不一致・失敗だけで、成績の値は出さない。
