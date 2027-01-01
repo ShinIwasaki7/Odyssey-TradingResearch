@@ -55,7 +55,7 @@ from tools.ops.research_runner.compute import (
     parse_compute,
 )
 from tools.ops.research_runner.ports import RunIdsUnreadable
-from tools.ops.research_runner.runner import CloudPorts
+from tools.ops.research_runner.runner import CloudPorts, _Context
 from tools.ops.research_runner.state import CardState, GlobalState, StateStore, format_time
 from tools.ops.research_runner.store import LocalStore, ObjectInfo, VersionStores
 from tools.ops.research_runner.texts import NOTICE_LABEL, STRAY_TITLE, WeeklyCounts, weekly_body
@@ -204,8 +204,15 @@ def _card(
     )
 
 
-def _world(tmp_path: Path, *cards: CardState, aws: Iterable[str] = (AWS_CARD,)) -> World:
+def _world(
+    tmp_path: Path,
+    *cards: CardState,
+    aws: Iterable[str] = (AWS_CARD,),
+    recorded: bool = True,
+) -> World:
     rig = make_rig(tmp_path)
+    if recorded:  # 終わったカードの一巡の記録が main に入った形
+        rig.world.record_finished(*(card.card_id for card in cards if card.phase == "C14"))
     compute = _aws_yaml()
     rig.world.put_on_main({COMPUTE_PATH: compute})
     client = MemoryS3(page_size=7)
@@ -357,12 +364,15 @@ def test_deletion_order_and_prefixes() -> None:
 
 @pytest.mark.parametrize(
     ("review", "phase"),
-    [("ADVANCE", "C14"), ("DEFERRED", "C14"), (None, "C14"), ("NOT_ADVANCE", "C10")],
+    [("ADVANCE", "C14"), ("unrecorded", "C14"), ("NOT_ADVANCE", "C10")],
 )
 def test_cards_that_are_not_finished_non_candidates_keep_their_s3_runs(
-    tmp_path: Path, review: str | None, phase: str
+    tmp_path: Path, review: str, phase: str
 ) -> None:
-    world = _world(tmp_path, _card(AWS_CARD, EXP, 1, review=review, phase=phase, repro=None))
+    """候補のカード・一巡の記録が main に無いカード・進行中のカードの S3 の上の出力は消えない。"""
+    recorded = review != "unrecorded"
+    card = _card(AWS_CARD, EXP, 1, review=review if recorded else None, phase=phase, repro=None)
+    world = _world(tmp_path, card, recorded=recorded)
     world.version(EXP, 1, (_hex("a"),))
     before = world.keys()
     for _ in range(3):
@@ -371,16 +381,47 @@ def test_cards_that_are_not_finished_non_candidates_keep_their_s3_runs(
     assert "deleted_places" not in world.checks()
 
 
+@pytest.mark.parametrize(("gate", "review"), [(False, None), (True, "DEFERRED"), (True, None)])
+def test_every_ending_that_is_not_a_candidate_is_cleared_from_s3(
+    tmp_path: Path, gate: bool, review: str | None
+) -> None:
+    """D70-1 = A の広げた範囲は、AWS のカードの S3 の上の出力にも同じ条件で当たる。不一致の再現の
+    出力・探索の記録が無い版は残し、残した理由を記録する（D70 §3.1、D37 の仮置き 33）。"""
+    card = _card(AWS_CARD, EXP, 2, review=review, repro="MISMATCH")
+    card.checks = {"gate_passed": True} if gate else {}
+    world = _world(tmp_path, card)
+    done = _hex("v1")
+    world.version(EXP, 1, (done,))
+    world.put(f"runs/experiments/{EXP}/v2/record.json", b"{}")
+    failed = _hex("failed")
+    world.run(failed)
+    repro = _repro(world)
+    keep = _fenced(world) | repro | world.keys(f"runs/{failed}/")
+    for _ in range(3):
+        world.rig.step()
+    assert world.keys() == keep
+    checks = world.checks()
+    assert set(checks["deleted_places"]) == {"run:v1", "repro:v2"}
+    assert {item["place"]: item["reason"] for item in checks["kept_places"]} == {
+        "repro:v1": "REPRO_NOT_MATCHED",
+        "run:v2": "NO_SEARCH_RECORD",
+    }
+
+
 def test_the_floor_deletion_never_touches_an_aws_card(tmp_path: Path) -> None:
     """経路 (2)（Mac の空きの下限の手前の削除）は AWS のカードに当てない（S3 を消しても Mac の空きは
     増えない）。経路 (1) の対象は全版。"""
     world = _world(tmp_path, _card(AWS_CARD, EXP, 2))
     runner = world.rig.runner()
-    card = StateStore(world.rig.paths.state_dir).load_card(AWS_CARD)
-    assert runner._cleanable(card, low_disk=True) == []
-    assert runner._cleanable(card, low_disk=False) == [1, 2]
+    store = StateStore(world.rig.paths.state_dir)
+    card, state = store.load_card(AWS_CARD), store.load_global()
+    assert state is not None
+    rig = world.rig
+    ctx = _Context(state, {AWS_CARD: card}, rig.clock.now(), rig.world.main)
+    assert runner._cleanable(ctx, card, low_disk=True) == []
+    assert runner._cleanable(ctx, card, low_disk=False) == [1, 2]
     ongoing = replace(card, phase="C13", review="NOT_ADVANCE")
-    assert runner._cleanable(ongoing, low_disk=True) == []
+    assert runner._cleanable(ctx, ongoing, low_disk=True) == []
 
 
 # --- 共有・待ち・読めない・届かない -------------------------------------------------------------

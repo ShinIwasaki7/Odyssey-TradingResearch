@@ -38,6 +38,8 @@ __all__ = [
     "BYTES_PER_TRIAL",
     "HASH_CHUNK",
     "KEPT_LINK",
+    "KEPT_NO_RECORD",
+    "KEPT_REPRO",
     "KEPT_UNREADABLE",
     "PLACE_REPRO",
     "PLACE_RUN",
@@ -47,6 +49,7 @@ __all__ = [
     "ScanStatus",
     "file_digest",
     "gb",
+    "has_search_record",
     "is_run_id",
     "kept_place",
     "mark_deleted",
@@ -77,12 +80,23 @@ _REDO: Final = re.compile(r"redo-([1-9][0-9]*)")
 #: 守りで残した理由の識別子（仮置き 20）。
 KEPT_LINK: Final = "LINK_OR_SPECIAL_FILE"
 KEPT_UNREADABLE: Final = "RUN_IDS_UNREADABLE"
+#: 版のディレクトリに探索の記録が無い（失敗した版など）か、版のディレクトリが手元に無いので、使った
+#: run を見つけられない（D70 §3.1、仮決定 17・20）。
+KEPT_NO_RECORD: Final = "NO_SEARCH_RECORD"
+#: 再現の結果が一致と記録されていない（不一致・記録なし）ので、再現の出力を残した（D70 §3.1）。
+KEPT_REPRO: Final = "REPRO_NOT_MATCHED"
 _PLACE: Final = re.compile(r"(run|repro):v([1-9][0-9]*)")
 _RUN_ID: Final = re.compile(r"[0-9a-f]{64}")
 
 
 def is_run_id(name: str) -> bool:
     return _RUN_ID.fullmatch(name) is not None
+
+
+def has_search_record(version_dir: Path) -> bool:
+    """版のディレクトリに探索の記録の表があるか（中身は読まない。評価の口の `run_ids` が読む場所と
+    同じ）。"""
+    return any((version_dir / "search").rglob("trial_units.parquet"))
 
 
 def gb(size: int) -> str:

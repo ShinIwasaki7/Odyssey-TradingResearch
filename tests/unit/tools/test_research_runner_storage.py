@@ -1,0 +1,297 @@
+"""研究が使うディスクの量の目安の知らせ（D70 §3.2 の 6・§3.3、仮決定 6）のテスト。
+
+人工の世界と一時ディレクトリだけを使う。目安は小さい人工の値に差し替える（大きさの測り方は実物）。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+from pathlib import Path
+
+import pytest
+
+from tests.fixtures.research_runner import START, FakeIssue, Rig, make_rig
+from tools.ops.hypothesis_cards.repo import DirView, ToolFailure
+from tools.ops.research_runner import runner as runner_module
+from tools.ops.research_runner.state import CardState, GlobalState, StateStore, format_time
+from tools.ops.research_runner.storage import (
+    STORAGE_PATH,
+    StorageLimits,
+    StorageUsage,
+    allocated_bytes,
+    load_usage,
+    measure,
+    save_usage,
+    storage_limits,
+)
+from tools.ops.research_runner.texts import NOTICE_LABEL, STORAGE_NOTICE_TITLE
+
+pytestmark = pytest.mark.repo_inputs(
+    "docs/data/oanda_mt5_full_fetch_2026-10-16/",
+    "docs/design/counting_rules/",
+    "docs/design/time_rules/",
+)
+
+GB = 1000**3
+REPO = Path(__file__).resolve().parents[3]
+CONFIG = b"schema_version: 1\ntotal_gb: 150\nrun_details_gb: 50\nversion_dirs: 4000\n"
+
+
+def _hex(seed: str) -> str:
+    return hashlib.sha256(seed.encode()).hexdigest()
+
+
+def _put(path: Path, size: int = 1) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"x" * size)
+    return path
+
+
+# --- 設定 ---------------------------------------------------------------------------------------
+
+
+def test_the_shipped_settings_are_the_approved_values() -> None:
+    assert storage_limits(DirView(REPO)) == StorageLimits(150 * GB, 50 * GB, 4000)
+
+
+def test_without_the_file_there_are_no_limits(tmp_path: Path) -> None:
+    assert storage_limits(DirView(tmp_path)) is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "schema_version: 1\n",
+        "schema_version: 2\ntotal_gb: 1\nrun_details_gb: 1\nversion_dirs: 1\n",
+        "schema_version: 1\ntotal_gb: 1\nrun_details_gb: 1\nversion_dirs: 1\nextra: 1\n",
+        "schema_version: 1\ntotal_gb: 0\nrun_details_gb: 1\nversion_dirs: 1\n",
+        "schema_version: 1\ntotal_gb: true\nrun_details_gb: 1\nversion_dirs: 1\n",
+        "schema_version: 1\ntotal_gb: 1.5\nrun_details_gb: 1\nversion_dirs: 1\n",
+        "- 1\n",
+    ],
+)
+def test_broken_settings_fail_loudly(tmp_path: Path, text: str) -> None:
+    path = tmp_path / STORAGE_PATH
+    path.parent.mkdir(parents=True)
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(ToolFailure):
+        storage_limits(DirView(tmp_path))
+
+
+# --- 測り方 -------------------------------------------------------------------------------------
+
+
+def test_allocated_bytes_counts_disk_blocks_once_and_never_follows_links(tmp_path: Path) -> None:
+    outside = _put(tmp_path / "outside" / "big.bin", 1_000_000)
+    root = tmp_path / "root"
+    first = _put(root / "a" / "one.bin", 100_000)
+    alone = allocated_bytes(root)
+    assert first.stat().st_blocks * 512 <= alone < 1_000_000
+    os.link(first, root / "a" / "same.bin")  # ハードリンクは 1 回だけ数える
+    (root / "link").symlink_to(outside)
+    assert allocated_bytes(root) - alone < 100_000
+
+
+def test_measure_separates_kept_runs_from_ongoing_ones(tmp_path: Path) -> None:
+    runs = tmp_path / "runs"
+    _put(runs / _hex("kept") / "t.bin", 300_000)
+    _put(runs / _hex("active") / "t.bin", 600_000)
+    _put(runs / "viewer" / "index.html", 600_000)
+    for name in ("v1", "v2", "notes"):
+        _put(runs / "experiments" / "c_one" / name / "record.json")
+    usage = measure(tmp_path, day="2026-11-24", active={_hex("active")})
+    assert usage.total is not None and usage.total >= 1_500_000
+    assert usage.run_details is not None and 300_000 <= usage.run_details < 600_000
+    assert usage.version_dirs == 2
+
+
+def test_what_cannot_be_measured_is_none_not_small(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`runs/` がリンク・読めないフォルダがある・進行中の run が分からない、は「測れない」。"""
+    _put(tmp_path / "elsewhere" / "experiments" / "c" / "v1" / "r.json")
+    (tmp_path / "repo").mkdir()
+    (tmp_path / "repo" / "runs").symlink_to(tmp_path / "elsewhere")
+    usage = measure(tmp_path / "repo", day="d", active=set())
+    assert usage == StorageUsage("d", None, None, None)
+    plain = tmp_path / "plain"
+    _put(plain / "runs" / _hex("a") / "t.bin")
+    assert measure(plain, day="d", active=None).run_details is None
+    original = os.listdir
+
+    def refused(path: Path) -> list[str]:
+        if Path(path).name == _hex("a"):
+            raise PermissionError("試験: 読めない")
+        return original(path)
+
+    monkeypatch.setattr(os, "listdir", refused)
+    usage = measure(plain, day="d", active=set())
+    assert usage.total is None and usage.run_details is None and usage.version_dirs == 0
+
+
+def test_a_broken_usage_file_is_measured_again(tmp_path: Path) -> None:
+    path = tmp_path / "usage.json"
+    assert load_usage(path) is None
+    for text in ("{", "[]", '{"day": "d"}', '{"day": "d", "total": "1"}'):
+        path.write_text(text, encoding="utf-8")
+        assert load_usage(path) is None
+    save_usage(path, StorageUsage("d", 1, None, 3))
+    assert load_usage(path) == StorageUsage("d", 1, None, 3)
+
+
+# --- 知らせ（1 歩を通す） -----------------------------------------------------------------------
+
+
+@pytest.fixture
+def rig(tmp_path: Path) -> Rig:
+    rig = make_rig(tmp_path)
+    rig.world.put_on_main({STORAGE_PATH: CONFIG})
+    return rig
+
+
+def _measured(
+    monkeypatch: pytest.MonkeyPatch, *values: tuple[int | None, int | None, int | None]
+) -> list[str]:
+    """測った値を、呼ばれた順に `values` に差し替える（最後の値をくり返す）。測った日を返す。"""
+    days: list[str] = []
+
+    def fake(repo: Path, *, day: str, active: object) -> StorageUsage:
+        days.append(day)
+        return StorageUsage(day, *values[min(len(days), len(values)) - 1])
+
+    monkeypatch.setattr(runner_module, "measure", fake)
+    return days
+
+
+def _issues(rig: Rig) -> list[FakeIssue]:
+    return [issue for issue in rig.world.issues.values() if issue.title == STORAGE_NOTICE_TITLE]
+
+
+def _lines(issue: FakeIssue) -> list[str]:
+    bodies = [issue.body, *(comment.body for comment in issue.comments)]
+    return [line for body in bodies for line in body.splitlines() if line.startswith("- ")]
+
+
+def test_at_the_limit_there_is_no_notice(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    days = _measured(monkeypatch, (150 * GB, 50 * GB, 4000))
+    rig.step()
+    assert len(days) == 1 and _issues(rig) == []
+
+
+def test_over_the_limit_writes_one_line_per_item_and_stops_nothing(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """超えた項目ごとに 1 行。止まりを立てず、何も消さない。同じ日は測り直さず、次の日も超えた
+    ままなら書き足さない。"""
+    detail = _put(rig.world.repo / "runs" / _hex("kept") / "t.bin")
+    days = _measured(monkeypatch, (150 * GB + GB, 51 * GB, 4001))
+    rig.step()
+    (issue,) = _issues(rig)
+    lines = _lines(issue)
+    assert issue.label == NOTICE_LABEL and len(lines) == 3
+    assert "研究全体の大きさが目安を超えた: 151.0 GB（目安 150.0 GB）" in lines[0]
+    assert "残している run の詳細の大きさが目安を超えた: 51.0 GB（目安 50.0 GB）" in lines[1]
+    assert "版のディレクトリの数が目安を超えた: 4,001 個（目安 4,000 個）" in lines[2]
+    assert rig.state()["reasons"] == [] and detail.exists()
+    assert not list(rig.paths.deleted_dir.glob("*.jsonl"))
+    rig.step()
+    assert len(days) == 1
+    rig.step(minutes=24 * 60)
+    assert len(days) == 2 and len(_lines(issue)) == 3 and len(_issues(rig)) == 1
+
+
+def test_going_back_under_and_over_again_writes_a_new_line(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _measured(monkeypatch, (151 * GB, 1, 1), (1, 1, 1), (152 * GB, 1, 1))
+    for _ in range(3):
+        rig.step(minutes=24 * 60)
+    (issue,) = _issues(rig)
+    assert [line.split("（")[0] for line in _lines(issue)] == [
+        "- 研究全体の大きさが目安を超えた: 151.0 GB",
+        "- 研究全体の大きさが目安を超えた: 152.0 GB",
+    ]
+
+
+def test_what_could_not_be_measured_is_told_and_not_read_as_under(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """測れなかった項目は「測れなかった」と 1 行書く。超えたままの項目が一度測れなくても、戻ったとは
+    読まない（次に測れて超えていても書き足さない）。"""
+    _measured(monkeypatch, (151 * GB, 1, 1), (None, 1, 1), (151 * GB, 1, 1))
+    for _ in range(3):
+        rig.step(minutes=24 * 60)
+    (issue,) = _issues(rig)
+    lines = _lines(issue)
+    assert len(lines) == 2
+    assert lines[1].startswith("- 研究全体の大きさを測れなかった（目安 150.0 GB）")
+
+
+def test_a_notice_that_could_not_be_written_is_retried_without_measuring(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    days = _measured(monkeypatch, (151 * GB, 1, 1))
+    create = rig.github.create_issue
+    down = {"on": True}
+
+    def flaky(*, title: str, body: str, label: str) -> int:
+        if down["on"]:
+            raise ToolFailure("試験: GitHub に届かない")
+        return create(title=title, body=body, label=label)
+
+    monkeypatch.setattr(rig.github, "create_issue", flaky)
+    notes = rig.step()
+    assert any("GitHub に届かない" in note for note in notes) and _issues(rig) == []
+    down["on"] = False
+    rig.step()
+    assert len(days) == 1 and len(_issues(rig)) == 1
+
+
+def test_without_settings_nothing_is_measured(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig = make_rig(tmp_path)
+    days = _measured(monkeypatch, (151 * GB, 1, 1))
+    monkeypatch.setattr(runner_module, "storage_limits", lambda view: None)
+    rig.step()
+    assert days == [] and _issues(rig) == [] and not rig.paths.storage_usage_path.exists()
+
+
+def test_a_real_measurement_counts_only_kept_runs(rig: Rig) -> None:
+    """差し替えなしで 1 歩を通す: 進行中のカードの版だけが使う run は数えず、ほかの版も使う run と、
+    どの版の記録にも無い run（失敗した版など）は数える。"""
+    card = CardState(
+        card_id="h-20261125-ongoing",
+        mouth="human",
+        phase="C7",
+        taken_at=format_time(START),
+        experiment="c_ongoing",
+        version=1,
+    )
+    store = StateStore(rig.paths.state_dir)
+    store.save_card(card)
+    store.save_global(
+        GlobalState(boot_id="boot-1", cards=[card.card_id], weekly_last_week="2026-11-23")
+    )
+    mine, shared, failed = _hex("mine"), _hex("shared"), _hex("failed")
+    ids = {
+        str(rig.paths.version_dir("c_ongoing", 1)): (mine, shared),
+        str(rig.paths.version_dir("c_hand_run", 1)): (shared,),
+    }
+
+    def run_ids(version_dir: Path) -> tuple[str, ...]:
+        return ids.get(str(version_dir), ())
+
+    rig.evaluation.run_ids = run_ids  # type: ignore[method-assign]
+    for name in ids:
+        _put(Path(name) / "record.json")
+    for run_id in (mine, shared, failed):
+        _put(rig.world.repo / "runs" / run_id / "t.bin", 200_000)
+    rig.workers.hold.update({"analyst_change"})
+    rig.step()
+    usage = load_usage(rig.paths.storage_usage_path)
+    assert usage is not None and usage.total is not None and usage.total >= 600_000
+    assert usage.run_details is not None and 400_000 <= usage.run_details < 600_000
+    assert usage.version_dirs == 2
+    assert _issues(rig) == []

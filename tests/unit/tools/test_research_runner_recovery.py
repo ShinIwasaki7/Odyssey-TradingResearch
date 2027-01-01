@@ -737,6 +737,7 @@ def test_auto_deletion_keeps_a_last_version_that_meets_the_standard(rig: Rig) ->
     card = store.load_card(CARD_ID)
     card.phase, card.reservations = "C14", []
     store.save_card(card)
+    rig.world.record_finished(CARD_ID)
     whole = store.load_global()
     assert whole is not None
     whole.reasons = []

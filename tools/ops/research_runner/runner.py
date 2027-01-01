@@ -181,6 +181,8 @@ from tools.ops.research_runner.compute import (
 from tools.ops.research_runner.disk import (
     BYTES_PER_TRIAL,
     KEPT_LINK,
+    KEPT_NO_RECORD,
+    KEPT_REPRO,
     KEPT_UNREADABLE,
     PLACE_REPRO,
     PLACE_RUN,
@@ -188,6 +190,7 @@ from tools.ops.research_runner.disk import (
     ScanStatus,
     file_digest,
     gb,
+    has_search_record,
     is_run_id,
     kept_place,
     mark_deleted,
@@ -425,6 +428,12 @@ from tools.ops.research_runner.state import (
     parse_time,
     write_json,
 )
+from tools.ops.research_runner.storage import (
+    load_usage,
+    measure,
+    save_usage,
+    storage_limits,
+)
 from tools.ops.research_runner.store import (
     LocalStore,
     ObjectInfo,
@@ -465,6 +474,8 @@ from tools.ops.research_runner.texts import (
     STAGE_NOTICE_INTRO,
     STAGE_NOTICE_TITLE,
     STOP_LABEL,
+    STORAGE_NOTICE_INTRO,
+    STORAGE_NOTICE_TITLE,
     STRAY_TITLE,
     WEEKLY_LABEL,
     WEEKLY_TITLE,
@@ -507,6 +518,7 @@ from tools.ops.research_runner.texts import (
     stage_notice_line,
     stall_lines,
     stall_question,
+    storage_notice_line,
     stray_body,
     stray_line,
     weekly_body,
@@ -571,6 +583,8 @@ WAIT_NOTICE_AFTER: Final = timedelta(hours=2)
 #: `GlobalState.waiting_since` の鍵（知らせの記録の名前も同じ）。
 _LAUNCH_GIT: Final = "launch_git"
 _EXEC_SEND: Final = "exec_send"
+#: 研究が使うディスクの量の知らせの記録の名前（D70 §3.3）。
+_STORAGE_NOTICE: Final = "storage"
 #: カードの段の外の PR（実行記録・発想役のカード）で、検査の再実行がツールの失敗で続いたとき、
 #: 「1 回やった」とみなすまでの歩の数（後片付けの PR の仮置き。カードの段の T4 と同じ「1 回やり
 #: 直して、2 回目で諦める」）。
@@ -624,6 +638,9 @@ _WORKER_PHASES: Final = {
 _EXPERIMENT_NAME: Final = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]*")
 #: 報告の書き直し（`REWRITE_REPORT`）でも消さない記録（片づけ済みの保存先。D32 の仮置き 20）。
 _DISK_RECORDS: Final = ("deleted_places", "kept_places", "deleted_versions")
+#: 採用審査が「進める」でない終わり方の、審査の結果（結果なし・「進めない」・保留。D70 §3.1）。
+#: ここに無い値は読めない結果として、片づけの対象にしない（D70 §4.2）。
+_NOT_CANDIDATE: Final = frozenset({None, "NOT_ADVANCE", "DEFERRED"})
 #: 消すと作り直せなくなるもの（D32 §3.1 の表の列の名前。候補の一覧の短い区分）。
 _REBUILD_RUN: Final = "レポートの作り直し・審査のやり直し・トレードの図示（再実行が要る）"
 _REBUILD_REPRO: Final = "実行し直した run の詳細（照合の報告は残る。元の run の詳細の写し）"
@@ -696,6 +713,11 @@ class Paths:
     @property
     def deleted_dir(self) -> Path:
         return self.runner_dir / "deleted"
+
+    @property
+    def storage_usage_path(self) -> Path:
+        """研究が使うディスクの量の、最後に測った値（1 日 1 回。D70 §3.3。`storage`）。"""
+        return self.state_dir / "storage_usage.json"
 
     @property
     def figures_dir(self) -> Path:
@@ -845,6 +867,9 @@ class _Context:
     #: （D32 §3.11）。
     run_index: dict[tuple[str, int], tuple[str, ...] | None] | None = None
     version_dirs: dict[tuple[str, int], Path] = field(default_factory=dict)
+    #: main の `done/` のファイルの一覧（コミット → パス。読めなければ `None`）。1 歩の中で、同じ
+    #: コミットは 1 回だけ読む（一巡の記録が main に入ったかの確かめ。D70 §3.1）。
+    done_files: dict[str, frozenset[str] | None] = field(default_factory=dict)
     #: この 1 歩で merge を頼んだ PR（PR ごとに 1 歩に 1 回。D33 の仮置き 5）。
     merge_asked: set[int] = field(default_factory=set)
     #: この 1 歩で出来事の歴史（閉じられたことがあるか）を読めなかった PR（頼めない。止まりの
@@ -966,6 +991,7 @@ class Runner:
             self._ideator,
             self._figures,
             self._weekly,
+            self._storage_notices,
         ):
             try:
                 stage(ctx)
@@ -3675,21 +3701,26 @@ class Runner:
         ctx.notes.extend(broken)
         return cards
 
-    def _switch_ready(self, card: CardState) -> bool:
+    def _switch_ready(self, ctx: _Context, card: CardState) -> bool:
         """正本を S3 に切り替えてよい段か（D40 §4.2、仮置き 9）。
 
-        終わりの段（C14）に入っていること。片づけの対象のカード（関門を通り、審査が「進めない」。
+        終わりの段（C14）に入っていること。片づけの対象のカード（候補でないカードの全部。D70 §3.1。
         カードが C14 に入った後は変わらない条件だけで見る）は、全版の 2 種類の保存先の片づけ済みの
-        記録がそろうまで待つ。対象外のカード（それ以外の C14 のカードすべて）は片づけが起きない
-        ので待たない。`_finished_not_candidate` は一時的な条件も含むので使わない。
+        記録がそろうまで待つ（切り替えの後は、人間が手元の版のディレクトリを消してよくなり、消す
+        run を見つけられなくなるため）。対象外のカード（候補のカードと、一巡の記録が main に
+        無いまま、待つ PR も止まりも無いカード）は片づけが起きないので待たない。
         """
         if card.phase != CardPhase.C14.name:
             return False
         if self._reproduce_pending(card):
             return False
-        if card.checks.get("gate_passed") and card.review == "NOT_ADVANCE":
-            return all(place_done(card.checks, place) for place in places_of(card.version))
-        return True
+        if all(place_done(card.checks, place) for place in places_of(card.version)):
+            return True
+        if not self._tidy_target(card):
+            return True
+        if not self._settled(card):
+            return False  # 報告の PR の merge・止まりの解除の後に片づける
+        return self._recorded_on_main(ctx, card) is False
 
     @staticmethod
     def _reproduce_pending(card: CardState) -> bool:
@@ -3820,7 +3851,7 @@ class Runner:
             waiting = card.phase == CardPhase.C14.name and self._reproduce_pending(card)
             if waiting:
                 reproduce_waits.add(card.card_id)
-            elif self._switch_ready(card):
+            elif self._switch_ready(ctx, card):
                 conflict = self._switch_results(ctx, card, remote)
                 if conflict:
                     stopped[result.card_id] = conflict
@@ -9500,31 +9531,74 @@ class Runner:
     #
     # 経路は 3 つ（D32 §5.1）。どれも保存先ごとの記録（`checks.deleted_places`・`kept_places`）と
     # 消し方の守り（`disk.scan_place`）と消した一覧（`runs/runner/deleted/`）を共にする。
-    # (1) 候補でない終わりのカードの全版（1 歩ごと・空きに関係なく・1 歩に 1 つの保存先）。
+    # (1) 終わったカードのうち、候補でないもの全部の全版（1 歩ごと・空きに関係なく・1 歩に 1 つの
+    #     保存先。D70-1 = A で、関門を通らずに終わったカードなどにも広げた）。
     # (2) 下限の手前の削除（起動の前に空きが足りないとき。審査が「進めない」と分かったカードだけ）。
     # (3) 再現の一致の直後の、再現の出力の `runs/`（照合の報告は残す）。
 
-    def _finished_not_candidate(self, card: CardState) -> bool:
-        """経路 (1) の条件の (1)〜(3)（D32 §3.2）: 候補でない終わり（`phase` が C14・関門を通った・
-        審査が `NOT_ADVANCE`。D32 の決定 10）・未解除の理由が 0 件・一巡の報告の PR が merge 済み
-        （`card.pr` と送信待ちが空）。"""
+    def _finished_not_candidate(self, ctx: _Context, card: CardState) -> bool:
+        """経路 (1) の条件の (1)〜(3)（D32 §3.2、D70 §3.1）: 候補でない終わり（`_tidy_target`）・
+        未解除の理由が 0 件で一巡の報告の PR が残っていない（`_settled`）・一巡の記録が main に
+        入った（`_recorded_on_main`。PR がそもそも作られなかったカードは消さない）。"""
         return (
-            card.phase == CardPhase.C14.name
-            and bool(card.checks.get("gate_passed"))
-            and card.review == "NOT_ADVANCE"
-            and not card.reasons
-            and card.pr is None
-            and card.sending is None
-            and card.ending is None
+            self._settled(card)
+            and card.phase == CardPhase.C14.name
+            and self._recorded_on_main(ctx, card) is True
+            and self._tidy_target(card)
         )
 
-    def _cleanable(
-        self, card: CardState, *, low_disk: bool, ctx: _Context | None = None
-    ) -> list[int]:
-        """そのカードで片づけてよい版。経路 (1) の条件がそろえば全版（決定 1・2）。下限の手前
-        （`low_disk`）では、関門を通り審査が「進めない」と分かったカードの最後でない版と、判定が
-        「満たす」でない最後の版も（経路 (2)。D25 §4.5 の 2、決定 17・18）。候補のカード・審査の
-        結果がまだ出ていないカード・関門を通らずに終わったカードは空（決定 10・17・18）。場所の
+    def _tidy_target(self, card: CardState) -> bool:
+        """候補でない終わりか（D70-1 = A）: 終わりの段に着いたカードのうち、採用審査が「進める」
+        でないもの全部。比較の基準の試みは入らない。カードが C14 に入った後は変わらない。
+
+        審査が台帳に「進める」の行を書いた後、結果を状態に写す前に人間がカードを終えると、状態には
+        結果が残らない。そのカードも候補として残す（審査台帳の行を見る）。"""
+        if (
+            card.phase != CardPhase.C14.name
+            or _is_baseline(card)
+            or card.review not in _NOT_CANDIDATE
+        ):
+            return False
+        return card.review == "NOT_ADVANCE" or not self._proceeded_in_ledger(card)
+
+    def _proceeded_in_ledger(self, card: CardState) -> bool:
+        """審査台帳の、このカードのどれかの版の最新の行が「進める」か。"""
+        ledger = self._exec_file(REVIEW_LEDGER)
+        return any(
+            review_result(ledger, str(info["experiment_id"]), int(info.get("execution", 0)))
+            == "PROCEED"
+            for info in card.executions.values()
+            if info.get("experiment_id")
+        )
+
+    @staticmethod
+    def _settled(card: CardState) -> bool:
+        """未解除の理由が 0 件で、待っている PR・送信待ち・終える途中の印が無いか。"""
+        return not card.reasons and card.pr is None and card.sending is None and card.ending is None
+
+    def _recorded_on_main(self, ctx: _Context, card: CardState) -> bool | None:
+        """一巡の記録が main に入ったか（D70 §3.1）: カードを `done/` に移す PR（一巡の報告の PR を
+        含む）が書く 2 つのファイル、`done/<カード>.yaml` と終わり方の記録
+        `done/<カード>.outcome.yaml` が、どちらも `origin/main` にあるか。ファイルの名前だけを見る。
+        一覧を読めなければ `None`（確かめられない。消さない）。"""
+        if ctx.origin not in ctx.done_files:
+            try:
+                found = frozenset(self._view(ctx).list(f"{HYPOTHESES_DIR}/done/"))
+            except ToolFailure as exc:
+                ctx.notes.append(f"main の done/ の一覧を読めないので、片づけを待つ: {exc}")
+                ctx.done_files[ctx.origin] = None
+            else:
+                ctx.done_files[ctx.origin] = found
+        files = ctx.done_files[ctx.origin]
+        if files is None:
+            return None
+        return {card_path("done", card.card_id), outcome_path(card.card_id)} <= files
+
+    def _cleanable(self, ctx: _Context, card: CardState, *, low_disk: bool) -> list[int]:
+        """そのカードで片づけてよい版。経路 (1) の条件がそろえば全版（決定 1・2、D70-1）。下限の手前
+        （`low_disk`。経路 (2)）は、関門を通り審査が「進めない」と分かったカードだけで、終わって
+        いなければ最後でない版と、判定が「満たす」でない最後の版（D25 §4.5 の 2、決定 17・18。
+        D70 は変えない）。候補のカード・審査の結果がまだ出ていないカードは空（決定 17・18）。場所の
         記録を読めないカードも空（消さない側。D40 §8.7 の D2 a）。"""
         if not _EXPERIMENT_NAME.fullmatch(card.experiment or "") or card.version < 1:
             return []
@@ -9536,12 +9610,13 @@ class Runner:
             # 当てる（D37 の仮置き 33。実装 PR 7）。経路 (2) は Mac の空きのための削除なので当てない
             # （S3 を消しても Mac の空きは増えない。D37 §4.3「Mac の空きの確かめは Mac で走らせる
             # 仕事にだけ」）。
-            if not low_disk and self._finished_not_candidate(card):
+            if not low_disk and self._finished_not_candidate(ctx, card):
                 return list(range(1, card.version + 1))
             return []
-        if self._finished_not_candidate(card):
+        past_review = bool(card.checks.get("gate_passed")) and card.review == "NOT_ADVANCE"
+        if (not low_disk or past_review) and self._finished_not_candidate(ctx, card):
             return list(range(1, card.version + 1))
-        if low_disk and card.checks.get("gate_passed") and card.review == "NOT_ADVANCE":
+        if low_disk and past_review:
             versions = list(range(1, card.version))
             if self._cannot_enter_review(card):
                 versions.append(card.version)
@@ -9592,11 +9667,20 @@ class Runner:
         for card in ctx.cards.values():
             if not _EXPERIMENT_NAME.fullmatch(card.experiment or ""):
                 continue
-            cleanable = set(self._cleanable(card, low_disk=low_disk, ctx=ctx))
+            done = {
+                version
+                for version in range(1, card.version + 1)
+                if place_done(card.checks, place_name(PLACE_RUN, version))
+            }
+            # 全版が片づいたカードでは、片づけてよいかを確かめ直さない（終わったカードが増えても、
+            # 1 歩の手間を増やさない）。
+            cleanable = (
+                set()
+                if len(done) == card.version
+                else set(self._cleanable(ctx, card, low_disk=low_disk))
+            )
             for version in range(1, card.version + 1):
-                free = version in cleanable or place_done(
-                    card.checks, place_name(PLACE_RUN, version)
-                )
+                free = version in done or version in cleanable
                 key = (card.experiment, version)
                 owners[key] = owners.get(key, True) and free
         return {key for key, free in owners.items() if free}
@@ -9691,6 +9775,17 @@ class Runner:
             # 照合の報告 `reproduction.json` と基点のほかのものは消さない（仮置き 22、§3.14 の 3）。
             # やり直しの出力 `redo-<n>/runs/` も同じ保存先に数える（D56 §6.2）。
             targets = repro_copies(self.paths.repro_out(card.experiment, version))
+            held = self._hold_repro(
+                card,
+                place,
+                [
+                    target.relative_to(self.paths.repo).as_posix()
+                    for target in targets
+                    if os.path.lexists(target)
+                ],
+            )
+            if held is not None:
+                return held
         else:
             index = self._run_index(ctx)
             if index is None:
@@ -9702,6 +9797,24 @@ class Runner:
                 where = ctx.version_dirs.get((card.experiment, version))
                 paths = [] if where is None else [where.relative_to(self.paths.repo).as_posix()]
                 mark_kept(card.checks, place, KEPT_UNREADABLE, paths)
+                self.store.save_card(card)
+                return "free"
+            where = ctx.version_dirs.get((card.experiment, version))
+            if (
+                not ids
+                and where is not None
+                and not has_search_record(where)
+                and (where.is_dir() or self.places.results_on_s3(card.card_id))
+            ):
+                # 探索の記録が無い版（失敗した版）か、正本を S3 に切り替えた後に手元の版の
+                # ディレクトリが消された版: 使った run を見つけられない。「消した」と記録せず、
+                # 残したと記録する（D70 §3.1、仮決定 17・20）。
+                mark_kept(
+                    card.checks,
+                    place,
+                    KEPT_NO_RECORD,
+                    [where.relative_to(self.paths.repo).as_posix()],
+                )
                 self.store.save_card(card)
                 return "free"
             present = [item for item in ids if os.path.lexists(runs / item)]
@@ -9775,6 +9888,20 @@ class Runner:
             )
         return "work" if heavy else "free"
 
+    def _hold_repro(self, card: CardState, place: str, paths: Sequence[str]) -> str | None:
+        """一致と記録されていない再現の出力（`paths`）を残す（D70 §3.1。不一致は原因の調べに
+        要る）。返す値は `_clear_place` と同じ。`None` なら、いつもの片づけを続ける（一致と記録
+        された・残す物が無い）。再現の予約か実行中の再現があれば、結果が決まるまで待つ。"""
+        if card.repro == "MATCH":
+            return None
+        if self._reproduce_pending(card):
+            return "wait"
+        if not paths:
+            return None
+        mark_kept(card.checks, place, KEPT_REPRO, paths)
+        self.store.save_card(card)
+        return "free"
+
     def _listing(self, ctx: _Context) -> Path:
         return self.paths.deleted_dir / f"{ctx.now.strftime('%Y%m%dT%H%M%SZ')}.jsonl"
 
@@ -9782,8 +9909,8 @@ class Runner:
         """1 歩ごとの片づけ（全体の停止の間も。D32 §3.5）: 経路 (3) と経路 (1)。"""
         listing = self._listing(ctx)
         for card in self._ordered(ctx):
-            # 経路 (3): 再現が一致と記録された（決定 3・19）。終わったカード（C14）は経路 (1) か、
-            # 関門を通らずに終わったなら残す（決定 10）ので当てない。
+            # 経路 (3): 再現が一致と記録された（決定 3・19）。終わったカード（C14）は経路 (1) が
+            # 扱うので当てない。
             place = place_name(PLACE_REPRO, 1)
             if (
                 card.repro == "MATCH"
@@ -9802,7 +9929,11 @@ class Runner:
         allowance = 1  # 経路 (1) は 1 歩に 1 つの保存先まで（仮置き 18。手元と S3 で共にする）
         released: set[tuple[str, int]] | None = None
         for card in self._ordered(ctx):
-            if not self._finished_not_candidate(card):
+            if card.phase != CardPhase.C14.name or all(
+                place_done(card.checks, place) for place in places_of(card.version)
+            ):
+                continue  # 終わっていない・もう片づいた
+            if not self._finished_not_candidate(ctx, card):
                 continue
             if not _EXPERIMENT_NAME.fullmatch(card.experiment or ""):
                 ctx.notes.append(
@@ -9844,7 +9975,7 @@ class Runner:
                     f"{card.card_id}: 実験名が保存先の名前でないので自動の削除をしない"
                 )
                 continue
-            for version in self._cleanable(card, low_disk=True, ctx=ctx):
+            for version in self._cleanable(ctx, card, low_disk=True):
                 for kind in (PLACE_RUN, PLACE_REPRO):
                     place = place_name(kind, version)
                     if place_done(card.checks, place):
@@ -9852,6 +9983,87 @@ class Runner:
                     self._clear_place(ctx, card, place, listing, released=released, allowed=True)
                     if self._free_disk() >= need:
                         return
+
+    def _active_runs(self, ctx: _Context) -> set[str] | None:
+        """進行中のカードの版だけが使う run の識別子（残している run の詳細に数えない。D70 §3.3）。
+        ほかの版も使う run は数える。読めない版は「進行中でない」側に倒す（多めに数える）。版の
+        ディレクトリの一覧を読めなければ `None`。"""
+        index = self._run_index(ctx)
+        if index is None:
+            return None
+        ongoing = {
+            (card.experiment, version)
+            for card in ctx.cards.values()
+            if card.phase != CardPhase.C14.name and not _is_baseline(card)
+            for version in range(1, card.version + 1)
+        }
+        active: set[str] = set()
+        others: set[str] = set()
+        for key, ids in index.items():
+            (active if key in ongoing else others).update(ids or ())
+        return active - others
+
+    def _storage_notices(self, ctx: _Context) -> None:
+        """研究が使うディスクの量と版のディレクトリの数が目安を超えたら、答えを求めない知らせの
+        issue に、項目ごとに 1 行書く（D70 §3.2 の 6・§3.3、仮決定 6）。止めない・消さない。
+
+        測るのは 1 日 1 回（日本時間の日付が変わった後の最初の 1 歩）。測った値を残すので、GitHub に
+        書けなかった 1 歩の次は、測り直さずに書くだけをやり直す。測れなかった項目も 1 行書く
+        （知らせが無いことを「超えていない」と読み違えないため）。目安の下に戻った項目は、次に
+        超えたときにまた 1 行書く。"""
+        limits = storage_limits(self._view(ctx))
+        if limits is None:
+            return
+        day = ctx.now.astimezone(JST).strftime("%Y-%m-%d")
+        usage = load_usage(self.paths.storage_usage_path)
+        if usage is None or usage.day != day:
+            usage = measure(self.paths.repo, day=day, active=self._active_runs(ctx))
+            save_usage(self.paths.storage_usage_path, usage)
+        items: tuple[tuple[str, str, int | None, int, Callable[[int], str]], ...] = (
+            ("total", "研究全体の大きさ", usage.total, limits.total, gb),
+            (
+                "run_details",
+                "残している run の詳細の大きさ",
+                usage.run_details,
+                limits.run_details,
+                gb,
+            ),
+            (
+                "version_dirs",
+                "版のディレクトリの数",
+                usage.version_dirs,
+                limits.version_dirs,
+                lambda count: f"{count:,} 個",
+            ),
+        )
+        settled: set[str] = set()
+        lines: list[tuple[str, str]] = []
+        for name, what, used, limit, show in items:
+            unread = f"{name}:unread"
+            if used is not None:
+                settled.add(unread)
+                if used <= limit:
+                    settled.add(name)
+                    continue
+            line = storage_notice_line(
+                what=what,
+                used=None if used is None else show(used),
+                limit=show(limit),
+                at=format_time(ctx.now),
+            )
+            lines.append((unread if used is None else name, line))
+        path = self.paths.notices_dir / f"{_STORAGE_NOTICE}.json"
+        issue, written = self._notice_record(path)
+        if written & settled:
+            write_json(path, {"issue": issue, "written": sorted(written - settled)})
+        for key, line in lines:
+            self._notice_once(
+                name=_STORAGE_NOTICE,
+                title=STORAGE_NOTICE_TITLE,
+                intro=STORAGE_NOTICE_INTRO,
+                key=key,
+                line=line,
+            )
 
     # --- 研究の保存先（S3）の片づけ（D37 §4.3・§5.3.4、仮置き 33。D37 の実装 PR 7） -------------
     #
@@ -9994,6 +10206,9 @@ class Runner:
                 for info in remote.list(base)
                 if is_repro_copy(info.key.removeprefix(f"{base}/"))
             ]
+            held = self._hold_repro(card, place, [f"s3:{base}"] if objects else [])
+            if held is not None:
+                return held
         else:
             index = self._s3_run_index(ctx)
             if index is None:
@@ -10005,6 +10220,19 @@ class Runner:
                     card.checks,
                     place,
                     KEPT_UNREADABLE,
+                    [f"s3:{version_prefix(card.experiment, version)}"],
+                )
+                self.store.save_card(card)
+                return "free"
+            if not ids and not has_search_record(
+                self._workcopy_root() / INDEX_DIR / version_prefix(card.experiment, version)
+            ):
+                # 探索の記録が無い版（失敗した版など）: 手元と同じく「残した」と記録する
+                # （D70 §3.1）。
+                mark_kept(
+                    card.checks,
+                    place,
+                    KEPT_NO_RECORD,
                     [f"s3:{version_prefix(card.experiment, version)}"],
                 )
                 self.store.save_card(card)
@@ -10085,10 +10313,15 @@ class Runner:
 
     # --- ディスク不足の問いの候補の一覧（D32 の決定 5・13、仮置き 9・10、§3.14 の 2・3） ----------
 
-    def _place_state(self, card: CardState, place: str) -> str:
+    def _place_state(self, ctx: _Context, card: CardState, place: str) -> str:
         """候補の一覧の「状態」の欄（段・記録だけから決める。判定の値を使わない）。"""
         checks = card.checks
         kept = kept_place(checks, place)
+        if kept is not None and kept.get("reason") == KEPT_REPRO:
+            result = (
+                "不一致（原因の調べに要る。" if card.repro == "MISMATCH" else "結果の記録なし（"
+            )
+            return f"再現の{result}Voyager Research Engine は消さない）"
         if kept is not None:
             return f"守りで残した（Voyager Research Engine は消さない。{kept.get('reason')}）"
         if place_done(checks, place):
@@ -10099,16 +10332,25 @@ class Runner:
                 return "再現の不一致（原因の調べに要る。Voyager Research Engine は消さない）"
             if card.repro == "MATCH" and card.phase != CardPhase.C14.name:
                 return "再現の一致の写し（次の 1 歩で Voyager Research Engine が消す）"
-        if self._finished_not_candidate(card):
+        if _is_baseline(card):
+            return "比較の基準（Voyager Research Engine は消さない）"
+        if self._finished_not_candidate(ctx, card):
             return "候補でない終わり（Voyager Research Engine が 1 歩に 1 つずつ消している途中）"
         if card.review == "ADVANCE":
             return "候補のカード（Voyager Research Engine は消さない）"
+        if card.phase == CardPhase.C14.name:
+            if not self._tidy_target(card):
+                return "審査の結果を確かめられない終わり（Voyager Research Engine は消さない）"
+            if self._settled(card):
+                return (
+                    "一巡の記録が main にあると確かめられない終わり"
+                    "（Voyager Research Engine は消さない）"
+                )
+            return "候補でない終わり（報告の PR が入った後に Voyager Research Engine が消す）"
         if card.checks.get("gate_passed") and card.review == "NOT_ADVANCE":
             return "審査が「進めない」（カードの終わりの後に Voyager Research Engine が消す）"
         if card.checks.get("gate_passed"):
             return "審査の結果待ち（Voyager Research Engine は消さない）"
-        if card.phase == CardPhase.C14.name:
-            return "関門を通らずに終わった（Voyager Research Engine は消さない）"
         return "一巡の途中（Voyager Research Engine は消さない）"
 
     def _disk_candidates(self, ctx: _Context, *, free: int, need: int) -> list[str]:
@@ -10180,7 +10422,7 @@ class Runner:
                             "（run の識別子を読めない）",
                             "count": 0,
                             "bytes": 0,
-                            "state": self._place_state(card, place),
+                            "state": self._place_state(ctx, card, place),
                             "rebuild": _REBUILD_RUN,
                             "paths": [] if where is None else [relative(where)],
                         }
@@ -10199,7 +10441,7 @@ class Runner:
                                 f"（runs/ 直下の 64 桁の名前 {len(present)} 個）",
                                 "count": len(present),
                                 "bytes": sum(tree_size(runs / item) for item in present),
-                                "state": self._place_state(card, place),
+                                "state": self._place_state(ctx, card, place),
                                 "rebuild": _REBUILD_RUN,
                                 "paths": [f"runs/{item}" for item in present],
                             }
@@ -10220,7 +10462,7 @@ class Runner:
                             "name": f"カード {card.card_id} の版 {version} の再現の出力の runs/",
                             "count": len(present_copies),
                             "bytes": size,
-                            "state": self._place_state(card, place),
+                            "state": self._place_state(ctx, card, place),
                             "rebuild": _REBUILD_REPRO,
                             "paths": [relative(path) for path in present_copies],
                         }

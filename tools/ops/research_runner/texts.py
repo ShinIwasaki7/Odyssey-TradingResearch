@@ -50,6 +50,8 @@ __all__ = [
     "SCREENING_STUCK_NOTICE_TITLE",
     "STAGE_NOTICE_INTRO",
     "STAGE_NOTICE_TITLE",
+    "STORAGE_NOTICE_INTRO",
+    "STORAGE_NOTICE_TITLE",
     "STEP_FAILED_NOTICE_TITLE",
     "EXEC_SEND_NOTICE_INTRO",
     "EXEC_SEND_NOTICE_TITLE",
@@ -57,6 +59,7 @@ __all__ = [
     "LAUNCH_GIT_NOTICE_TITLE",
     "since_line",
     "stage_notice_line",
+    "storage_notice_line",
     "step_failed_body",
     "STRAY_TITLE",
     "PR_KIND_NAMES",
@@ -688,6 +691,23 @@ STAGE_NOTICE_INTRO: Final = (
 )
 
 
+#: 研究が使うディスクの量が目安を超えた知らせ（D70 §3.3、仮決定 6。答えを求めない。ラベルは
+#: `NOTICE_LABEL`）。
+STORAGE_NOTICE_TITLE: Final = "[runner] 知らせ: 研究が使うディスクの量が目安を超えた"
+STORAGE_NOTICE_INTRO: Final = (
+    "研究が使うディスクの量か、版のディレクトリの数が、目安（configs/runner/storage.yaml）を"
+    "超えたか、測れなかった知らせ（設計書 D70 の第3.2節・第3.3節）。Voyager Research Engine が"
+    "1 日 1 回測る。研究は止めず、この知らせをきっかけに何かを消すこともない。"
+    "「残している run の詳細」は、"
+    "runs/<run_id>/（バックテスト 1 回ごとの出力）のうち、進行中のカードの分を除いた物で、候補の"
+    "カード・比較の基準・失敗した版の出力などが入る。減らすときは、人間が要らない物を選んで消す。"
+    "版のディレクトリの数が超えたら、まとめる実装（D70 の第3.2節）を入れる時期である。"
+    "答えは要らない（Voyager Research Engine はこの issue のコメントを読まない）。項目ごとに"
+    "1 回だけ書き、目安の下に戻った後にまた超えたら、もう 1 行書く。成績の数値・判定の値は"
+    "書かない。"
+)
+
+
 #: 終わったカードの再現の知らせの行の「何が起きたか」（D40 §0.5.12、D56 §5.9 の決定 11）。
 REPRO_NOTICE_VANISHED: Final = "途中で消えた（未記録のまま）"
 REPRO_NOTICE_MISMATCH: Final = "結果が一致しない（「不一致」と記録）"
@@ -1146,6 +1166,13 @@ def screening_notice_line(*, card: str, detail: str, at: str) -> str:
     """事前スクリーニングなしで起動待ちへ進めた知らせの 1 行（カードの名前・理由・時刻だけ。
     形は再現の失敗の知らせの行 `repro_notice_line` にそろえる）。"""
     return f"- カード {card}・{detail}・{at}"
+
+
+def storage_notice_line(*, what: str, used: str | None, limit: str, at: str) -> str:
+    """研究が使うディスクの量の知らせの 1 行（項目・測った値・目安・時刻だけ）。`used` が
+    `None` なら測れなかった。"""
+    head = f"{what}を測れなかった" if used is None else f"{what}が目安を超えた: {used}"
+    return f"- {head}（目安 {limit}）・{at}"
 
 
 def stage_notice_line(*, card: str, what: str, at: str) -> str:
