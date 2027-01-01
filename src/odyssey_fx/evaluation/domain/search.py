@@ -3866,8 +3866,9 @@ TRIAL_LEDGER_SCHEMA_VERSION_4: Final = 4
 #: 段の比較の行だけが使う行の形式版（D45 の決定 B2-3・B2-20）。版 4 の全項目に、実行した組と段の
 #: 結果のファイルのハッシュ値を足す（`TrialLedgerEntryV5`）。もう書いてある行を読むためだけに残す。
 TRIAL_LEDGER_SCHEMA_VERSION_5: Final = 5
-#: これから書く、探索・比較の基準・事前スクリーニングの行の形式版（人間の決定 2026-12-31。D09
-#: §3・§10.12.6）。版 4 との違いは、比較の前提が `ComparisonBasisV6` であることだけ。
+#: これから書く、探索・比較の基準・事前スクリーニングの行の形式版（人間の決定
+#: 2026-12-31・2027-01-01。D09 §3・§10.12.6）。版 4 との違いは、比較の前提が
+#: `ComparisonBasisV6` であることだけ。
 TRIAL_LEDGER_SCHEMA_VERSION: Final = 6
 #: これから書く、段の比較の行の形式版。版 5 との違いは、版 6 と同じ。
 TRIAL_LEDGER_SCHEMA_VERSION_7: Final = 7
