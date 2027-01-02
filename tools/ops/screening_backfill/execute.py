@@ -24,9 +24,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
+from odyssey_fx.app.config import ConfigError
+from odyssey_fx.app.config.trial_ledger_store import TrialLedgerStoreKind, load_trial_ledger_store
 from tools.ops.hypothesis_cards.generate import experiment_path
 from tools.ops.hypothesis_cards.repo import ToolFailure
 from tools.ops.research_runner.baseline_state import BaselineStore
+from tools.ops.research_runner.cli import EXEC_WORKTREE
 from tools.ops.research_runner.compute import (
     COMPUTE_PATH,
     PLACE_AWS,
@@ -62,11 +65,13 @@ __all__ = [
     "DONE",
     "FAILED",
     "RETRY",
+    "LedgerNotReady",
     "Machine",
     "Record",
     "RunnerUnreadable",
     "Tally",
     "card_directory",
+    "ledger_root",
     "read_record",
     "run_all",
     "run_limited",
@@ -95,6 +100,10 @@ COMMAND: Final = (sys.executable, "-c", _ENTRY)
 class RunnerUnreadable(Exception):
     """Voyager Research Engine の状態が無い・読めない（重い計算をしていないことを
     確かめられない）。"""
+
+
+class LedgerNotReady(Exception):
+    """試行台帳の行を正本に書ける状態でない。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -187,6 +196,39 @@ def _write_record(directory: Path, target: Target, record: Record, at: str) -> N
             "at": at,
         },
     )
+
+
+# --- 試行台帳の正本の場所（D71 §7.6） ---------------------------------------------------------
+
+
+def ledger_root(repo: Path) -> Path:
+    """事前スクリーニングのコマンドが、設定と試行台帳を読み書きするルートディレクトリ。
+
+    台帳の保存先が S3 なら `repo`（どこから書いても S3 に入る）。手元なら、正本を持つ実行用の
+    worktree。宣言が `repo` と実行用の worktree で違う・読めない・実行用の worktree が無い・
+    `uv.lock` が違う（実行する環境と違うハッシュ値が行に残る）なら `LedgerNotReady`。
+    """
+    executing = repo / EXEC_WORKTREE
+    try:
+        here = load_trial_ledger_store(repo).kind
+        there = load_trial_ledger_store(executing).kind if executing.is_dir() else None
+        if here is TrialLedgerStoreKind.S3 and there in (None, here):
+            return repo
+        if there is None:
+            raise LedgerNotReady(f"試行台帳の正本を持つ実行用の worktree が無い（{executing}）")
+        if here is not there:
+            raise LedgerNotReady(
+                "試行台帳の宣言が、ふだん git pull を実行しているフォルダと実行用の worktree で"
+                "違う（両方を main に進める）"
+            )
+        if (repo / "uv.lock").read_bytes() != (executing / "uv.lock").read_bytes():
+            raise LedgerNotReady(
+                "uv.lock が、ふだん git pull を実行しているフォルダと実行用の worktree で違う"
+                "（両方を main に進める）"
+            )
+    except (ConfigError, OSError) as exc:
+        raise LedgerNotReady("試行台帳の宣言か uv.lock を読めない") from exc
+    return executing
 
 
 # --- 始める前の検査（決定 D46-N14） --------------------------------------------------------
@@ -314,6 +356,7 @@ def _attempt(
     machine: Machine,
 ) -> Record:
     """試み 1 回。成功なら結果を写して `DONE`、失敗なら数えて `RETRY` か `FAILED`。"""
+    root = ledger_root(repo)  # 待っている間に変わりうるので、起動のたびに確かめる
     experiment = str(target.experiment)
     directory = card_directory(repo, experiment)
     failures = 0 if before is None else before.failures
@@ -326,7 +369,7 @@ def _attempt(
         "experiment",
         "screen",
         "--experiment",
-        str(repo / experiment_path(experiment, 1)),
+        str(root / experiment_path(experiment, 1)),
         "--snapshots",
         str(snapshots),
         "--out",
@@ -338,7 +381,7 @@ def _attempt(
         "--launch-id",
         launch_id,
         "--repo-root",
-        str(repo),
+        str(root),
     ]
     limit = 2 * screening_estimate_seconds(trials)
     code = run_limited(command, cwd=repo, log=place / "output.log", limit=limit)
@@ -362,8 +405,9 @@ def _attempt(
 
 def run_all(repo: Path, snapshots: Path, machine: Machine, *, retry_failed: bool = False) -> Tally:
     """`done/` のカードに順に当てる。済んだカードと、2 回失敗したカード（`retry_failed` が偽）は
-    飛ばす。Voyager Research Engine の状態を読めなければ `RunnerUnreadable`（済んだ分の記録は
-    残る）。"""
+    飛ばす。Voyager Research Engine の状態を読めなければ `RunnerUnreadable`、試行台帳の行を正本に
+    書けなければ `LedgerNotReady`（どちらも、済んだ分の記録は残る）。"""
+    root = ledger_root(repo)
     state_dir = repo / "runs" / "runner" / "state"
     done = failed = skipped = unfit = 0
     targets = done_targets(repo)
@@ -380,7 +424,7 @@ def run_all(repo: Path, snapshots: Path, machine: Machine, *, retry_failed: bool
                 skipped += 1
                 machine.say(f"{label}: 飛ばす（済み）")
                 continue
-        setting = read_setting(repo, snapshots, target)
+        setting = read_setting(root, snapshots, target)
         if target.experiment is None or setting.problem is not None:
             unfit += 1
             machine.say(f"{label}: 当てられない（{setting.problem}）")

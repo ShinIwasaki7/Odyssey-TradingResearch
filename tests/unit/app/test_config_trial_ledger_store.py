@@ -16,6 +16,8 @@ from odyssey_fx.app.config.trial_ledger_store import (
     load_trial_ledger_store,
 )
 from odyssey_fx.evaluation.adapters.s3_trial_ledger import S3TrialLedger
+from tests.fixtures.git_origin import git, isolate_git
+from tools.ops.research_runner.adapters import LocalGit
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -109,3 +111,47 @@ def test_a_declaration_that_does_not_hold_is_a_configuration_error(
     root = _declare(tmp_path, text)
     with pytest.raises(ConfigError, match=message):
         load_trial_ledger_store(root)
+
+
+# --- 正本でない手元の台帳を断る（D71 §7.6） -----------------------------------------------------
+
+_LOCAL = "schema_version: 1\nstore: local\ns3: null\n"
+_S3 = "schema_version: 1\nstore: s3\ns3:\n  bucket: odyssey-ledger-test\n  profile: null\n"
+
+
+@pytest.fixture
+def checkouts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path, Path]:
+    """ふだんのフォルダ（main）・実行用の worktree・段の worktree（ブランチなし）。宣言は手元。"""
+    isolate_git(monkeypatch, tmp_path / "home")
+    repo = _declare(tmp_path / "repo", _LOCAL)
+    git(repo, "init", "-q")
+    git(repo, "checkout", "-q", "-b", "main")
+    git(repo, "add", "-A")
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "x")
+    executing, stage = repo / ".claude/worktrees/runner-exec", repo / ".claude/worktrees/stage"
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    LocalGit(repo, executing).ensure_exec_worktree()  # Voyager Research Engine が作る物そのもの
+    git(repo, "worktree", "add", "-q", "--detach", str(stage))
+    return repo, executing, stage
+
+
+def test_only_the_executing_worktree_holds_the_local_ledger(
+    checkouts: tuple[Path, Path, Path], tmp_path: Path
+) -> None:
+    repo, executing, stage = checkouts
+    assert composition.trial_ledger_place(executing) is None
+    link = tmp_path / "link"
+    link.symlink_to(executing, target_is_directory=True)
+    assert composition.trial_ledger_place(link) is None
+    for other in (repo, stage):
+        with pytest.raises(ConfigError, match="正本でない"):
+            composition.trial_ledger_place(other)
+        _declare(other, _S3)
+        assert isinstance(composition.trial_ledger_place(other), S3TrialLedger)
+
+
+def test_a_checkout_whose_branch_is_unknown_is_refused(tmp_path: Path) -> None:
+    root = _declare(tmp_path, _LOCAL)
+    (root / ".git").write_text("gitdir: /nonexistent\n", encoding="utf-8")
+    with pytest.raises(ConfigError, match="不明"):
+        composition.trial_ledger_place(root)

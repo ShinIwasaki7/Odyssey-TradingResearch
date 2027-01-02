@@ -31,6 +31,7 @@ import pytest
 from odyssey_fx.app import composition, stage_run
 from odyssey_fx.app.config import ConfigError
 from odyssey_fx.app.config.strategy_file import load_strategy_file
+from odyssey_fx.app.config.trial_ledger_store import TRIAL_LEDGER_STORE_PATH
 from odyssey_fx.app.stage_run import StageRequest, StageRunOutcome, run_stage
 from odyssey_fx.common.canonical import digest
 from odyssey_fx.common.errors import KernelValueError
@@ -69,6 +70,7 @@ from odyssey_fx.evaluation.domain.variant import VARIANTS, Variant
 from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
 from odyssey_fx.strategy.declarations.digest import strategy_ref_for
 from tests.fixtures.evaluation.search_experiments import write_search_experiment
+from tests.fixtures.git_origin import git, isolate_git
 from tests.fixtures.mt5 import guard_scenes as scenes
 from tests.fixtures.mt5.market import TIMEFRAME_DEFS
 
@@ -424,6 +426,72 @@ def test_nothing_runs_without_the_mark_of_the_ledger_switch(card: _Card) -> None
             ledger_switched=False,
         )
     assert card.entries() == already and card.files() == before
+    assert not (card.directory / "stages").exists()
+
+
+@pytest.fixture
+def executing(card: _Card, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    """実行用の worktree（宣言は手元。台帳は、段の worktree より新しい正本）。`card.repo` は、台帳の
+    古い段の worktree になる。"""
+    isolate_git(monkeypatch, tmp_path / "home")
+    root = tmp_path / "runner-exec"
+    declared = root / TRIAL_LEDGER_STORE_PATH
+    declared.parent.mkdir(parents=True)
+    declared.write_text("schema_version: 1\nstore: local\ns3: null\n", encoding="utf-8")
+    (root / "research").mkdir()
+    git(root, "init", "-q")
+    git(root, "checkout", "-q", "-b", "runner/exec")
+    git(
+        root,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@x.invalid",
+        "commit",
+        "-qm",
+        "x",
+        "--allow-empty",
+    )
+    git(card.repo, "init", "-q")
+    git(card.repo, "checkout", "-q", "-b", "stage")
+    yield root
+    shutil.rmtree(card.repo / ".git")
+
+
+def test_a_stage_writes_its_lines_to_the_given_ledger_only(card: _Card, executing: Path) -> None:
+    """D71 §7.6: 台帳と宣言だけを渡した場所から読み書きし、段の worktree の台帳は変えない。"""
+    ledger = executing / "research/trial_ledger.jsonl"
+    before = card.workspace.ledger.read_bytes()
+    ledger.write_bytes(before)
+    # 2 回目は、正本にだけある行（1 回目の終わりの行）も読んで比べる（決定 B2-1）。
+    for count, request in enumerate((card.rerun(), card.request(compare_with_rerun=True)), start=1):
+        found = run_stage(
+            request,
+            artifacts_root=card.out,
+            snapshots_root=card.repo / "data/snapshots",
+            repo_root=card.repo,
+            ledger_switched=True,
+            ledger_root=executing,
+        )
+        assert isinstance(found, StageRunOutcome), found
+        assert card.workspace.ledger.read_bytes() == before
+        assert ledger.read_bytes().startswith(before)
+        contents = read_trial_ledger_file(ledger)
+        assert isinstance(contents, TrialLedgerContents)
+        assert len(contents.lines) == len(card.entries()) + 2 * count
+        assert [line.entry.event for line in contents.lines[-2:]] == [
+            TrialLedgerEvent.STARTED,
+            TrialLedgerEvent.FINISHED,
+        ]
+
+
+def test_a_stage_without_the_place_of_the_ledger_writes_nothing(
+    card: _Card, executing: Path
+) -> None:
+    before, files = card.workspace.ledger.read_bytes(), card.files()
+    with pytest.raises(ConfigError, match="正本でない"):
+        card.run(card.request())
+    assert card.workspace.ledger.read_bytes() == before and card.files() == files
     assert not (card.directory / "stages").exists()
 
 

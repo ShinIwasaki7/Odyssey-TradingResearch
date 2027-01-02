@@ -3367,8 +3367,47 @@ def run_search_experiment(
         )
 
 
+#: 試行台帳の正本を持つ worktree（Voyager Research Engine の実行用の worktree）のブランチ。git は
+#: 1 つのブランチを 1 つの worktree にしか出さないので、ブランチで見分ける（D71 §7.6 の 109）。
+LEDGER_BRANCH: Final = "runner/exec"
+
+
+def _require_ledger_worktree(root: Path) -> None:
+    """`root` の手元の試行台帳に行を書いてよいか。正本でない台帳なら `ConfigError`（D71 §7.6）。
+
+    git のチェックアウトなら、正本は `LEDGER_BRANCH` を出している worktree だけ。ブランチを確かめ
+    られないときも断る。git のチェックアウトでない場所（テストの作業場）は、正本と取り違える相手が
+    無いので断らない。
+    """
+    root = Path(root).resolve()
+    if not (root / ".git").exists():
+        return
+    try:
+        branch = subprocess.run(
+            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        branch = ""
+    if branch != LEDGER_BRANCH:
+        raise ConfigError(
+            f"{root} の試行台帳は正本でないので、何も実行しない（ブランチ"
+            f" {branch or '不明'}。試行台帳の宣言が手元の間、正本は、ブランチ {LEDGER_BRANCH} の"
+            "実行用の worktree .claude/worktrees/runner-exec の台帳だけ。D71 第7.6節）。"
+            "`experiment run`・`experiment screen` は実行用の worktree で実行し、`run-stage` は"
+            " --ledger-root に実行用の worktree を渡す"
+        )
+
+
 def trial_ledger_place(repo_root: Path) -> TrialLedgerPlace | None:
     """`experiment run` が追記する試行台帳の保存先（D37 §5.4、仮置き 41・63）。
+
+    手元のファイルに書く宣言で、`repo_root` が正本を持つ worktree でなければ `ConfigError`
+    （`_require_ledger_worktree`）。台帳に書く 3 つの入口（探索・事前スクリーニング・段）は、どれも
+    最初の行を書く前にここを通る。
 
     台帳の保存先の宣言 `configs/ledger/trial_ledger_store.yaml` が手元のファイルなら `None`（保存が
     `<repo_root>/research/trial_ledger.jsonl` を使う。いまどおり）。S3 なら台帳の保存先の物で、
@@ -3378,6 +3417,7 @@ def trial_ledger_place(repo_root: Path) -> TrialLedgerPlace | None:
     """
     declaration = load_trial_ledger_store(repo_root)
     if declaration.s3 is None:
+        _require_ledger_worktree(repo_root)
         return None
     profile = declaration.s3.profile
     return S3TrialLedger(

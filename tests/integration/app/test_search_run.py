@@ -1075,6 +1075,23 @@ def test_metrics_that_become_unreadable_during_the_search_interrupt_it(
     assert [line.entry.event for line in _ledger(workspace)] == [TrialLedgerEvent.STARTED]
 
 
+def test_a_ledger_that_is_not_the_original_is_refused_before_anything_is_written(
+    workspace: T02Workspace, tmp_path: Path
+) -> None:
+    """D71 §7.6: 宣言が手元で、実行用の worktree でないチェックアウトなら、記録票も行も書かない。"""
+    path = workspace.repo / "research" / "trial_ledger.jsonl"
+    before, out = path.read_bytes(), tmp_path / "out"
+    checkout = workspace.repo / ".git"
+    checkout.mkdir()
+    try:
+        code, output = _run(workspace, out, _experiment(workspace, "not_the_original"))
+    finally:
+        checkout.rmdir()
+    assert code == 2 and "正本でない" in output
+    assert path.read_bytes() == before
+    assert not [item for item in _version(out, "not_the_original").rglob("*.json")]
+
+
 # --- 試行台帳の保存先が S3 のとき（D37 §5.4・§10 の 1、仮置き 41・63）-------------------------
 
 

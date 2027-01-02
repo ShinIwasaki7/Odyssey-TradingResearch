@@ -78,6 +78,10 @@ FIRST_ROW = {
 }
 
 
+STORE = "configs/ledger/trial_ledger_store.yaml"
+STORE_LOCAL = b"schema_version: 1\nstore: local\ns3: null\n"
+STORE_S3 = b"schema_version: 1\nstore: s3\ns3:\n  bucket: ledger-test\n  profile: null\n"
+STAGE_COMMAND = "tools/ops/hypothesis_cards/cli.py"
 LEDGER_SOURCE = "src/odyssey_fx/evaluation/domain/search.py"
 
 
@@ -721,15 +725,13 @@ def test_an_unsent_ledger_row_is_sent_before_the_next_stage(rig: Rig) -> None:
     assert runner._unsent_ledger(ctx, ctx.cards[CARD_ID]) is not None
 
 
-@pytest.mark.parametrize("broken", ["unreachable", "missing_mark", "changed", "no_s3"])
+@pytest.mark.parametrize("broken", ["unreachable", "missing_mark", "changed"])
 def test_a_ledger_that_cannot_be_compared_waits(
     rig: Rig, broken: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _put_card(rig, CARD_ID, reasons=(None,))
     if broken == "unreachable":
         _ledger(rig).unreachable = True
-    elif broken == "no_s3":
-        rig.ledger = None
     elif broken == "missing_mark":
         monkeypatch.setattr(Runner, "_ledger_mirror", lambda self, ctx: None)
     else:
@@ -741,6 +743,124 @@ def test_a_ledger_that_cannot_be_compared_waits(
 
         monkeypatch.setattr(Runner, "_ledger_mirror", mirror)
     _waits(rig)
+
+
+# --- 試行台帳の保存先が手元のとき（D71 §7.6。人間の決定 108 = A） ---------------------------------
+
+
+def _main_ledger(rig: Rig, *entries: dict[str, Any]) -> None:
+    """実行用の worktree の台帳に行が足され、main にも入った。"""
+    data = (rig.world.exec_dir / TRIAL).read_bytes() + b"".join(_line(entry) for entry in entries)
+    rig.world.put_on_main({TRIAL: data})
+    rig.world.exec_head = rig.world.main
+    (rig.world.exec_dir / TRIAL).write_bytes(data)
+
+
+def _declare(rig: Rig, text: bytes | None) -> None:
+    """実行用の worktree の宣言のファイル。"""
+    path = rig.world.exec_dir / STORE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.unlink(missing_ok=True)
+    if text is not None:
+        path.write_bytes(text)
+
+
+@pytest.fixture
+def local(tmp_path: Path) -> Rig:
+    """宣言が手元で、段のコマンドが台帳の場所を渡す引数を知っている世界。"""
+    made = make_rig(tmp_path)
+    made.world.put_on_main(
+        {
+            STAGE_SETTINGS_PATH: ON,
+            LEDGER_SOURCE: _source(5, 7),
+            STORE: STORE_LOCAL,
+            STAGE_COMMAND: b'run.add_argument("--ledger-root")\n',
+        }
+    )
+    _declare(made, STORE_LOCAL)
+    _main_ledger(made, FIRST_ROW)
+    return made
+
+
+def test_a_local_ledger_makes_the_stages_write_to_the_executing_worktree(local: Rig) -> None:
+    """段のコマンドに実行用の worktree を渡す。段が書いた行は、main に送ってから次へ進む。"""
+    _put_card(local, CARD_ID, reasons=(None, None))
+    local.world.exec_head = local.world.main
+    local.step()
+    (first,) = _spawned(local, "run-stage")
+    assert first["cwd"] == local.paths.stage_worktree(CARD_ID)
+    assert first["command"][-3:] == [
+        "--ledger-switched",
+        "--ledger-root",
+        str(local.world.exec_dir),
+    ]
+
+    path = _result_path(local, 0)
+    path.parent.mkdir(parents=True)
+    path.write_text("人工の結果", encoding="utf-8")
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    rows = [_row(0, "STARTED"), _row(0, "FINISHED", digest)]
+    with (local.world.exec_dir / TRIAL).open("ab") as ledger:
+        ledger.write(b"".join(_line(row) for row in rows))
+    local.procs.finish("run-stage", 0, "段 0: 結果がある\n  時間: 12.5 秒\n")
+    local.step()
+    assert len(_spawned(local, "run-stage")) == 1  # 送っていない行がある間は待つ
+    for _ in range(4):
+        for pull in local.world.routine():
+            if pull.branch == "runner/exec" and pull.state.name == "OPEN":
+                local.world.merge(pull.number)
+        local.step()
+    assert len(_spawned(local, "run-stage")) == 2
+    assert local.world.files(local.world.main)[TRIAL] == (local.world.exec_dir / TRIAL).read_bytes()
+    assert _settled(local) == [("result", None), (None, None)]
+    _untouched(local)
+
+
+@pytest.mark.parametrize(
+    "declared",
+    [None, STORE_S3, b"store: [", STORE_LOCAL + b"# x\n"],
+    ids=["missing", "s3", "unreadable", "not_main"],
+)
+def test_a_worktree_that_does_not_declare_the_local_ledger_of_main_waits(
+    local: Rig, declared: bytes | None
+) -> None:
+    _put_card(local, CARD_ID, reasons=(None,))
+    _declare(local, declared)
+    _waits(local)
+    _declare(local, STORE_LOCAL)
+    local.step()
+    assert len(_spawned(local, "run-stage")) == 1
+
+
+def test_a_broken_declaration_on_both_sides_waits(local: Rig) -> None:
+    _put_card(local, CARD_ID, reasons=(None,))
+    local.world.put_on_main({STORE: b"store: ["})
+    _declare(local, b"store: [")
+    _waits(local)
+
+
+def test_a_local_ledger_that_differs_from_main_waits(local: Rig) -> None:
+    _put_card(local, CARD_ID, reasons=(None,))
+    local.world.put_on_main({TRIAL: _line(FIRST_ROW) * 2})
+    _waits(local)
+
+
+def test_a_first_version_without_the_ledger_argument_is_unavailable_only_for_a_local_ledger(
+    local: Rig,
+) -> None:
+    """その引数を知らない段のコマンドは、段の worktree の台帳に書くので起動しない。"""
+    local.world.put_on_main({STAGE_COMMAND: b"# --ledger-root\n"})
+    _put_card(local, CARD_ID, reasons=(None,))
+    local.step()
+    assert _settled(local) == [("unavailable", "PROGRAM_UNAVAILABLE")]
+    assert not _spawned(local, "run-stage")
+    _untouched(local)
+
+
+def test_the_shipped_stage_command_takes_the_ledger_argument() -> None:
+    from tools.ops.hypothesis_cards.repo import DirView
+
+    assert stage_runs.takes_ledger_root(DirView(Path(__file__).resolve().parents[3]))
 
 
 @pytest.mark.parametrize("switches", [0, 1])
@@ -1143,6 +1263,24 @@ def test_only_the_two_fixed_forms_are_listed() -> None:
         assert unlisted_command(command, ODYSSEY, ledger_checked=checked) is not None, command
 
 
+def test_the_ledger_argument_is_listed_only_as_the_expected_place() -> None:
+    """台帳の場所は、起動する側が言った場所と同じで、決まった位置にあるときだけ通す。"""
+    plain = run_stage_command(CARD_ID, 1, snapshots="/s", out="/o")
+    run = run_stage_command(CARD_ID, 1, snapshots="/s", out="/o", ledger_root="/exec")
+    assert run == [*plain, "--ledger-root", "/exec"]
+
+    def refused(command: list[str], root: str | None, checked: bool = True) -> bool:
+        found = unlisted_command(command, ODYSSEY, ledger_checked=checked, ledger_root=root)
+        return found is not None
+
+    assert not refused(run, "/exec") and not refused(plain, None)
+    assert refused(run, "/exec", checked=False)
+    assert refused(run, None) and refused(run, "/other") and refused(plain, "/exec")
+    assert refused([*plain, "--ledger-root"], "/exec")
+    assert refused([*run, "--ledger-root", "/exec"], "/exec")
+    assert refused([*plain[:-1], "--ledger-root", "/exec", plain[-1]], "/exec")
+
+
 def test_the_tool_accepts_the_two_fixed_forms(monkeypatch: pytest.MonkeyPatch) -> None:
     """組み立てたコマンドを、仮説カードのツールが同じ意味で読む（実行はしない）。"""
     from tools.ops.hypothesis_cards import cli
@@ -1157,7 +1295,9 @@ def test_the_tool_accepts_the_two_fixed_forms(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(cli, "_write_stage_table", note)
     cli.main(run_stage_command(CARD_ID, 2, snapshots="/s", out="/o")[6:])
     cli.main(stage_table_command(CARD_ID, out="/o", unavailable=["1=TURNED_OFF"])[6:])
-    run, table = seen
+    cli.main(run_stage_command(CARD_ID, 2, snapshots="/s", out="/o", ledger_root="/e")[6:])
+    run, table, local = seen
+    assert run.ledger_root is None and local.ledger_root == Path("/e")
     assert (run.card, run.stage, run.card_rerun, run.ledger_switched) == (CARD_ID, 2, False, True)
     assert (run.snapshots, run.out) == (Path("/s"), Path("/o"))
     assert (table.card, table.out, table.unavailable) == (CARD_ID, Path("/o"), ["1=TURNED_OFF"])
@@ -1207,8 +1347,8 @@ def test_an_unlisted_stage_command_stops_everything_instead_of_running(
     monkeypatch.setattr(
         runner_module,
         "run_stage_command",
-        lambda card, number, *, snapshots, out: [
-            *run_stage_command(card, number, snapshots=snapshots, out=out),
+        lambda card, number, **places: [
+            *run_stage_command(card, number, **places),
             "--card-rerun",
         ],
     )

@@ -8,7 +8,8 @@
     uv run python -m tools.ops.hypothesis_cards record-stages <カードの識別子>
     uv run python -m tools.ops.hypothesis_cards write-stage <カードの識別子> --stage 0 --out <場所>
     uv run python -m tools.ops.hypothesis_cards run-stage <カードの識別子> --stage 0 \\
-        --snapshots data/snapshots --out . --ledger-switched
+        --snapshots data/snapshots --out . --ledger-switched \\
+        --ledger-root <実行用の worktree>
     uv run python -m tools.ops.hypothesis_cards write-stage-table <カードの識別子> --out . \\
         --unavailable 1=STOPPED_MIDWAY
     uv run python -m tools.ops.hypothesis_cards order --ref origin/main
@@ -30,7 +31,9 @@
   （D45 §20.6）。段の要約値は、**main に入った**事前登録の記録（手元の `origin/main`。ほかの参照は
   選べない）と比べる。実行できない段は「出せない（理由）」と書いて 1 で終わる。画面には成績を
   出さない。`--ledger-switched` は、台帳の版の切り替えの手順（D45 §20.6.3）を踏んだ印で、
-  無ければ何も実行しない。
+  無ければ何も実行しない。`--ledger-root` は、試行台帳の宣言と台帳だけを読み書きする場所（D71
+  §7.6。既定は `--repo`）。台帳の保存先が手元の間は、実行用の worktree を渡さなければ何も実行
+  しない。
 - `write-stage-table`: 段の結果・最初の版の記録・手元の試行台帳から、段の比較の表の成果物を最初の版
   のディレクトリの `stages/table/` に書く（D45 §21）。計算は始めず、最初の版の記録と台帳を変えない。
   段の一覧は、`run-stage` と同じに main に入った事前登録の記録と照らす。作れる段の全部に、台帳に
@@ -249,6 +252,7 @@ def _run_stage(args: argparse.Namespace) -> int:
         snapshots_root=args.snapshots,
         swap_tables_root=args.swap_tables,
         ledger_switched=args.ledger_switched,
+        ledger_root=args.ledger_root,
     )
 
 
@@ -333,6 +337,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             " Voyager Research Engine が止まって走っている計算が 0 本、送っていない台帳の行が無い、"
             "Voyager Research Engine の worktree と手で使う作業場所が、段の行を読める main。"
             "無ければ何も実行しない"
+        ),
+    )
+    run.add_argument(
+        "--ledger-root",
+        type=Path,
+        default=None,
+        help=(
+            "試行台帳の宣言と台帳だけを読み書きするルートディレクトリ（D71 §7.6。既定は --repo）。"
+            "台帳の保存先が手元の間は、実行用の worktree（.claude/worktrees/runner-exec）を渡す"
         ),
     )
     table = sub.add_parser("write-stage-table", help="段の比較の表の成果物を書く（D45 §21）")
