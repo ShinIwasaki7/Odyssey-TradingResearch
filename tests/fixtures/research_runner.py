@@ -52,7 +52,6 @@ from tools.ops.research_runner.adapters import (
     required_checks_from_rollup,
 )
 from tools.ops.research_runner.cloud import LedgerSource
-from tools.ops.research_runner.compute import COMPUTE_PATH
 from tools.ops.research_runner.github_rows import (
     own_pulls,
     owner_comments,
@@ -229,20 +228,6 @@ def _changes(base: Mapping[str, bytes], head: Mapping[str, bytes]) -> tuple[Chan
     return tuple(found)
 
 
-def _put_mac_compute(root: Path) -> None:
-    """`root` の計算の場所の設定を `place: mac`・研究の保存先なしにし、D40 で足した 2 つの項目
-    （振り分けの決まり `auto`・写しの項目 `aws.mirror_mac_results`。実装 PR 5 で出荷ファイルに
-    入った）をキーごと消す（ほかの値はそのまま）。テストが書かれたときの形（写しは偽）から
-    始める。"""
-    path = root / COMPUTE_PATH
-    data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    data["place"] = "mac"
-    data["aws"]["research_bucket"] = ""
-    data.pop("auto", None)
-    data["aws"].pop("mirror_mac_results", None)
-    path.write_text(yaml.safe_dump(data, allow_unicode=True), encoding="utf-8")
-
-
 def _put_fake_spread_table(workspace_root: Path, tables: Path) -> str:
     """架空の幅の表を `tables` に作り、作業場の現行の研究ポリシーに固定させて、識別子を返す。
 
@@ -283,10 +268,9 @@ class World:
         # 口ごとの上限の設定（決定 256）は、リポジトリの通しの値を写さず「設定なし」（上限なし。
         # いまの動き）から始める。上限を確かめるテストは `put_on_main` で main に置く。
         (self.workspace / INTAKE_PATH).unlink(missing_ok=True)
-        # 計算の場所の設定（D37 §5.7）は、リポジトリの値（place: aws）を写さず、切り替えの前の
-        # Mac の形（写しの place を mac・研究の保存先なしに置き換えたもの）から始める。AWS の
-        # カードを確かめるテストは `put_on_main` で main に AWS の設定を置く。
-        _put_mac_compute(self.workspace)
+        # 計算の場所の設定（D37 §5.7）は、リポジトリの値（`place: mac`・AWS の項目なし。D71
+        # 第3.1節）のまま使う。AWS のカードを確かめるテストは `put_on_main` で main に AWS の設定を
+        # 置く。
         # 比較の基準の定義（D45。実装 A-2 で Voyager Research Engine が読む）は、
         # リポジトリの値を写さず「定義なし」（基準を作らない。A-2 の前の動き）から始める。基準を
         # 確かめるテストは `put_on_main` で main に定義を置く。
