@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 
+from tests.fixtures.compute_setting import AWS_COMPUTE
 from tests.fixtures.research_runner import (
     CARD_ID,
     EXPERIMENT,
@@ -65,17 +66,16 @@ pytestmark = pytest.mark.repo_inputs(
 
 VERSION_DIR = f"runs/experiments/{EXPERIMENT}/v1"
 JOB = f"{CARD_ID}-run-v1-a1"
-SHIPPED_COMPUTE = Path(__file__).resolve().parents[3].joinpath(COMPUTE_PATH).read_bytes()
 
 
-def _shipped_without_new_items() -> dict[str, Any]:
-    """出荷ファイルの写しから、D40 で足した 2 つの項目（振り分けの決まり `auto`・写しの項目
-    `aws.mirror_mac_results`。実装 PR 5 で出荷ファイルに入った）をキーごと消した設定。
+def _without_new_items() -> dict[str, Any]:
+    """AWS を使う形の設定から、D40 で足した 2 つの項目（振り分けの決まり `auto`・写しの項目
+    `aws.mirror_mac_results`）をキーごと消した設定。
     下の土台は、このテスト群が書かれたときの形（写しは偽）のまま。写しが真の場面は
     Mac の結果の写しのテストで当てる。"""
     import yaml
 
-    data = yaml.safe_load(SHIPPED_COMPUTE)
+    data = yaml.safe_load(AWS_COMPUTE)
     assert isinstance(data, dict)
     data.pop("auto", None)
     data["aws"].pop("mirror_mac_results", None)
@@ -83,11 +83,11 @@ def _shipped_without_new_items() -> dict[str, Any]:
 
 
 def _mac_yaml() -> bytes:
-    """出荷ファイルの写しを、切り替えの前の形（`place: mac`・研究の保存先なし・
+    """AWS を使う形の設定を、AWS に切り替える前の形（`place: mac`・研究の保存先なし・
     D40 の新しい項目なし）に置き換えた設定。"""
     import yaml
 
-    data = _shipped_without_new_items()
+    data = _without_new_items()
     data["place"] = "mac"
     data["aws"]["research_bucket"] = ""
     return yaml.safe_dump(data).encode("utf-8")
@@ -100,7 +100,7 @@ MAC_COMPUTE = _mac_yaml()
 def _aws_yaml(**changes: object) -> bytes:
     import yaml
 
-    data = _shipped_without_new_items()
+    data = _without_new_items()
     data["place"] = "aws"
     data["aws"]["research_bucket"] = BUCKET
     data["aws"]["workcopy_root"] = "/unused"

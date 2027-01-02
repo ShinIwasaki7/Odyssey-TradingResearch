@@ -40,7 +40,7 @@
 | 2 | 下ろした物を照合し、`data/` と `runs/` に戻し、場所の記録に書く | Claude | 下の「順 2」 |
 | 3 | 試行台帳が、S3 の最新・origin/main・実行用の worktree で同じことを確かめる | Claude（足りない行の PR の merge は人間） | 下の「順 3」 |
 | 4 | 台帳の保存先への書き込みを止め、もう一度順 3 の比べをする。試行台帳の宣言の PR、計算の場所の PR の順に merge する | 人間 | 下の「順 4」 |
-| 5 | AWS と S3 を呼ばないことを、組み立てた Voyager Research Engine を通すテストで確かめる（本物の 1 歩は実行しない） | Claude | 計算の場所の PR に書く |
+| 5 | AWS と S3 を呼ばないことを、組み立てた Voyager Research Engine を通すテストで確かめる（本物の 1 歩は実行しない） | Claude | 下の「順 5」 |
 | 5b | 封印のイメージを作り、写して照合する。S3 の `sealed/` を手元と照合する。**この後、引っ越しが終わるまで、封印の取得と受入れを行わない**（行ったら、この順をやり直す） | 人間 | 下の「順 5b」 |
 | 5c | 順 5b の照合が合格で終わったら、Voyager Research Engine 専用の AWS の鍵を無効にする（消さない） | 人間 | 下の「順 5c」 |
 | 5d | AWS のコードを消す PR 3 本を merge する。7.2 に間に合わなければ、待たずに順 6・7 へ進む | 人間（merge） | 下の「順 5d」 |
@@ -54,6 +54,7 @@
    ```
 
 2. 出た命令を、上から順に実行する。中身は、AWS の計算機が 0 台かを見る → フォルダを作る → 一覧を保存する → 大きさと空きを見る（`bring_home listing`）→ `sealed/` のほかの全部を下ろす。最初の命令は、計算機の一覧を出すだけで、自動では止まらない。**`[]` でなければ、人間がそこで止める。** `bring_home listing` が「ディスクの空きが足りない」と出したときも、そこで止める。途中で切れたら、最後の命令をもう一度実行する。
+   **2027-01-02 の注記（実際に行った形）**: 出た命令のうち、バケットの全部の一覧と、全部を下ろす命令は、バケットの全部を一覧できる権限が要る。`odyssey-runner` は、`data/`・`runs/`・`jobs/` の中しか一覧できず、`AccessDenied` になった。一覧は、管理者の AWS CloudShell で同じ命令を実行して `~/odyssey_s3_return/listing.json` に置き、下ろすのは、フォルダごとに行った（`migration/` は `odyssey-migrator`）。記録は D71 の付録 D。
 3. 試行台帳を戻すツールの命令を出し、**「■ 1. 台帳の最新を下ろす」だけ**を実行する（■ 2 からは順 4）:
 
    ```
@@ -61,6 +62,12 @@
    ```
 
    下ろす先は `~/odyssey_ledger_return/`。同じ名前のファイルがあると、出た命令は止まる（上書きしない）。下ろし直すときは、`--folder <別のフォルダ>` を付けて命令を出し直し、順 3・順 4 のパスも、そのフォルダに読み替える。
+
+   **出た命令の全部を、試行台帳の宣言の PR（順 4 の 3）を merge する前に、ファイルに残す**。merge した後は、`ledger_return commands` が「もう手元のファイルになっている」と出して終了コード 2 で止まり、書き込みを元に戻す命令（出力の最後の「■ 元に戻すとき」）を出せなくなるためである。次の命令は、同じ名前のファイルがあれば、上書きせずに止まる（`--folder` を付けて出し直したときは、`commands` の後ろに同じ `--folder` を付け、保存先もそのフォルダに変える）:
+
+   ```
+   out=$(uv run python -m tools.ops.ledger_return commands) && mkdir -p ~/odyssey_ledger_return && (set -C; printf '%s\n' "$out" > ~/odyssey_ledger_return/commands.txt)
+   ```
 
 ### 順 2: 照合して、`data/` と `runs/` に戻す【Claude】
 
@@ -108,7 +115,7 @@ uv run python -m tools.ops.ledger_return compare --s3-file ~/odyssey_ledger_retu
 
 ### 順 4: 書き込みを止めて、宣言を切り替える【人間】
 
-1. 順 1 の 3 で出した命令の **■ 2（書き込みを止める。管理者の AWS CloudShell）→ ■ 3（止まったことを確かめる。`AccessDenied` と出れば止まっている）→ ■ 4（下ろし直す）** を、順に実行する。■ 2 の最後に出る時刻を控える。
+1. 順 1 の 3 で出した命令の **■ 2（書き込みを止める。管理者の AWS CloudShell）→ ■ 3（止まったことを確かめる。`AccessDenied` と出れば止まっている）→ ■ 4（下ろし直す）** を、順に実行する。■ 2 の最後に出る時刻を控える。始める前に、命令を残したファイル（順 1 の 3 の `commands.txt`）があることを見る。無ければ、ここで残す（命令を出せるのは、3 の merge の前だけ）。
 2. もう一度確かめる【Claude】:
 
    ```
@@ -137,7 +144,7 @@ uv run python -m tools.ops.ledger_return compare --s3-file ~/odyssey_ledger_retu
      uv run python -m tools.ops.ledger_return commands --folder ~/odyssey_ledger_return_2
      ```
 
-     ファイルは `~/odyssey_ledger_return_2/trial_ledger_1.jsonl` にできる。
+     ファイルは `~/odyssey_ledger_return_2/trial_ledger_1.jsonl` にできる。この命令の出し直しも、試行台帳の宣言の PR を merge する前だけできる。
   3. 2 回目のファイルを基準にして、もう一度確かめる【Claude】:
 
      ```
@@ -162,6 +169,24 @@ uv run python -m tools.ops.ledger_return compare --s3-file ~/odyssey_ledger_retu
 - 段の `run-stage`: `--ledger-root` に実行用の worktree を渡す（形は [D45](../design/D45_comparison_baselines.md) 第20.6.3節の 2027-01-02 の注記）。**いつも渡す**。段の worktree の宣言が手元なら、渡さなければ何も書かずに終了コード 2 で断る。段の worktree のコミットが切り替えの前なら、宣言は S3 のままなので、渡さなければ、断られずに、止めた S3 へ書きに行って失敗する（段は始まらず、終了コード 2）。
 - それでも、行が正本でない台帳に書かれたと気づいたら、何も消さず・写さずに止めて、人間に知らせる。その行を捨てるか正本へ写すかは、そのときに人間が決める（D71 の仮決定 106）。
 - `configs/runner/stages.yaml` は、切り替えで変えない（`enabled: true` のまま）。`false` にすると、その間に決まった段は「出せない」になり、`true` に戻しても自動では実行されない。
+
+### 順 5: AWS と S3 を呼ばないことを確かめる【Claude】
+
+順 4 の 4 の後に、作業をするチェックアウトで `git pull` してから実行する（約 30 秒。人工のデータだけを使い、AWS は呼ばない。本物の 1 歩は実行しない）:
+
+```
+uv run pytest -q tests/unit/tools/test_research_runner_no_aws_calls.py tests/unit/tools/test_research_runner_brought_home.py
+uv run pytest -q tests/unit/tools/test_research_runner_compute.py -k shipped_file
+grep -n '^store:' configs/ledger/trial_ledger_store.yaml
+```
+
+- 1 行目: リポジトリの `configs/runner/compute.yaml` で組み立てた Voyager Research Engine が、D71 第2.2節の表の呼び出しを 1 つずつ動かしても、新しいカードを取り出して 1 歩を続けても、AWS と S3 を 1 回も呼ばないこと。持ち帰ったカードを手元から読むこと。
+- 2 行目: リポジトリの設定が `place: mac` だけで、`aws` と `auto` の項目が無いこと。
+- 3 行目: `store: local` と出ること。1 行目のテストは、試行台帳の宣言が手元である形を、テストの中で作って確かめる。本物の宣言が S3 のままだと、試行台帳の読み書きだけは S3 を呼び続ける。
+
+2 つのテストが合格し、3 行目が `store: local` なら、順 5b へ進む。テストが落ちたら、計算の場所の PR を戻し、原因を直す（D71 第5.1節）。`store: s3` と出たら、順 4 の 3 が終わっていない。先へ進まずに、人間に知らせる。
+
+順 4 の 4 の後は、設定に研究の保存先の名前が無いので、`bring_home commands`（順 1 の命令を出すコマンド）は「研究の保存先が無い」と出て止まる。順 1 をやり直す必要が出たら、止めて人間に知らせる（D71 の仮決定 178）。順 5b の S3 の照合の命令は、研究の保存先の名前をこの設定から読まないので、今までどおり出せる。
 
 ### 順 5b: 封印のイメージを作り、写して、照合する【人間】
 

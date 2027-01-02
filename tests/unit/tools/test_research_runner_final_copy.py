@@ -24,7 +24,6 @@ from __future__ import annotations
 import errno
 import json
 import os
-import re
 import shutil
 from collections.abc import Callable
 from pathlib import Path
@@ -33,6 +32,7 @@ from typing import Any
 import pytest
 import yaml
 
+from tests.fixtures.compute_setting import AWS_COMPUTE
 from tests.fixtures.research_runner import CARD_ID, EXPERIMENT, FINAL, make_rig
 from tests.fixtures.research_store import (
     BUCKET,
@@ -615,24 +615,12 @@ def test_a_mac_card_final_validation_is_unchanged(tmp_path: Path) -> None:
     assert not (rig.paths.cloud_dir / "final_copy").exists()
 
 
-def test_the_compute_setting_ships_with_auto_and_a_research_bucket() -> None:
-    """出荷ファイルは `place: auto`（D40 §8.2 の実装 PR 5。AWS に回ったカードの最終検証の写しは
-    いまどおり研究の保存先から読む）で、研究の保存先の名前がある
-    （D37 §5.7 の切り替えの手順 3）。"""
-    data = yaml.safe_load((ROOT / "configs" / "runner" / "compute.yaml").read_text("utf-8"))
-    assert data["place"] == "auto"
-    assert data["auto"] == {"rule": "aws_first"}
-    bucket = data["aws"]["research_bucket"]
-    assert isinstance(bucket, str)
-    assert re.fullmatch(r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]", bucket)
-
-
 def test_the_cli_builds_the_final_copy_ports_without_calling_aws(tmp_path: Path) -> None:
     from tools.ops.research_runner.cli import cloud_ports
     from tools.ops.research_runner.compute import parse_compute
     from tools.ops.research_runner.runner import Paths
 
-    data = yaml.safe_load((ROOT / "configs" / "runner" / "compute.yaml").read_text("utf-8"))
+    data = yaml.safe_load(AWS_COMPUTE)
     data["place"] = "aws"
     data["aws"]["research_bucket"] = "odyssey-research"
     paths = Paths(repo=tmp_path, exec_worktree=tmp_path / "exec", snapshots=tmp_path / "s")

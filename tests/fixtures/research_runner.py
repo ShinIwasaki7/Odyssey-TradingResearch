@@ -229,18 +229,9 @@ def _changes(base: Mapping[str, bytes], head: Mapping[str, bytes]) -> tuple[Chan
     return tuple(found)
 
 
-def _put_mac_compute(root: Path) -> None:
-    """`root` の計算の場所の設定を `place: mac`・研究の保存先なしにし、D40 で足した 2 つの項目
-    （振り分けの決まり `auto`・写しの項目 `aws.mirror_mac_results`。実装 PR 5 で出荷ファイルに
-    入った）をキーごと消す（ほかの値はそのまま）。テストが書かれたときの形（写しは偽）から
-    始める。"""
-    path = root / COMPUTE_PATH
-    data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    data["place"] = "mac"
-    data["aws"]["research_bucket"] = ""
-    data.pop("auto", None)
-    data["aws"].pop("mirror_mac_results", None)
-    path.write_text(yaml.safe_dump(data, allow_unicode=True), encoding="utf-8")
+#: 共通の土台の、計算の場所の設定（リポジトリの設定の値が変わっても、テストは変わらない。D71 の
+#: 仮決定 179）。
+MAC_COMPUTE = b"schema_version: 1\nplace: mac\n"
 
 
 def _put_fake_spread_table(workspace_root: Path, tables: Path) -> str:
@@ -283,10 +274,9 @@ class World:
         # 口ごとの上限の設定（決定 256）は、リポジトリの通しの値を写さず「設定なし」（上限なし。
         # いまの動き）から始める。上限を確かめるテストは `put_on_main` で main に置く。
         (self.workspace / INTAKE_PATH).unlink(missing_ok=True)
-        # 計算の場所の設定（D37 §5.7）は、リポジトリの値（place: aws）を写さず、切り替えの前の
-        # Mac の形（写しの place を mac・研究の保存先なしに置き換えたもの）から始める。AWS の
-        # カードを確かめるテストは `put_on_main` で main に AWS の設定を置く。
-        _put_mac_compute(self.workspace)
+        # 計算の場所の設定（D37 §5.7）は、リポジトリの値を写さず、Mac の形（`MAC_COMPUTE`）に固定
+        # する。AWS のカードを確かめるテストは `put_on_main` で main に AWS の設定を置く。
+        (self.workspace / COMPUTE_PATH).write_bytes(MAC_COMPUTE)
         # 比較の基準の定義（D45。実装 A-2 で Voyager Research Engine が読む）は、
         # リポジトリの値を写さず「定義なし」（基準を作らない。A-2 の前の動き）から始める。基準を
         # 確かめるテストは `put_on_main` で main に定義を置く。

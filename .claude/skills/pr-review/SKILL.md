@@ -18,6 +18,8 @@ Codex 応答の取得は [tools/ops/codex_review_poll.py](../../../tools/ops/cod
 
 ## 手順
 
+サブエージェントに任せるとき、どの手順を誰が行い、どこで終わるか（応答待ちは司令塔）は Skill `model-routing` 第3.1節。
+
 1. **PR 種別を判定する**（設計文書のみ / 骨格・ツール / 実装）。**Codex review はどの種別でも必須**。
    例外は 2 つだけ: Voyager Research Engine の定型 PR（ブランチが `runner/`）は Codex を求めず CI の合格で merge
    （ADR-0043）。候補の固定の記録の PR（ブランチが `candidate-fix/`）は Codex を求めず人間が merge

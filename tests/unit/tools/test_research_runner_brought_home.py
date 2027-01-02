@@ -19,6 +19,7 @@ from typing import Any
 import pytest
 
 from tests.fixtures.assembled_runner import assembled_steps
+from tests.fixtures.compute_setting import AWS_COMPUTE
 from tests.fixtures.research_runner import Rig, make_rig
 from tests.fixtures.research_store import memory_store
 from tools.ops.hypothesis_cards.repo import ToolFailure
@@ -316,8 +317,7 @@ def test_the_screen_and_the_backfill_count_it_on_the_mac(rig: Rig, store: bool, 
     path = rig.world.repo / "configs" / "runner" / "compute.yaml"
     path.parent.mkdir(parents=True, exist_ok=True)
     if store:
-        shipped = Path(__file__).resolve().parents[3] / "configs" / "runner" / "compute.yaml"
-        path.write_bytes(shipped.read_bytes())
+        path.write_bytes(AWS_COMPUTE)
     else:
         path.write_text("schema_version: 1\nplace: mac\n")
     assert runner_heavy(rig.paths.state_dir) is not store
