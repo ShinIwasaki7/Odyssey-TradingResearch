@@ -285,6 +285,27 @@ def test_the_same_call_is_seen_with_the_aws_setting(
     assert expected in aws.calls
 
 
+def test_the_two_listings_of_the_version_records_are_seen_with_the_aws_setting(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, aws: FakeAws
+) -> None:
+    """表の 3 行目の、版のディレクトリの記録の全部の一覧 2 回も見落とさないこと。1 回目は束縛の
+    記録の写し（`mirror_bindings`。束縛の記録を書く前）、2 回目は作業用の写し（`sync_tree`。Mac の
+    結果を書いた後、S3 だけにある物を読む前）。"""
+    _declare(rig, _aws_compute(rig), S3_LEDGER)
+    runner, workers = assembled_from_main(rig, monkeypatch)
+    _upkeep(rig, runner, workers)
+    listings = [
+        index
+        for index, (service, name, target) in enumerate(aws.calls)
+        if (service, name, target.rstrip("/")) == ("s3", "list_objects_v2", "runs/experiments")
+    ]
+    assert len(listings) == 2, aws.calls
+    first, second = listings
+    assert first < aws.calls.index(("s3", "put_object", BINDING))
+    assert aws.calls.index(("s3", "put_object", RESULT)) < second
+    assert second < aws.calls.index(("s3", "get_object", ON_S3))
+
+
 # --- 組み立てた Voyager Research Engine の 1 歩を、続けて -----------------------------------------
 
 
