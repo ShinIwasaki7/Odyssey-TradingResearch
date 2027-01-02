@@ -1047,15 +1047,15 @@ B の形は、答えの後にコードを調べて決めた【事実（コード
 
 | 日付 | 順 | コマンド | 終了コード | 結果 | 書いた PR |
 |---|---|---|---|---|---|
-| 2027-01-02 | 順 2 | `uv run python -m tools.ops.bring_home verify --repo <ふだんのフォルダ>` | 0 | 合格（一覧の、`sealed/` のほかの全部の名前と大きさが、下ろした物と同じ） | #NNN |
-| 2027-01-02 | 順 2 | `uv run python -m tools.ops.bring_home restore --go --no-aws-machines --repo <ふだんのフォルダ>` | 0 | 持ち帰りが終わった（AWS の計算機が 0 台であることは、人間が AWS の画面と、順 1 の 1 つ目の命令で見た） | #NNN |
-| 2027-01-02 | 順 2 | `uv run python -m tools.ops.bring_home check --repo <ふだんのフォルダ>` | 0 | 合格（持ち帰っていないカードは無く、実行した版と研究期間の入力データは手元に全部ある） | #NNN |
-| 2027-01-02 | 順 3 | `uv run python -m tools.ops.ledger_return --repo <ふだんのフォルダ> compare --s3-file ~/odyssey_ledger_return/trial_ledger_1.jsonl` | 0 | 同じ（S3 の最新・origin/main・実行用の worktree） | #NNN |
-| 2027-01-02 | 順 4 の 2 | `uv run python -m tools.ops.ledger_return --repo <ふだんのフォルダ> recheck --first ~/odyssey_ledger_return/trial_ledger_1.jsonl --s3-file ~/odyssey_ledger_return/trial_ledger_2.jsonl` | 0 | 同じ（書き込みを止める前から変わっていない）。行数などの記録は、D37 第5.4.5.1節 | #NNN |
-| 2027-01-02 | 順 4 の 4 | `uv run python -m tools.ops.bring_home check --repo <ふだんのフォルダ>`（2 回目。試行台帳の宣言の PR #732 の merge の後） | 0 | 合格（1 回目と同じ文） | #NNN |
-| 2027-01-02 | 順 5 | `uv run pytest -q tests/unit/tools/test_research_runner_no_aws_calls.py tests/unit/tools/test_research_runner_brought_home.py`（計算の場所の PR #735 の merge の後の main） | 0 | 合格。続く `uv run pytest -q tests/unit/tools/test_research_runner_compute.py -k shipped_file` も合格（終了コード 0）。宣言は `store: local`、計算の場所は `place: mac` | #NNN |
-| 2027-01-02 | 順 5b の 5 | `uv run python -m tools.ops.sealed_image compare-s3 --listing ~/odyssey_mac_migration/s3_sealed.json --inventory <移行の一覧>`（移行の一覧は 5 つ） | 0 | 合格（人間が実行し、終了コードを伝えた） | #NNN |
-| 2027-01-02 | 順 5b の 6 | `uv run python -m tools.ops.sealed_image verify` | 0 | 合格（人間が実行し、終了コードを伝えた） | #NNN |
+| 2027-01-02 | 順 2 | `uv run python -m tools.ops.bring_home verify --repo <ふだんのフォルダ>` | 0 | 合格（一覧の、`sealed/` のほかの全部の名前と大きさが、下ろした物と同じ） | #738 |
+| 2027-01-02 | 順 2 | `uv run python -m tools.ops.bring_home restore --go --no-aws-machines --repo <ふだんのフォルダ>` | 0 | 持ち帰りが終わった（AWS の計算機が 0 台であることは、人間が AWS の画面と、順 1 の 1 つ目の命令で見た） | #738 |
+| 2027-01-02 | 順 2 | `uv run python -m tools.ops.bring_home check --repo <ふだんのフォルダ>` | 0 | 合格（持ち帰っていないカードは無く、実行した版と研究期間の入力データは手元に全部ある） | #738 |
+| 2027-01-02 | 順 3 | `uv run python -m tools.ops.ledger_return --repo <ふだんのフォルダ> compare --s3-file ~/odyssey_ledger_return/trial_ledger_1.jsonl` | 0 | 同じ（S3 の最新・origin/main・実行用の worktree） | #738 |
+| 2027-01-02 | 順 4 の 2 | `uv run python -m tools.ops.ledger_return --repo <ふだんのフォルダ> recheck --first ~/odyssey_ledger_return/trial_ledger_1.jsonl --s3-file ~/odyssey_ledger_return/trial_ledger_2.jsonl` | 0 | 同じ（書き込みを止める前から変わっていない）。行数などの記録は、D37 第5.4.5.1節 | #738 |
+| 2027-01-02 | 順 4 の 4 | `uv run python -m tools.ops.bring_home check --repo <ふだんのフォルダ>`（2 回目。試行台帳の宣言の PR #732 の merge の後） | 0 | 合格（1 回目と同じ文） | #738 |
+| 2027-01-02 | 順 5 | `uv run pytest -q tests/unit/tools/test_research_runner_no_aws_calls.py tests/unit/tools/test_research_runner_brought_home.py`（計算の場所の PR #735 の merge の後の main） | 0 | 合格。続く `uv run pytest -q tests/unit/tools/test_research_runner_compute.py -k shipped_file` も合格（終了コード 0）。宣言は `store: local`、計算の場所は `place: mac` | #738 |
+| 2027-01-02 | 順 5b の 5 | `uv run python -m tools.ops.sealed_image compare-s3 --listing ~/odyssey_mac_migration/s3_sealed.json --inventory <移行の一覧>`（移行の一覧は 5 つ） | 0 | 合格（人間が実行し、終了コードを伝えた） | #738 |
+| 2027-01-02 | 順 5b の 6 | `uv run python -m tools.ops.sealed_image verify` | 0 | 合格（人間が実行し、終了コードを伝えた） | #738 |
 
 **手順書と違う形で行った所**（2027-01-02。順 1〜5b）:
 
