@@ -258,11 +258,20 @@ def executing(bench: Bench) -> Path:
     return root
 
 
-def test_an_s3_ledger_keeps_the_place_of_the_tool(bench: Bench, executing: Path) -> None:
-    for place in (bench.root, executing):
-        bench.declare(place, S3)
+@pytest.mark.parametrize("other", ["s3", "local", "unreadable", "lock", "no_worktree"])
+def test_an_s3_ledger_never_looks_at_the_executing_worktree(
+    bench: Bench, executing: Path, other: str
+) -> None:
+    """宣言が S3 の間は、実行用の worktree がどんな形でも、今までと同じに動く。"""
+    bench.declare(bench.root, S3)
+    bench.declare(executing, {"local": LOCAL, "unreadable": "store: ["}.get(other, S3))
+    if other == "lock":
+        (executing / "uv.lock").write_text("other", encoding="utf-8")
+    elif other == "no_worktree":
+        shutil.rmtree(executing)
     assert bench.run() == 0
-    assert bench.given("--repo-root") == bench.root
+    assert bench.calls == ["ok"] and bench.given("--repo-root") == bench.root
+    assert bench.root / "configs" in bench.given("--experiment").parents
 
 
 def test_a_local_ledger_is_the_one_of_the_executing_worktree(bench: Bench, executing: Path) -> None:
@@ -274,14 +283,12 @@ def test_a_local_ledger_is_the_one_of_the_executing_worktree(bench: Bench, execu
     assert not (executing / "runs").exists()
 
 
-@pytest.mark.parametrize("broken", ["no_worktree", "stale_repo", "stale_exec", "lock", "text"])
+@pytest.mark.parametrize("broken", ["no_worktree", "stale_exec", "lock", "text"])
 def test_nothing_runs_when_the_lines_would_not_reach_the_original(
     bench: Bench, executing: Path, broken: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
     if broken == "no_worktree":
         shutil.rmtree(executing)
-    elif broken == "stale_repo":
-        bench.declare(bench.root, S3)
     elif broken == "stale_exec":
         bench.declare(executing, S3)
     elif broken == "lock":

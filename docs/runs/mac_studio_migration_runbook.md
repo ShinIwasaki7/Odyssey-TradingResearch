@@ -146,10 +146,15 @@ uv run python -m tools.ops.ledger_return compare --s3-file ~/odyssey_ledger_retu
 
 順 4 の 3 の後は、Mac Studio に移って再開した後も、試行台帳の正本は、実行用の worktree（`.claude/worktrees/runner-exec`）の台帳である。手で実行するコマンドの行も、次のようにして正本に入れる（D71 第7.6節）。
 
-- **始める前に**、ふだん `git pull` を実行しているフォルダと、実行用の worktree を、宣言の PR を含む main に合わせる（違うと、後から当てるツールは 1 枚も実行せずに止まる）。
+- **始める前に**、ふだん `git pull` を実行しているフォルダと、実行用の worktree を、宣言の PR を含む main に合わせる。実行用の worktree だけが古いと、後から当てるツールは 1 枚も実行せずに止まる。ふだんのフォルダが古い（宣言が S3 のまま）と、止めた S3 へ書きに行って失敗し、失敗したカードとして記録に残る。
+- **引っ越しの後は、今の Mac で、探索・事前スクリーニング・段を手で実行しない**。今の Mac に残る実行用の worktree は検査に通るが、行は Mac Studio の正本に届かない（D71 の仮決定 114）。
 - `uv run python -m tools.ops.screening_backfill run`: ふだん `git pull` を実行しているフォルダで、今までどおり実行する。ツールが、行を実行用の worktree の台帳に書かせる。
-- `experiment run`（探索をする設定）・`experiment screen`: 実行用の worktree の中で実行する。ほかの worktree では、何も書かずに終了コード 2 で断る。順 8 の 3 の `experiment run` は、台帳に書かない単一実行の設定なので、どこで実行してもよい。
-- 段の `run-stage`: `--ledger-root` に実行用の worktree を渡す（形は [D45](../design/D45_comparison_baselines.md) 第20.6.3節の 2027-01-02 の注記）。渡さなければ、何も書かずに終了コード 2 で断る。
+- `experiment run`（探索をする設定）は、**手で実行しない**。Voyager Research Engine は、手で実行した探索の行を自分から main へ送らない。行が残っている間、次の探索・事前スクリーニング・審査は、知らせも出さずに待つ（D71 第7.6節の限界の 5）。どうしても要るときは、先に人間の go をもらい、次の 2 つを守る。
+  - 実行用の worktree の中で、`--out <ふだんのフォルダ>`・`--snapshots <ふだんのフォルダ>/data/snapshots` を絶対パスで渡す。`--out` を省くと、成果物が実行用の worktree の `runs/` にでき、研究の画面や審査が読む場所に入らない。価格データのファイルは git で管理していないので、実行用の worktree には無い。
+  - 終わったら、足された行を main に入れるまで、Voyager Research Engine を再開しない。入れ方（台帳の行だけを足す PR）は、そのときに人間に案を見せて決める。
+- `experiment screen` を手で実行するときも、実行用の worktree の中で、`--snapshots` と `--out` を絶対パスで渡す。この行は、Voyager Research Engine が main へ送る。
+- 探索も事前スクリーニングも、宣言が手元のほかの worktree では、何も書かずに終了コード 2 で断る。順 8 の 3 の `experiment run` は、台帳に書かない単一実行の設定なので、これらの注意は当たらない。
+- 段の `run-stage`: `--ledger-root` に実行用の worktree を渡す（形は [D45](../design/D45_comparison_baselines.md) 第20.6.3節の 2027-01-02 の注記）。**いつも渡す**。段の worktree の宣言が手元なら、渡さなければ何も書かずに終了コード 2 で断る。段の worktree のコミットが切り替えの前なら、宣言は S3 のままなので、渡さなければ、断られずに、止めた S3 へ書きに行って失敗する（段は始まらず、終了コード 2）。
 - それでも、行が正本でない台帳に書かれたと気づいたら、何も消さず・写さずに止めて、人間に知らせる。その行を捨てるか正本へ写すかは、そのときに人間が決める（D71 の仮決定 106）。
 - `configs/runner/stages.yaml` は、切り替えで変えない（`enabled: true` のまま）。`false` にすると、その間に決まった段は「出せない」になり、`true` に戻しても自動では実行されない。
 

@@ -204,19 +204,18 @@ def _write_record(directory: Path, target: Target, record: Record, at: str) -> N
 def ledger_root(repo: Path) -> Path:
     """事前スクリーニングのコマンドが、設定と試行台帳を読み書きするルートディレクトリ。
 
-    台帳の保存先が S3 なら `repo`（どこから書いても S3 に入る）。手元なら、正本を持つ実行用の
-    worktree。宣言が `repo` と実行用の worktree で違う・読めない・実行用の worktree が無い・
-    `uv.lock` が違う（実行する環境と違うハッシュ値が行に残る）なら `LedgerNotReady`。
+    `repo` の宣言が S3 なら `repo`（どこから書いても S3 に入る。実行用の worktree は見ない）。
+    手元なら、正本を持つ実行用の worktree。そのとき、実行用の worktree が無い・宣言が手元でない・
+    読めない・`uv.lock` が `repo` と違う（実行する環境と違うハッシュ値が行に残る）なら
+    `LedgerNotReady`。プログラムは `repo` の物で、行にはその要約値が残る（コミットは残らない）。
     """
     executing = repo / EXEC_WORKTREE
     try:
-        here = load_trial_ledger_store(repo).kind
-        there = load_trial_ledger_store(executing).kind if executing.is_dir() else None
-        if here is TrialLedgerStoreKind.S3 and there in (None, here):
+        if load_trial_ledger_store(repo).kind is TrialLedgerStoreKind.S3:
             return repo
-        if there is None:
+        if not executing.is_dir():
             raise LedgerNotReady(f"試行台帳の正本を持つ実行用の worktree が無い（{executing}）")
-        if here is not there:
+        if load_trial_ledger_store(executing).kind is not TrialLedgerStoreKind.LOCAL:
             raise LedgerNotReady(
                 "試行台帳の宣言が、ふだん git pull を実行しているフォルダと実行用の worktree で"
                 "違う（両方を main に進める）"

@@ -69,10 +69,12 @@ from odyssey_fx.evaluation.domain.status import EvaluationStatus
 from odyssey_fx.evaluation.domain.variant import VARIANTS, Variant
 from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
 from odyssey_fx.strategy.declarations.digest import strategy_ref_for
+from tests.fixtures.evaluation import fake_s3
 from tests.fixtures.evaluation.search_experiments import write_search_experiment
 from tests.fixtures.git_origin import git, isolate_git
 from tests.fixtures.mt5 import guard_scenes as scenes
 from tests.fixtures.mt5.market import TIMEFRAME_DEFS
+from tools.ops.hypothesis_cards import run_stage as run_stage_tool
 
 FIRST: Final = StageRow(0)
 _ALWAYS: Final = """
@@ -493,6 +495,66 @@ def test_a_stage_without_the_place_of_the_ledger_writes_nothing(
         card.run(card.request())
     assert card.workspace.ledger.read_bytes() == before and card.files() == files
     assert not (card.directory / "stages").exists()
+
+
+@pytest.fixture
+def closed_s3(card: _Card, monkeypatch: pytest.MonkeyPatch) -> Iterator[fake_s3.FakeS3Client]:
+    """切り替えの前のコミットの段の worktree（宣言は S3）と、書き込みを止めた S3 の偽物。"""
+    client = fake_s3.FakeS3Client(fake_s3.FakeLedgerObject(card.workspace.ledger.read_bytes()))
+    client.put_faults = [fake_s3.client_error("AccessDenied", 403, "PutObject")]
+    monkeypatch.setattr(composition, "s3_client", lambda *, profile: client)
+    declared = card.repo / TRIAL_LEDGER_STORE_PATH
+    declared.parent.mkdir(parents=True, exist_ok=True)
+    declared.write_text(
+        f"schema_version: 1\nstore: s3\ns3:\n  bucket: {fake_s3.BUCKET}\n  profile: null\n",
+        encoding="utf-8",
+    )
+    yield client
+    declared.unlink()
+
+
+def test_an_old_stage_worktree_without_the_place_writes_nothing_but_asks_the_closed_s3(
+    card: _Card,
+    executing: Path,
+    closed_s3: fake_s3.FakeS3Client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """D71 §7.6 の限界: 段の worktree の宣言が S3 のままなら、正本の検査は当たらず、S3 へ書きに
+    行く。書き込みを止めてあれば、段を始めずに終了コード 2 で終わる。"""
+    before = card.workspace.ledger.read_bytes()
+    monkeypatch.setattr(run_stage_tool, "_request", lambda *_: card.request())
+    code = run_stage_tool.run_card_stage(
+        card.repo,
+        "h-20270102-x",
+        None,
+        artifacts_root=card.out,
+        snapshots_root=card.repo / "data/snapshots",
+        swap_tables_root=None,
+        ledger_switched=True,
+    )
+    assert code == 2
+    assert "put_object" in [name for name, _ in closed_s3.calls]
+    assert len(closed_s3.target.versions) == 1 and card.workspace.ledger.read_bytes() == before
+    assert not (card.directory / "stages").exists()
+
+
+def test_the_given_place_wins_over_the_s3_declaration_of_an_old_stage_worktree(
+    card: _Card, executing: Path, closed_s3: fake_s3.FakeS3Client
+) -> None:
+    """場所を渡せば、宣言もそこから読むので、S3 には触らない。"""
+    ledger = executing / "research/trial_ledger.jsonl"
+    ledger.write_bytes(card.workspace.ledger.read_bytes())
+    lines = len(ledger.read_bytes().splitlines())
+    found = run_stage(
+        card.request(),
+        artifacts_root=card.out,
+        snapshots_root=card.repo / "data/snapshots",
+        repo_root=card.repo,
+        ledger_switched=True,
+        ledger_root=executing,
+    )
+    assert isinstance(found, StageRunOutcome), found
+    assert closed_s3.calls == [] and len(ledger.read_bytes().splitlines()) == lines + 2
 
 
 def test_a_card_that_cannot_be_rebuilt_is_refused(
