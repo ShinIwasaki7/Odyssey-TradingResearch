@@ -1,8 +1,8 @@
 """幅の表の版を AWS に渡してよいかの判定（D37 §6.5.1。規則はここの 1 か所）。
 
 渡してよいのは、研究期間だけの承認済みの版の `manifest.json`（版の記録）と `table.csv`（値の
-ファイル）だけ。2024 年以降の部分を持つ後継の版は、写すツール・Voyager Research Engine・手で 1 本出
-すツール・計算機の係のどれも、この判定で断る。
+ファイル）だけ。2024 年以降の部分を持つ後継の版は、Voyager Research Engine・手で 1 本出すツール・
+計算機の係のどれも、この判定で断る（移行のツールも使っていた。消した。D71 第3.11.5節）。
 
 **値のファイルの中身は解釈しない**（SHA-256 を数えるだけ）。理由の文には識別子・ファイルの名前だけを
 書き、値も、封印の部分の週や通貨の名前も書かない（D50 の決定 P9）。
@@ -130,7 +130,10 @@ def require_transfer_names(version: str, names: Iterable[str]) -> None:
 
 
 def require_local_version(directory: Path) -> None:
-    """手元の版のフォルダ（名前が識別子）が、丸ごと渡してよい版か（写すツールの判定）。"""
+    """手元の版のフォルダ（名前が識別子）が、丸ごと渡してよい版か。
+
+    移行のツールが使った判定。ツールは消したので、今は使う所が無い（D71 §7.9 の 161）。
+    """
     version = directory.name
     try:
         entries = list(directory.iterdir())
@@ -190,7 +193,10 @@ def experiment_spread_tables(config: Mapping[Any, Any]) -> tuple[str, ...]:
 
 
 def pinned_versions(root: Path) -> frozenset[str]:
-    """手元の研究ポリシーのファイルが固定する幅の表の版（通貨ごとの `spread_table`）。"""
+    """手元の研究ポリシーのファイルが固定する幅の表の版（通貨ごとの `spread_table`）。
+
+    移行のツールが使った。ツールは消したので、今は使う所が無い（D71 §7.9 の 161）。
+    """
     found: set[str] = set()
     for path in sorted((root / POLICIES_DIRECTORY).glob("research_policy_v*.yaml")):
         try:
