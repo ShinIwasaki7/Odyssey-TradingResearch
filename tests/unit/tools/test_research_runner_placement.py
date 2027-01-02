@@ -19,6 +19,7 @@ from typing import Any
 import pytest
 import yaml
 
+from tests.fixtures.compute_setting import AWS_COMPUTE
 from tests.fixtures.research_runner import QUEUE, RAW, make_rig
 from tools.ops.hypothesis_cards.repo import ToolFailure
 from tools.ops.research_runner.compute import COMPUTE_PATH, PLACE_AUTO, parse_compute
@@ -38,9 +39,7 @@ pytestmark = pytest.mark.repo_inputs(
     "docs/design/time_rules/",
 )
 
-SHIPPED: dict[str, Any] = yaml.safe_load(
-    Path(__file__).resolve().parents[3].joinpath(COMPUTE_PATH).read_text(encoding="utf-8")
-)
+AWS_SETTING: dict[str, Any] = yaml.safe_load(AWS_COMPUTE)
 
 #: 判定の入力の土台（人工の値。AWS に空きあり・両方の入口は空・Mac の枠は空き・届く）。
 #: 見込み 6.1 ドルは D40 §3.1.2 の b の【見積もり】と同じ大きさの人工の値。
@@ -60,8 +59,8 @@ BASE = PlacementInputs(
 
 
 def _setting(place: str, **top: Any) -> dict[str, Any]:
-    """出荷ファイルの写しの `place` を置き換えた設定（研究の保存先の名前は出荷ファイルのまま）。"""
-    data = copy.deepcopy(SHIPPED)
+    """AWS を使う形の設定の `place` を置き換えた設定。"""
+    data = copy.deepcopy(AWS_SETTING)
     data["place"] = place
     if place == PLACE_AUTO:
         data["auto"] = {"rule": RULE_AWS_FIRST}

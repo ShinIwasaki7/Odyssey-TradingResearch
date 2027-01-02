@@ -28,6 +28,7 @@ import pytest
 import yaml
 from botocore.stub import Stubber
 
+from tests.fixtures.compute_setting import AWS_COMPUTE
 from tests.fixtures.research_runner import START, Rig, make_rig
 from tests.fixtures.research_store import BUCKET, MemoryS3, memory_store
 from tools.ops.research_runner.cloud import (
@@ -71,7 +72,6 @@ MAC_CARD = "h-20261206-mac-breakout"
 EXP = "c_h20261206_aws_pullback_usdjpy"
 EXP_MAC = "c_h20261206_mac_breakout_eurusd"
 OTHER = "c_migrated_old_experiment"
-SHIPPED_COMPUTE = Path(__file__).resolve().parents[3].joinpath(COMPUTE_PATH).read_bytes()
 
 
 @pytest.fixture(autouse=True)
@@ -89,7 +89,7 @@ def _hex(seed: str) -> str:
 
 
 def _aws_yaml(**changes: object) -> bytes:
-    data = yaml.safe_load(SHIPPED_COMPUTE)
+    data = yaml.safe_load(AWS_COMPUTE)
     data["place"] = "aws"
     data["aws"]["research_bucket"] = BUCKET
     data["aws"]["workcopy_root"] = "/unused"

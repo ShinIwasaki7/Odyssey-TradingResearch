@@ -76,7 +76,7 @@ SECOND_QUEUE = f"research/hypotheses/queue/{SECOND_ID}.yaml"
 
 
 def _auto_yaml(**aws_changes: object) -> bytes:
-    """`place: auto` の設定（出荷ファイルの写しの AWS の項目・研究の保存先は偽物の名前）。"""
+    """`place: auto` の設定（AWS を使う形の設定の AWS の項目・研究の保存先は偽物の名前）。"""
     data = yaml.safe_load(_aws_yaml(**aws_changes))
     data["place"] = "auto"
     data["auto"] = {"rule": RULE_AWS_FIRST}

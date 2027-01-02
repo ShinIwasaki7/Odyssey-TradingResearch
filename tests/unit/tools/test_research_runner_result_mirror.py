@@ -28,6 +28,7 @@ import pytest
 import yaml
 
 from tests.fixtures.assembled_runner import assembled_steps
+from tests.fixtures.compute_setting import AWS_COMPUTE
 from tests.fixtures.research_runner import Rig, make_rig, origin_outcome
 from tests.fixtures.research_store import BUCKET, MemoryS3, memory_store
 from tools.ops.hypothesis_cards.repo import ToolFailure
@@ -71,7 +72,6 @@ pytestmark = pytest.mark.repo_inputs(
     "docs/design/time_rules/",
 )
 
-SHIPPED_COMPUTE = Path(__file__).resolve().parents[3].joinpath(COMPUTE_PATH).read_bytes()
 #: テストの中だけのカードと実験の名前（人工）。
 MAC = "h-20261212-mirror-mac"
 OTHER = "h-20261212-mirror-other"
@@ -86,8 +86,9 @@ RUN_B = "b" * 64
 
 
 def _compute(*, mirror: bool | None, place: str = "mac", workcopy: str = "/unused") -> bytes:
-    """出荷の設定の写しを、研究の保存先ありの形にした人工の設定（`mirror` が None は項目なし）。"""
-    data = yaml.safe_load(SHIPPED_COMPUTE)
+    """AWS を使う形の設定から作った、研究の保存先ありの人工の設定（`mirror` が None なら項目
+    なし）。"""
+    data = yaml.safe_load(AWS_COMPUTE)
     data["place"] = place
     data["aws"]["research_bucket"] = BUCKET
     data["aws"]["workcopy_root"] = workcopy
@@ -97,12 +98,12 @@ def _compute(*, mirror: bool | None, place: str = "mac", workcopy: str = "/unuse
     return yaml.safe_dump(data).encode("utf-8")
 
 
-def test_the_shipped_setting_turns_the_mirror_on_and_reads_without_the_new_item() -> None:
-    """出荷の `compute.yaml` は写しの項目が真（D40 §8.2 の実装 PR 5）。項目の無い、いまの形の
-    設定も読め、写しの項目は偽（D40 §8.2「新しい項目は無くてもよい形」）。"""
-    shipped = yaml.safe_load(SHIPPED_COMPUTE)
-    assert shipped["aws"]["mirror_mac_results"] is True
-    settings = parse_compute(shipped)
+def test_the_mirror_item_is_read_and_may_be_absent() -> None:
+    """AWS を使う形の設定は写しの項目が真（D40 §8.2 の実装 PR 5）。項目の無い形の設定も読め、
+    写しの項目は偽（D40 §8.2「新しい項目は無くてもよい形」）。"""
+    with_item = yaml.safe_load(AWS_COMPUTE)
+    assert with_item["aws"]["mirror_mac_results"] is True
+    settings = parse_compute(with_item)
     assert settings.aws is not None and settings.aws.mirror_mac_results is True
     assert settings.mirror_mac_results is True
     without = yaml.safe_load(_compute(mirror=None))

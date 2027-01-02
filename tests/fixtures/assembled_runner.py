@@ -29,7 +29,38 @@ from tools.ops.research_runner.gate import LocalGate
 from tools.ops.research_runner.runner import Runner
 from tools.ops.research_runner.workers import ClaudeWorkers
 
-__all__ = ["assembled_steps"]
+__all__ = ["assembled_from_main", "assembled_steps"]
+
+
+def _with_fakes(built: Runner, rig: Rig) -> Runner:
+    """AWS と保存先の口（`stores`・`cloud`・`ledger`）のほかを、テストの偽物に替える。"""
+    ports = replace(
+        built.ports,
+        clock=rig.clock,
+        git=FakeGit(rig.world),
+        github=rig.github,
+        procs=rig.procs,
+        system=rig.system,
+        wrapper=rig.wrapper,
+        evaluation=rig.evaluation,
+        workers=rig.workers,
+        gate=rig.gate,
+    )
+    return Runner(built.paths, ports)
+
+
+def assembled_from_main(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> tuple[Runner, ClaudeWorkers]:
+    """偽の `origin/main` の設定のファイル（計算の場所と試行台帳の宣言）を `cli.build_runner` に
+    そのまま読ませて組み立てた Voyager Research Engine と、組み立てたエージェントの口を返す。
+
+    `assembled_steps` と違い、設定を読む所と、AWS と S3 の口を作る所を差し替えない。AWS を呼ばない
+    ように、呼び手が先に boto3 を偽物にする。
+    """
+    monkeypatch.setattr(cli, "LocalGit", lambda repo, exec_worktree: FakeGit(rig.world))
+    built = cli.build_runner(rig.world.repo, rig.world.exec_dir, rig.paths.snapshots)
+    workers = built.ports.workers
+    assert isinstance(workers, ClaudeWorkers)
+    return _with_fakes(built, rig), workers
 
 
 def assembled_steps(
@@ -63,18 +94,6 @@ def assembled_steps(
         workers, gate = built.ports.workers, built.ports.gate
         assert isinstance(workers, ClaudeWorkers) and workers.stores is stores
         assert isinstance(gate, LocalGate) and gate.stores is stores
-        ports = replace(
-            built.ports,
-            clock=rig.clock,
-            git=FakeGit(rig.world),
-            github=rig.github,
-            procs=rig.procs,
-            system=rig.system,
-            wrapper=rig.wrapper,
-            evaluation=rig.evaluation,
-            workers=rig.workers,
-            gate=rig.gate,
-        )
-        return Runner(built.paths, ports).step().notes
+        return _with_fakes(built, rig).step().notes
 
     return step
