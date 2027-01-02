@@ -337,29 +337,6 @@ def test_change_html_shows_lineage_and_changed_axis(tmp_path: Path) -> None:
     assert rv.change_html(first, None) == ""
 
 
-def test_main_shows_when_the_work_copy_was_fetched(tmp_path: Path) -> None:
-    """研究の保存先の作業用の写しから作った画面は、取ってきた時刻を上の帯の右端に埋め込む（D37
-    仮置き 53、D43 の仮置き 10）。写しの記録が無い（手元の `runs/`）ときは埋め込まない。"""
-    make_fixture(tmp_path)
-    out = tmp_path / "runs" / "viewer" / "index.html"
-    strategy = tmp_path / "runs" / "viewer" / "strategies" / "synthetic_cross.html"
-    assert rv.main(["--runs-root", str(tmp_path), "--repo-root", str(tmp_path)]) == 0
-    for page in (out, strategy):
-        assert "data-fetched" not in page.read_text(encoding="utf-8")
-    (tmp_path / ".workcopy.json").write_text(
-        json.dumps({"fetched_at": "2026-12-06T01:02:03Z", "objects": {}}), encoding="utf-8"
-    )
-    assert rv.main(["--runs-root", str(tmp_path), "--repo-root", str(tmp_path)]) == 0
-    for page in (out, strategy):
-        text = page.read_text(encoding="utf-8")
-        assert "data-fetched='2026-12-06T01:02:03Z'" in text
-        assert re.search(
-            r"<noscript><style>[^<]*</style><span class='right stale'>データは 12/6 \d\d:\d\d 時点",
-            text,
-        )
-        assert "研究の保存先から取得した時刻" in _bar(text)  # マウスを重ねたときの文
-
-
 def test_main_writes_page_without_printing_numbers(tmp_path: Path, capsys: object) -> None:
     make_fixture(tmp_path)
     assert rv.main(["--runs-root", str(tmp_path), "--repo-root", str(tmp_path)]) == 0
@@ -980,10 +957,9 @@ def list_page(strategies: list[rv.Strategy], out_dir: Path) -> str:
     return rv.render_list_page(strategies, "2026-12-13 10:25", out_dir, now=now)
 
 
-# --- 写しの画面と `--readback-root`（D41 §6、仮置き 16。実装 PR 5） ------------------------------
+# --- 上の帯の行き先と、詳しい説明の探し先（D41 §6） ----------------------------------------------
 #
-# すべて人工のデータ（tmp_path の中の偽の作業用の写し・人工のカード）。本物の写しと `runs/` は
-# 開かない（D41 §8）。
+# すべて人工のデータ（tmp_path の中）。本物の `runs/` は開かない（D41 §8）。
 
 
 def _hrefs(html_text: str) -> dict[str, str]:
@@ -998,145 +974,36 @@ def _bar(html_text: str) -> str:
     return html_text.split("class='topbar'", 1)[1].split("</nav>", 1)[0]
 
 
-def _store_world(tmp_path: Path) -> tuple[Path, Path, Path]:
-    """主の worktree（カード 1 枚・手元の画面・進行状況の画面）と、偽の作業用の写し（カードから
-    作った名前の実験の版 2 つと取ってきた時刻の記録）。
-    写しの画面の保存先のルートディレクトリを返す。"""
-    repo, store = tmp_path / "repo", tmp_path / "store"
-    places = repo / "research" / "hypotheses" / "queue"
-    places.mkdir(parents=True)
-    (places / f"{CARD_ID}.yaml").write_bytes(card_bytes(card_data()))
-    viewer = repo / "runs" / "viewer"
-    viewer.mkdir(parents=True)
-    (viewer / "progress.html").write_text("progress", encoding="utf-8")
-    (viewer / "index.html").write_text("local screen", encoding="utf-8")
-    write_card_run(store, 1)
-    write_card_run(store, 2)
-    (store / ".workcopy.json").write_text(
-        json.dumps({"fetched_at": "2026-12-14T01:02:03Z", "objects": {}}), encoding="utf-8"
-    )
-    return repo, store, repo / "runs" / "viewer_store"
-
-
-def _build_store_screen(repo: Path, store: Path, out_root: Path) -> Path:
-    """5 分ごとの処理と同じ引数で、読み戻し → 写しの画面を作る（D41 §3.4）。"""
-    code = readback.main(["--all", "--runs-root", str(out_root), "--repo-root", str(repo)])
-    assert code == 0
-    out = out_root / "runs" / "viewer" / "index.html"
-    args = ["--runs-root", str(store), "--readback-root", str(out_root)]
-    assert rv.main([*args, "--repo-root", str(repo), "--out", str(out)]) == 0
-    return out
-
-
-def test_d41_store_screen_links_reach_its_readback_and_versions(tmp_path: Path) -> None:
-    """写しの画面の戦略のページから詳しい説明へのリンクが張れ、版は写しから読む。上の帯は進行
-    状況の画面へ届き、手元の画面を出さない（1 つの研究の画面。D41 §6、D43 §3.1）。戦略のページの
-    「戦略と結果」は一覧へのリンクに今いる印を付ける（見本どおり）。"""
-    repo, store, out_root = _store_world(tmp_path)
-    out = _build_store_screen(repo, store, out_root)
-    cards = out_root / "runs" / "viewer" / "cards"
-    page = out.read_text(encoding="utf-8")
-    strategies = out.parent / "strategies"
-
-    # 版のディレクトリは写しから読む（主の worktree には `runs/experiments/` が無い）。
-    versions = page_versions(out_root)
-    assert [v["version"] for v in versions] == [1, 2]
-    assert "data-fetched='2026-12-14T01:02:03Z'" in page
-    # 「詳しい説明 ↗」は写しの画面の分（runs/viewer_store）。
-    links = _hrefs(str(versions[0]["strategy"]))
-    card_page = (cards / f"{CARD_ID}.html").resolve()
-    assert (strategies / links["詳しい説明 ↗"]).resolve() == card_page
-    assert sorted(links) == ["詳しい説明 ↗"]
-    # 上の帯: 進行状況の画面は主の worktree の runs/viewer/、戦略と結果は今の画面（写しの画面）。
-    row = _bar(page)
-    nav = _hrefs(row)
-    viewer = repo / "runs" / "viewer"
-    assert (out.parent / nav["進行状況"]).resolve() == (viewer / "progress.html").resolve()
-    assert "<span class='tab' aria-current='page'>戦略と結果</span>" in row
-    assert sorted(nav) == ["進行状況"]
-    assert "手元" not in row
-    strategy_row = _bar(strategy_page_text(out_root))
-    nav = _hrefs(strategy_row)
-    assert (strategies / nav["進行状況"]).resolve() == (viewer / "progress.html").resolve()
-    assert (strategies / nav["戦略と結果"]).resolve() == out.resolve()
-    assert "aria-current='page'>戦略と結果</a>" in strategy_row
-    # 写しの中には何も書かない。
-    assert sorted(p.name for p in store.iterdir()) == [".workcopy.json", "runs"]
-    assert not (store / "runs" / "viewer").exists()
-
-
-def test_d41_store_readback_points_its_top_bar_at_the_store_screen(tmp_path: Path) -> None:
-    """写しの画面の分の詳しい説明のページの上の帯は、進行状況の画面と写しの画面に届く（手元の画面は
-    出さない。D41 §6、D43 §3.1・§6.1）。戻る用のリンクとカードの一覧のページは無い。"""
-    repo, store, out_root = _store_world(tmp_path)
-    out = _build_store_screen(repo, store, out_root)
-    cards = out_root / "runs" / "viewer" / "cards"
-    card_page = (cards / f"{CARD_ID}.html").read_text(encoding="utf-8")
-    assert "data-back" not in card_page and not (cards / "index.html").exists()
-    row = _bar(card_page)
-    nav = _hrefs(row)
-    viewer = repo / "runs" / "viewer"
-    assert (cards / nav["進行状況"]).resolve() == (viewer / "progress.html").resolve()
-    assert (cards / nav["戦略と結果"]).resolve() == out.resolve()
-    assert sorted(nav) == ["戦略と結果", "進行状況"]
-    assert "aria-current='page'>戦略と結果</a>" in row
-
-
-def test_d41_the_local_screen_points_its_bar_at_the_store_screen_once_it_exists(
+def test_the_bars_point_at_the_one_screen_even_if_an_old_store_screen_is_left(
     tmp_path: Path,
 ) -> None:
-    """手元の画面の上の帯は、写しの画面が無ければ今と同じ（手元の画面が今の画面）。写しの画面が
-    できたら、「戦略と結果」は写しの画面を指し、手元の画面は今の画面の印を持たない（D41 §6、
-    D43 §3.1）。"""
+    """研究の保存先（S3）の作業用の写しから作っていた画面のファイルが残っていても、一覧・戦略・詳しい
+    説明のページの「戦略と結果」は `runs/viewer/index.html` を指す（D71 第7.12節の 181）。詳しい
+    説明のページは、研究の画面がまだ無くても張る（研究の画面はこのページの後に作るため）。"""
+    old = tmp_path / "runs" / "viewer_store" / "runs" / "viewer" / "index.html"
+    old.parent.mkdir(parents=True)
+    old.write_text("old store screen", encoding="utf-8")
+    places = tmp_path / "research" / "hypotheses" / "queue"
+    places.mkdir(parents=True)
+    (places / f"{CARD_ID}.yaml").write_bytes(card_bytes(card_data()))
     write_card_run(tmp_path, 1)
+    args = ["--all", "--runs-root", str(tmp_path), "--repo-root", str(tmp_path)]
+    assert readback.main(args) == 0
+    card_page = tmp_path / "runs" / "viewer" / "cards" / f"{CARD_ID}.html"
+    assert _hrefs(_bar(card_page.read_text(encoding="utf-8")))["戦略と結果"] == "../index.html"
     run_viewer(tmp_path)
-    before = _bar(page_text(tmp_path))
-    assert "<span class='tab' aria-current='page'>戦略と結果</span>" in before
-    store_dir = tmp_path / "runs" / "viewer_store" / "runs" / "viewer"
-    store_page = store_dir / "index.html"
-    store_page.parent.mkdir(parents=True)
-    store_page.write_text("store screen", encoding="utf-8")
-    run_viewer(tmp_path)
-    after = _bar(page_text(tmp_path))
-    nav = _hrefs(after)
-    out_dir = tmp_path / "runs" / "viewer"
-    assert "aria-current" not in after and "手元" not in after
-    assert (out_dir / nav["戦略と結果"]).resolve() == store_page.resolve()
+    index_bar = _bar(page_text(tmp_path))
+    assert "<span class='tab' aria-current='page'>戦略と結果</span>" in index_bar
+    strategy_bar = _bar(strategy_page_text(tmp_path))
+    assert "href='../index.html' aria-current='page'>戦略と結果</a>" in strategy_bar
 
 
-def test_d41_the_local_card_page_points_its_bar_at_the_store_screen(tmp_path: Path) -> None:
-    """手元の分の詳しい説明のページの上の帯も、写しの画面があれば写しの画面を指す。写しの画面が
-    無ければ手元の画面（まだファイルが無くても張る。研究の画面はこのページの後に作るため）。"""
-    repo, store, out_root = _store_world(tmp_path)
-    local_cards = repo / "runs" / "viewer" / "cards"
-
-    def local_bar() -> str:
-        assert readback.main(["--all", "--runs-root", str(repo), "--repo-root", str(repo)]) == 0
-        return _bar((local_cards / f"{CARD_ID}.html").read_text(encoding="utf-8"))
-
-    before = local_bar()
-    assert _hrefs(before)["戦略と結果"] == "../index.html"
-    out = _build_store_screen(repo, store, out_root)
-    after = local_bar()
-    nav = _hrefs(after)
-    assert (local_cards / nav["戦略と結果"]).resolve() == out.resolve()
-
-
-def test_d41_without_readback_root_the_screen_is_unchanged(tmp_path: Path) -> None:
-    """`--readback-root` を渡さないときは、今と同じく `--runs-root` の下で読み戻しを探す。渡した
-    ルートディレクトリが `--runs-root` と同じなら同じ画面になる。"""
+def test_the_readback_is_looked_up_under_the_runs_root(tmp_path: Path) -> None:
+    """詳しい説明（読み戻し）は `--runs-root` の下の `runs/viewer/cards/` で探す。"""
     write_card_run(tmp_path, 1)
     write_readback(tmp_path)
     write_card_index(tmp_path)
-    default = rv.collect_screen(tmp_path, tmp_path)
-    same = rv.collect_screen(tmp_path, tmp_path, tmp_path)
-    assert default == same
-    (item,) = default.strategies
+    (item,) = rv.collect_screen(tmp_path, tmp_path).strategies
     assert item.readback_file == tmp_path / "runs" / "viewer" / "cards" / f"{CARD_ID}.html"
-    # 別のルートディレクトリを渡したときだけ、そちらで探す（手元の読み戻しは見ない）。
-    other = rv.collect(tmp_path, tmp_path, tmp_path / "elsewhere")
-    assert other[0].versions[0].readback_file is None
-    (elsewhere,) = rv.collect_screen(tmp_path, tmp_path, tmp_path / "elsewhere").strategies
-    assert elsewhere.readback_file is None
     run_viewer(tmp_path)
     assert f"href='../cards/{CARD_ID}.html'" in strategy_page_text(tmp_path)

@@ -6,11 +6,11 @@ Voyager Research Engine の状態はすべて人工のもの（tmp_path に書�
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
 from collections.abc import Sequence
-from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,8 +23,7 @@ from tools.ops.research_runner.baseline_state import (
     BaselineRecord,
     BaselineStore,
 )
-from tools.ops.research_runner.cloud import JobRecord, JobStore, job_id_for, plan_launch
-from tools.ops.research_runner.compute import PlaceStore, load_compute
+from tools.ops.research_runner.compute import PlaceStore
 from tools.ops.research_runner.runner import Paths as RunnerPaths
 from tools.ops.research_runner.runner import Ports, Runner, _Context
 from tools.ops.research_runner.state import (
@@ -43,10 +42,8 @@ from tools.viewer.progress_data import (
     SeenBook,
     collect,
     fingerprint_local,
-    fingerprint_store,
     load_seen,
     save_seen,
-    store_root,
     update_seen,
 )
 from tools.viewer.progress_page import Git, launchd_path, plist_text, render, tick
@@ -98,14 +95,6 @@ def _card(card_id: str, phase: str, **fields: object) -> CardState:
     for key, value in fields.items():
         setattr(card, key, value)
     return card
-
-
-def _write_jobs(repo: Path, *jobs: tuple[str, str, str]) -> JobStore:
-    """外の仕事の記録（カード・処理の種類・状態）を書く。"""
-    store = JobStore(repo / "runs" / "runner" / "state" / "cloud")
-    for card_id, kind, state in jobs:
-        store.save(JobRecord(job_id_for(card_id, kind, 1, 1), card_id, kind, 1, 1, state=state))
-    return store
 
 
 def _write_place(store: StateStore, card_id: str, place: str) -> None:
@@ -241,7 +230,6 @@ def test_collect_sorts_cards_into_sections(tmp_path: Path) -> None:
         _card("h-20261201-done", "C14"),
     ]
     _write_state(tmp_path, cards, places={"h-20261201-running": "aws"})
-    _write_jobs(tmp_path, ("h-20261201-running", "run", "J2"))
     _queue_card(tmp_path, "h-20261205-queued", "GBPUSD")
     (tmp_path / "runs" / "runner" / "state" / "cards" / "h-20261201-broken.json").write_text(
         "{", encoding="utf-8"
@@ -267,9 +255,8 @@ def test_collect_sorts_cards_into_sections(tmp_path: Path) -> None:
     assert [row.card_id for row in snapshot.stopped] == ["h-20261201-stopped"]
     assert snapshot.stopped[0].issues == (9999,)
     assert [item.card_id for item in snapshot.queue] == ["h-20261201-waiting", "h-20261205-queued"]
-    # 枠: C4 の AWS のカードは Mac の枠を使わない。計算機は 1 台。
+    # 枠: C4 の AWS のカードは Mac の枠を使わない。
     assert snapshot.runner.mac_slots_used == 0
-    assert snapshot.runner.aws_machines == 1
     assert book is not None and "h-20261201-broken" not in book.cards
 
 
@@ -311,7 +298,7 @@ def test_finished_cards_ignore_outcome_and_keep_latest_five(tmp_path: Path) -> N
     assert "SECRET_OUTCOME" not in page
 
 
-# --- 枠と計算機の数（D41 §3.2 の 3） ---------------------------------------------------
+# --- Mac の枠の数（D41 §3.2 の 3） ---------------------------------------------------
 
 
 def _fact(page: str, name: str) -> str:
@@ -334,83 +321,6 @@ def _runner_slots(repo: Path) -> int:
     ctx = _Context(state=state, cards=cards, now=NOW, origin="0" * 40)
     runner._load_baselines(ctx)
     return runner._used(ctx)[0]
-
-
-def test_aws_machines_count_the_review_and_the_reproduction(tmp_path: Path) -> None:
-    """審査と再現の計算機も数え、Voyager Research Engine の上限の判定と同じ数になる。"""
-    card = "h-20261201-review"
-    _write_state(tmp_path, [_card(card, "C10")], places={card: "aws"})
-    _store_settings(tmp_path, None, bucket=None, machines=3)
-    jobs = _write_jobs(
-        tmp_path, (card, "run", "J5"), (card, "review", "J2"), (card, "reproduce", "J1")
-    )
-    snapshot, _ = collect(Paths(tmp_path), NOW, None)
-    assert snapshot.runner is not None and snapshot.runner.aws_machines == 2
-    page = render(snapshot, results_href=None, issue_base=None)
-    assert _fact(page, "AWS で稼働中の計算機") == "<dd>2 / 3 台</dd>"
-
-    aws = load_compute(Paths(tmp_path).compute).aws
-    assert aws is not None
-    for limit, blocked_by in ((2, "machines"), (3, None)):
-        plan = plan_launch(
-            jobs.all(),
-            kind="run",
-            disk_gib=0,
-            time_limit_seconds=0,
-            now=NOW,
-            settings=replace(aws, max_machines=limit),
-        )
-        assert plan.blocked_by == blocked_by
-
-
-@pytest.mark.parametrize(
-    ("state", "machines"),
-    [("J0", 1), ("J1", 1), ("J2", 1), ("J3", 0), ("J4", 0), ("J5", 0)],
-)
-def test_aws_machines_follow_the_job_records(tmp_path: Path, state: str, machines: int) -> None:
-    """数えるのは外の仕事の記録（起こす前の印〜実行中）で、カードの段ではない。"""
-    card = "h-20261201-run"
-    _write_state(tmp_path, [_card(card, "C4")], places={card: "aws"})
-    _write_jobs(tmp_path, (card, "run", state))
-    snapshot, _ = collect(Paths(tmp_path), NOW, None)
-    assert snapshot.runner is not None and snapshot.runner.aws_machines == machines
-
-
-@pytest.mark.parametrize(
-    "broken",
-    [
-        "{",
-        '{"job_id": "x", "card_id": "x", "kind": "run", "version": 1, "attempt": 1, "state": []}',
-    ],
-)
-def test_unreadable_job_records_are_not_shown_as_a_number(tmp_path: Path, broken: str) -> None:
-    """外の仕事の記録を 1 つでも読めなければ、台数を出さず、赤で「数えられません」と出す。"""
-    card = "h-20261201-run"
-    _write_state(tmp_path, [_card(card, "C4")], places={card: "aws"})
-    _store_settings(tmp_path, None, bucket=None)
-    jobs = _write_jobs(tmp_path, (card, "run", "J2"))
-    (jobs.root / "jobs" / "broken.json").write_text(broken, encoding="utf-8")
-    snapshot, _ = collect(Paths(tmp_path), NOW, None)
-    assert snapshot.runner is not None and snapshot.runner.aws_machines is None
-    page = render(snapshot, results_href=None, issue_base=None)
-    shown = _fact(page, "AWS で稼働中の計算機")
-    assert shown == "<dd class=warn>数えられません（記録を読めない）</dd>"
-    assert "いま動いているカード" in page  # ほかの欄は出る
-
-
-def test_job_records_are_read_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """台数と計算の見込みは、1 回で読んだ同じ記録から数える。"""
-    _write_state(tmp_path, [])
-    reads: list[Path] = []
-
-    def read(store: JobStore) -> list[JobRecord]:
-        reads.append(store.root)
-        return []
-
-    monkeypatch.setattr(JobStore, "all", read)
-    snapshot, _ = collect(Paths(tmp_path), NOW, None)
-    assert snapshot.runner is not None and snapshot.costs is not None
-    assert len(reads) == 1
 
 
 @pytest.mark.parametrize(
@@ -474,16 +384,13 @@ def test_mac_slots_count_the_running_baseline_like_the_runner(
 
 
 def test_a_baseline_fills_the_slots_without_a_row(tmp_path: Path) -> None:
-    """基準の枠と計算機は数に入るが、行は出さない（2 / 2 でも動いているカードは 0 枚）。"""
+    """基準の枠は数に入るが、行は出さない（2 / 2 でも動いているカードは 0 枚）。"""
     store = _write_state(tmp_path, [])
     _write_baseline(store, "C4", run={"launched_at": format_time(NOW), "slots": 2})
-    _store_settings(tmp_path, None, bucket=None, machines=3)
-    _write_jobs(tmp_path, ("baseline_breakout_both_h1_gbpusd_p6_d1_0123abcd", "run", "J2"))
     snapshot, _ = collect(Paths(tmp_path), NOW, None)
     assert snapshot.running == () and snapshot.stopped == ()
     page = render(snapshot, results_href=None, issue_base=None)
     assert _fact(page, "Mac で計算中") == "<dd>2 / 2</dd>"
-    assert _fact(page, "AWS で稼働中の計算機") == "<dd>1 / 3 台</dd>"
     assert "baseline_" not in page
 
 
@@ -505,13 +412,11 @@ def test_unreadable_baseline_records_do_not_stop_the_page(
     画面は書く（5 分ごとの処理を落とさない）。"""
     store = _write_state(tmp_path, [])
     _write_baseline(store, "C4", run={"launched_at": format_time(NOW), "slots": 2})
-    _store_settings(tmp_path, None, bucket=None)
     (store.root / "baselines" / name).write_text(broken, encoding="utf-8")
     assert tick(tmp_path, now=NOW, git=_git(), rebuild=_FakeRebuild()) == 0
     page = Paths(tmp_path).page.read_text(encoding="utf-8")
     shown = "<dd class=warn>数えられません（記録を読めない）</dd>"
     assert _fact(page, "Mac で計算中") == shown
-    assert _fact(page, "AWS で稼働中の計算機") == "<dd>0 / 1 台</dd>"
 
 
 # --- 画面 ---------------------------------------------------------------------------
@@ -751,259 +656,78 @@ def test_broken_compute_settings_keep_intake_caps(tmp_path: Path) -> None:
     assert "計算機の設定を読めない" in snapshot.runner.settings_problem
 
 
-# --- 写しの画面（D41 §3.4・§6、仮置き 14 の (2)・16・23。実装 PR 5） --------------------------
-#
-# 作業用の写しは tmp_path の中の偽物（取ってきた時刻の記録だけ）。本物の写しは開かない（D41 §8）。
-
-FETCHED = "2026-12-14T01:00:00Z"
+# --- AWS の計算機で実行していた間の、残っているファイル（D71 第7.12節の 181・183） --------------
 
 
-def _store_settings(
-    repo: Path, root: Path | None, *, bucket: str | None = "test-research", machines: int = 1
-) -> None:
-    """計算機の設定（`configs/runner/compute.yaml`）に研究の保存先と写しのルートディレクトリを書く
-    （人工の値）。"""
+#: AWS の費用・計算機・起動の止まり・作業用の写しの画面に使っていた言葉（画面に出ない）。
+_REMOVED_WORDS = (
+    "AWS の費用",
+    "計算費用",
+    "AWS で稼働中の計算機",
+    "AWS の起動",
+    "CLOUD_BUDGET",
+    "実際の請求",
+    "研究の保存先",
+    "viewer_store",
+)
+
+
+def _aws_leftovers(repo: Path, store: StateStore) -> None:
+    """AWS の計算機を使っていたときの状態のファイルと設定と画面（人工の値）を置く。"""
+    jobs = store.root / "cloud" / "jobs"
+    jobs.mkdir(parents=True)
+    job = {"job_id": "x", "card_id": "h-20261201-run", "kind": "run", "version": 1}
+    job |= {"attempt": 1, "state": "J2", "launched_at": format_time(NOW)}
+    (jobs / "x.json").write_text(json.dumps(job), encoding="utf-8")
+    (jobs / "broken.json").write_text("{", encoding="utf-8")
+    viewer = Paths(repo).viewer
+    viewer.mkdir(parents=True)
+    (viewer / "aws_bill.json").write_text('{"month": "2026-12", "actual_usd": 1}', encoding="utf-8")
+    (viewer / "progress_fingerprint_store.json").write_text("{", encoding="utf-8")
+    old = repo / "runs" / "viewer_store" / "runs" / "viewer" / "index.html"
+    old.parent.mkdir(parents=True)
+    old.write_text("old store page", encoding="utf-8")
     configs = repo / "configs" / "runner"
-    configs.mkdir(parents=True, exist_ok=True)
-    workcopy = "null" if root is None else f'"{root}"'
+    configs.mkdir(parents=True)
     (configs / "compute.yaml").write_text(
         "schema_version: 1\nplace: mac\naws:\n"
-        f"  research_bucket: {bucket or 'null'}\n  profile: null\n"
-        f"  launch_template: test-template\n  max_machines: {machines}\n  max_reviews: 1\n"
+        "  research_bucket: test-research\n  profile: null\n"
+        "  launch_template: test-template\n  max_machines: 1\n  max_reviews: 1\n"
         "  monthly_budget_usd: 1\n  prices_usd:\n    instance_hour: 0.1\n"
         "    disk_gb_month: 0.1\n    public_ip_hour: 0.1\n    storage_month: 0\n"
-        f"  workcopy_root: {workcopy}\n",
+        f'  workcopy_root: "{repo / "copy"}"\n',
         encoding="utf-8",
     )
 
 
-def _fetched(root: Path, at: str = FETCHED) -> None:
-    root.mkdir(parents=True, exist_ok=True)
-    (root / ".workcopy.json").write_text(
-        f'{{"fetched_at": "{at}", "objects": {{}}}}', encoding="utf-8"
+def test_files_left_from_aws_do_not_stop_or_change_the_page(tmp_path: Path) -> None:
+    """外の仕事の記録（壊れた物を含む）・請求の記録・予算の止まり・AWS の設定・作業用の写しの画面が
+    残っていても、5 分ごとの処理は落ちず、読み飛ばす。実行した場所の印は出す（D71 の 139）。"""
+    store = _write_state(
+        tmp_path,
+        [
+            _card("h-20261201-run", "C4", run={"launched_at": format_time(NOW), "slots": 0}),
+            _card("h-20261201-done", "C14"),
+        ],
+        reasons=[OpenReason(reason="CLOUD_BUDGET", issue=12)],
+        places={"h-20261201-run": "aws", "h-20261201-done": "aws"},
     )
-
-
-class _SidedRebuild:
-    """作り直しの偽物。手元の画面か写しの画面か（`--runs-root` が `runs/viewer_store` の読み戻し、
-    `--readback-root` のある研究の画面が写しの側）を見分けて、側ごとに終了コードを返す。"""
-
-    def __init__(self, local: int = 0, store: int = 0) -> None:
-        self.codes = {"local": local, "store": store}
-        self.calls: list[tuple[str, list[str]]] = []
-
-    def side(self, command: Sequence[str]) -> str:
-        runs_root = command[command.index("--runs-root") + 1]
-        store = "--readback-root" in command or runs_root.endswith("viewer_store")
-        return "store" if store else "local"
-
-    def __call__(self, command: Sequence[str], cwd: Path) -> tuple[int, str]:
-        side = self.side(command)
-        self.calls.append((side, list(command)))
-        code = self.codes[side]
-        if command[2] == "tools.viewer.research_viewer" and code == 0:
-            out = Path(command[command.index("--out") + 1])
-            out.parent.mkdir(parents=True, exist_ok=True)
-            out.write_text(f"new {side} page", encoding="utf-8")
-        return code, ""
-
-    def count(self, side: str) -> int:
-        return sum(1 for item, _ in self.calls if item == side)
-
-
-def test_store_root_follows_the_settings(tmp_path: Path) -> None:
-    assert store_root(tmp_path) is None  # 設定のファイルが無い（Mac だけ）
-    root = tmp_path / "copy"
-    _store_settings(tmp_path, root)
-    assert store_root(tmp_path) == root
-    _store_settings(tmp_path, None, bucket=None)
-    assert store_root(tmp_path) is None  # 研究の保存先が無い: 写しの画面は作らない
-    (tmp_path / "configs" / "runner" / "compute.yaml").write_text("schema_version: 1\n")
-    with pytest.raises(FingerprintError):
-        store_root(tmp_path)
-
-
-def test_fingerprint_store_follows_fetch_time_cards_head_and_pages(tmp_path: Path) -> None:
-    root = tmp_path / "copy"
-    with pytest.raises(FingerprintError):  # まだ取ってきていない（記録が無い）
-        fingerprint_store(tmp_path, root, _git().head)
-    _fetched(root)
-    base = fingerprint_store(tmp_path, root, _git().head)
-    assert fingerprint_store(tmp_path, root, _git().head) == base
-
-    _fetched(root, "2026-12-14T01:05:00Z")
-    after_fetch = fingerprint_store(tmp_path, root, _git().head)
-    assert after_fetch != base
-
-    card = tmp_path / "research" / "hypotheses" / "queue" / "h-20261201-aaa.yaml"
-    card.parent.mkdir(parents=True)
-    card.write_text("a")
-    after_card = fingerprint_store(tmp_path, root, _git().head)
-    assert after_card != after_fetch
-    assert fingerprint_store(tmp_path, root, _git(head="b" * 40).head) != after_card
-
-    page = Paths(tmp_path).page
-    page.parent.mkdir(parents=True)
-    page.write_text("x")
-    after_page = fingerprint_store(tmp_path, root, _git().head)
-    assert after_page != after_card
-    # 写しの画面の行き来の行は手元の画面を指さない（D41 §6、実装 PR 6）: 手元の画面の有無は
-    # 効かない。
-    (page.parent / "index.html").write_text("x")
-    assert fingerprint_store(tmp_path, root, _git().head) == after_page
-
-    # 写しの中のほかのファイルは指紋に入れない（開かない）。
-    other = root / "runs" / "experiments" / "e" / "v1" / "x.json"
-    other.parent.mkdir(parents=True)
-    other.write_text("{}")
-    assert fingerprint_store(tmp_path, root, _git().head) == fingerprint_store(
-        tmp_path, root, _git().head
-    )
-
-
-def test_fingerprint_local_follows_store_screen_existence(tmp_path: Path) -> None:
-    """手元の画面と詳しい説明のページの上の帯は写しの画面を指す（D41 §6、D43 §3.1）ので、写しの
-    画面ができたら手元の画面を作り直す。カードの一覧のページはやめた（D43 §6.2）ので、その有無は
-    効かない。"""
-    before = fingerprint_local(tmp_path, _git().head)
-    store_page = Paths(tmp_path).store_viewer / "index.html"
-    store_page.parent.mkdir(parents=True)
-    store_page.write_text("x")
-    after_screen = fingerprint_local(tmp_path, _git().head)
-    assert after_screen != before
-    (store_page.parent / "cards").mkdir()
-    (store_page.parent / "cards" / "index.html").write_text("x")
-    assert fingerprint_local(tmp_path, _git().head) == after_screen
-
-
-def test_tick_builds_the_store_screen_with_the_store_arguments(tmp_path: Path) -> None:
-    _write_state(tmp_path, [])
-    root = tmp_path / "copy"
-    _store_settings(tmp_path, root)
-    _fetched(root)
-    rebuild = _SidedRebuild()
+    events = tmp_path / "runs" / "runner" / "log" / "events.jsonl"
+    events.parent.mkdir(parents=True)
+    done = {"at": format_time(NOW), "kind": "card_finished", "card": "h-20261201-done"}
+    events.write_text(json.dumps(done) + "\n", encoding="utf-8")
+    _aws_leftovers(tmp_path, store)
+    rebuild = _FakeRebuild()
     assert tick(tmp_path, now=NOW, git=_git(), rebuild=rebuild) == 0
     paths = Paths(tmp_path)
-    store = [command for side, command in rebuild.calls if side == "store"]
-    out_root = str(tmp_path / "runs" / "viewer_store")
-    readback, viewer = store
-    assert readback[2:] == ["tools.cards.readback", "--all", "--runs-root", out_root] + [
-        "--repo-root",
-        str(tmp_path),
-    ]
-    assert viewer[2:] == [
-        "tools.viewer.research_viewer",
-        "--runs-root",
-        str(root),
-        "--readback-root",
-        out_root,
-        "--repo-root",
-        str(tmp_path),
-        "--out",
-        str(paths.store_viewer / "index.next.html"),
-        "--strategies-next",
-        str(paths.store_viewer / "strategies.next"),
-    ]
-    assert (paths.store_viewer / "index.html").read_text() == "new store page"
-    assert not (paths.store_viewer / "index.next.html").exists()
-    assert paths.fingerprint_store.is_file() and paths.fingerprint_local.is_file()
-    # 写しの中には何も書かない（記録のほかに無い）。
-    assert [item.name for item in root.iterdir()] == [".workcopy.json"]
-    # 進行状況の画面の上の帯は、1 つの研究の画面（写しの画面）を指し、手元の画面を出さない
-    # （D41 §6、D43 §3.1）。カードの一覧のタブは無い（D43 §6.2）。
-    page = paths.page.read_text()
-    row = page.split("class='topbar'", 1)[1].split("</nav>", 1)[0]
-    assert "<a class='tab' href='../viewer_store/runs/viewer/index.html'>戦略と結果</a>" in row
-    assert "カードの一覧" not in row
-    assert "href='index.html'" not in row and "手元" not in row
-
-
-def test_tick_judges_the_two_screens_separately(tmp_path: Path) -> None:
-    _write_state(tmp_path, [])
-    root = tmp_path / "copy"
-    _store_settings(tmp_path, root)
-    _fetched(root)
-    rebuild = _SidedRebuild()
-    tick(tmp_path, now=NOW, git=_git(), rebuild=rebuild)
-    # 次の回: 行き来の行の行き先（進行状況の画面・もう片方の画面）ができたので両方 1 回ずつ。
-    tick(tmp_path, now=NOW + timedelta(minutes=5), git=_git(), rebuild=rebuild)
-    assert (rebuild.count("local"), rebuild.count("store")) == (4, 4)
-    tick(tmp_path, now=NOW + timedelta(minutes=10), git=_git(), rebuild=rebuild)
-    assert (rebuild.count("local"), rebuild.count("store")) == (4, 4)  # どちらも同じ: 作らない
-
-    # Voyager Research Engine が写しを取ってきた: 写しの画面だけ
-    _fetched(root, "2026-12-14T01:10:00Z")
-    tick(tmp_path, now=NOW + timedelta(minutes=15), git=_git(), rebuild=rebuild)
-    assert (rebuild.count("local"), rebuild.count("store")) == (4, 6)
-
-    record = tmp_path / "runs" / "experiments" / "e" / "v1" / "x.json"  # 手元の版: 手元の画面だけ
-    record.parent.mkdir(parents=True)
-    record.write_text("{}")
-    tick(tmp_path, now=NOW + timedelta(minutes=20), git=_git(), rebuild=rebuild)
-    assert (rebuild.count("local"), rebuild.count("store")) == (6, 6)
-
-
-def _ready(tmp_path: Path) -> Path:
-    """進行状況の画面が既にある主の worktree（行き来の行の作り直しをテストから外す）。"""
-    _write_state(tmp_path, [])
-    root = tmp_path / "copy"
-    _store_settings(tmp_path, root)
-    _fetched(root)
-    Paths(tmp_path).page.parent.mkdir(parents=True)
-    Paths(tmp_path).page.write_text("old progress", encoding="utf-8")
-    return root
-
-
-def test_store_failure_does_not_rebuild_the_local_screen(tmp_path: Path) -> None:
-    _ready(tmp_path)
-    paths = Paths(tmp_path)
-    rebuild = _SidedRebuild(store=1)
-    tick(tmp_path, now=NOW, git=_git(), rebuild=rebuild)
-    assert (rebuild.count("local"), rebuild.count("store")) == (2, 2)
-    assert paths.fingerprint_local.is_file() and not paths.fingerprint_store.exists()
-    assert "戦略と結果（研究の保存先の写し）の作り直しに失敗した" in paths.page.read_text()
-    assert "研究の画面（研究の保存先）の作り直しに失敗した" in paths.log.read_text()
-    assert not (paths.store_viewer / "index.html").exists()
-
-    tick(tmp_path, now=NOW + timedelta(minutes=5), git=_git(), rebuild=rebuild)
-    # 写しの画面だけを次の 5 分でやり直す（手元の画面は作り直さない）。
-    assert (rebuild.count("local"), rebuild.count("store")) == (2, 4)
-
-
-def test_local_failure_does_not_rebuild_the_store_screen(tmp_path: Path) -> None:
-    _ready(tmp_path)
-    paths = Paths(tmp_path)
-    rebuild = _SidedRebuild(local=1)
-    tick(tmp_path, now=NOW, git=_git(), rebuild=rebuild)
-    assert paths.fingerprint_store.is_file() and not paths.fingerprint_local.exists()
-    assert "戦略と結果（手元）の作り直しに失敗した" in paths.page.read_text()
-    store_calls = rebuild.count("store")
-
-    tick(tmp_path, now=NOW + timedelta(minutes=5), git=_git(), rebuild=rebuild)
-    assert rebuild.count("store") == store_calls  # 写しの画面は同じ指紋のまま
-    assert rebuild.count("local") == 4  # 手元の画面だけをやり直す
-
-
-def test_unreadable_fetch_time_skips_only_the_store_screen(tmp_path: Path) -> None:
-    root = _ready(tmp_path)
-    (root / ".workcopy.json").unlink()
-    paths = Paths(tmp_path)
-    rebuild = _SidedRebuild()
-    tick(tmp_path, now=NOW, git=_git(), rebuild=rebuild)
-    assert (rebuild.count("local"), rebuild.count("store")) == (2, 0)
-    note = "戦略と結果（研究の保存先の写し）を作り直せない（入力を読めない）"
-    assert note in paths.page.read_text()
-    assert paths.fingerprint_local.is_file() and not paths.fingerprint_store.exists()
-
-
-def test_without_store_settings_nothing_of_the_store_is_touched(tmp_path: Path) -> None:
-    _write_state(tmp_path, [])
-    _store_settings(tmp_path, None, bucket=None)
-    rebuild = _SidedRebuild()
-    tick(tmp_path, now=NOW, git=_git(), rebuild=rebuild)
-    paths = Paths(tmp_path)
-    assert rebuild.count("store") == 0
-    assert not paths.fingerprint_store.exists() and not paths.store_out.exists()
-    page = paths.page.read_text()
-    # 写しの画面が無いときは、手元の画面が 1 つの研究の画面（今と同じ）。
-    assert "<a class='tab' href='index.html'>戦略と結果</a>" in page and "研究の保存先" not in page
+    page = paths.page.read_text(encoding="utf-8")
+    assert "Voyager Research Engine は動いています" in page and "<dt>注意</dt>" not in page
+    assert "<span class='chip aws'>AWS</span>" in page and "class='line aws'" in page
+    assert "</th><td>岩﨑</td><td>AWS</td>" in page
+    for word in _REMOVED_WORDS:
+        assert word not in page, word
+    # 研究の画面は手元の 1 つだけを作り直し、上の帯もそれを指す（古い写しの画面は触らない）。
+    assert rebuild.calls == ["tools.cards.readback", "tools.viewer.research_viewer"]
+    assert "<a class='tab' href='index.html'>戦略と結果</a>" in page
+    old = tmp_path / "runs" / "viewer_store" / "runs" / "viewer" / "index.html"
+    assert old.read_text(encoding="utf-8") == "old store page"

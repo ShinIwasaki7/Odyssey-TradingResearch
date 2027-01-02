@@ -2,9 +2,8 @@
 
 人間が見本（ゴール。`docs/design/D43_mockup/`）と実物を見比べる（D43 §11.2 の照合表）ために、
 **すべて架空の材料**（カード 3 枚・Voyager Research Engine の状態・場所の記録・出来事の記録・
-外の仕事の記録・計算機の設定・請求の記録）を一時のフォルダに作り、そこから本物のツールの関数で
-画面を書く。本物の `runs/`・作業用の写し・`research/` は開かない（D43 §10）。カードの名前・通貨・
-時刻・金額はすべて架空（成績・判定の値は無い）。
+計算機の設定）を一時のフォルダに作り、そこから本物のツールの関数で画面を書く。本物の `runs/`・
+`research/` は開かない（D43 §10）。カードの名前・通貨・時刻はすべて架空（成績・判定の値は無い）。
 
 使い方::
 
@@ -12,9 +11,8 @@
 
 書くもの（`--out` の下。上の帯の行き先は同じフォルダの中で届く）:
 
-- `progress.html`: 進行状況の画面（照合表の P1・P2・P4〜P7。P4 は 3 つの箱「実際の請求（M/D
-  まで）」「月末の請求見込み」「Voyager Research Engine の計算（いま）」。請求は架空の記録から
-  読み、AWS は呼ばない）。
+- `progress.html`: 進行状況の画面（照合表の P1・P2・P5〜P7。P4 の費用の欄は消した。D71
+  第3.11.5節）。
 - `index.html`: 戦略と結果の一覧のページ（照合表の R1〜R12・R14。架空の 45 戦略: 終わった戦略
   37 件（表示名の重なる 2 件・両組で割れた 1 件・結果なし 1 件・去年に終わった 1 件を含む）・
   カードより前の実験 3 件・見本のカード 4 枚（進行中 1・待ち 1・終わった 2）・Voyager Research
@@ -28,17 +26,14 @@
   診断を作るようになる前に実行した版」の文を出す。値はすべて架空（`tools.viewer.demo_diagnostics`）。
 - `cards/<カード>.html`: 詳しい説明のページ（照合表の D1・D2）。
 - `variants/*.html`: 進行状況の画面の見出しの 4 つの場合（P3）と、始めたカードの枚数の上限を
-  置いたとき（P8）と、外の仕事の記録が読めないとき（P4 の 3 つ目の箱の「数えられません」）と、
-  実際の請求が取れないときの 6 つの表示（P4。`bill_*.html`。D43 §7.1 の表の行の順）と、
-  止まりの理由の言葉（`runner_reasons.html`。全体の理由 2 つ・AWS の起動の理由・止まっている
-  カードの理由。D43 §9 の決定 16・17）。
+  置いたとき（P8）と、止まりの理由の言葉（`runner_reasons.html`。全体の理由 2 つ・段の比較の
+  起動の理由・止まっているカードの理由。D43 §9 の決定 16・17）。
 - `variants/figure_gave_up/<カード>.html`: 図の書き手が図を作るのを諦めたときの詳しい説明の
   ページ（規則の図の場所の文。D43 §9 の決定 16・17）。
 - `variants/card_check_failed/<カード>.html`・`variants/card_check_unavailable/<カード>.html`:
   機械の検査を当てた（`--check`）詳しい説明のページ。7 章の「機械の検査の結果」が、検査に落ちた
   ときと、検査を呼べなかったときの文（D43 §9.2 の決定 18・19）。
 - `variants/results_fallback/`: Voyager Research Engine の状態が読めないときの一覧（R13）。
-  `variants/results_stale/`: 作業用の写しを 2 時間前に取ってきた一覧（R15。開くと右端が橙）。
 
 `--out` のフォルダにある同じ名前のファイルは上書きする。ほかのファイルには触れない。
 """
@@ -61,7 +56,6 @@ from tools.cards import readback
 from tools.cards.figure_script import card_sha256
 from tools.ops.hypothesis_cards.card import MOUTHS, SYMBOLS, experiment_id_of
 from tools.ops.hypothesis_cards.emit import dump_document
-from tools.ops.research_runner.cloud import JobRecord, JobStore, job_id_for
 from tools.ops.research_runner.compute import PlaceStore
 from tools.ops.research_runner.figure_store import (
     GAVE_UP,
@@ -78,13 +72,6 @@ from tools.ops.research_runner.state import (
     format_time,
 )
 from tools.viewer import demo_diagnostics, progress_page, research_viewer, style
-from tools.viewer.aws_bill import (
-    ERROR_DENIED,
-    ERROR_UNREACHABLE,
-    FORECAST_UNAVAILABLE,
-    BillRecord,
-    save_record,
-)
 from tools.viewer.diagnostics_data import DiagnosticsCache
 from tools.viewer.progress_data import Paths, collect
 
@@ -107,30 +94,13 @@ _STOPPED_CARD: Final = ("a-20261211-swing-retest", "ai", "GBPUSD")
 _DEMO_GLOBAL_REASONS: Final = (
     "SAME_FAILURE_TWICE",
     "USAGE_LIMIT",
-    "CLOUD_BUDGET",
     "STAGE_FAILED_TWICE",
 )
 _DEMO_CARD_REASONS: Final = ("HUMAN_CARD_STOP",)
 
-#: 架空の計算機の設定（D43 §7.2 の箱を出すため、架空の研究の保存先を書く）。単価は 1 時間
-#: ちょうど 1 ドルになる架空の値（計算機 0.95 ＋ 公開の IP 0.05。ディスクは 0 GiB）で、保存先の
-#: 月の見込みは 2 ドル。写しのルートディレクトリは一時のフォルダの中の、作らない場所（見本は
-#: 写しを読まない）。
+#: 計算機の設定（リポジトリの設定と同じ、Mac だけの形）。
 _COMPUTE: Final = """schema_version: 1
 place: mac
-aws:
-  research_bucket: odyssey-demo-bucket
-  profile: null
-  launch_template: demo-template
-  max_machines: 3
-  max_reviews: 1
-  monthly_budget_usd: 50
-  prices_usd:
-    instance_hour: 0.95
-    disk_gb_month: 0.08
-    public_ip_hour: 0.05
-    storage_month: 2
-  workcopy_root: __WORKCOPY__
 """
 
 
@@ -260,56 +230,6 @@ def _write_cards(repo: Path) -> None:
         path.write_bytes(_card(card_id, mouth, symbol))
 
 
-def _job(
-    card_id: str,
-    kind: str,
-    version: int,
-    launched: datetime,
-    *,
-    ended: datetime | None = None,
-    deadline: datetime | None = None,
-) -> JobRecord:
-    return JobRecord(
-        job_id=job_id_for(card_id, kind, version, 1),
-        card_id=card_id,
-        kind=kind,
-        version=version,
-        attempt=1,
-        state="J2" if ended is None else "J5",
-        launched_at=format_time(launched),
-        ended_at=None if ended is None else format_time(ended),
-        deadline_at=None if deadline is None else format_time(deadline),
-    )
-
-
-def _write_jobs(jobs: JobStore, now: datetime) -> None:
-    """架空の外の仕事の記録（D43 §7.2 の材料。単価は 1 時間 1 ドル）。
-
-    - 動いている AWS のカード: 1 時間 12 分実行している run（使った分 1.20、残りの予約 1.80）。
-    - 終わった AWS のカード: 版 2 の run 2 時間 30 分（2.50）と審査 36 分（0.60）、先月（UTC）の
-      版 1 の run 1 時間（1.00。今月の数えには入らず、カードの計算費用には入る）。
-    - Mac のカード（`h-20261201-dow-fib-sample`）: 記録なし（「$0（Mac）」）。
-    """
-    running = "a-20261210-ema-pullback"
-    done = "a-20261205-trend-reclaim"
-    start = now - timedelta(hours=1, minutes=12)
-    first = now.astimezone(UTC).replace(day=1, hour=10, minute=0, second=0, microsecond=0)
-    last_month = first - timedelta(days=1)
-    for record in (
-        _job(running, "run", 1, start, deadline=start + timedelta(hours=3)),
-        _job(done, "run", 1, last_month, ended=last_month + timedelta(hours=1)),
-        _job(done, "run", 2, now - timedelta(hours=4), ended=now - timedelta(hours=1, minutes=30)),
-        _job(
-            done,
-            "review",
-            2,
-            now - timedelta(hours=1, minutes=30),
-            ended=now - timedelta(minutes=54),
-        ),
-    ):
-        jobs.save(record)
-
-
 def _write_state(
     repo: Path,
     now: datetime,
@@ -360,7 +280,6 @@ def _write_state(
     places.fix("a-20261210-ema-pullback", "aws", format_time(now))
     places.fix("a-20261205-trend-reclaim", "aws", format_time(now))
     places.fix("h-20261201-dow-fib-sample", "mac", format_time(now))
-    _write_jobs(JobStore(store.root / "cloud"), now)
     stamp = (now - step_ago).timestamp()
     os.utime(store.global_path, (stamp, stamp))
     events = repo / "runs" / "runner" / "log" / "events.jsonl"
@@ -372,58 +291,6 @@ def _write_state(
          "card": "h-20261201-dow-fib-sample"},
     ]  # fmt: skip
     events.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
-
-
-def _bill(now: datetime, *, fetched: datetime | None = None) -> BillRecord:
-    """架空の請求の記録（D43 §7.3.1 の項目。金額は架空で、見本と同じ $11.82 ＋ 予測 $7.68 =
-    月末の見込み $19.50）。値の月は `now` の月（UTC）、実際の分は取ってきた日（UTC）の前の日
-    まで。"""
-    moment = fetched or now - timedelta(hours=1)
-    return BillRecord(
-        month=format_time(now)[:7],
-        actual_usd=11.82,
-        actual_through=(moment.astimezone(UTC).date() - timedelta(days=1)).isoformat(),
-        forecast_usd=7.68,
-        fetched_at=format_time(moment),
-        last_attempt_at=format_time(moment),
-    )
-
-
-def _bill_cases(now: datetime) -> dict[str, BillRecord | None]:
-    """実際の請求が取れないときの 6 つの表示（D43 §7.1 の表の行の順。架空の記録）。"""
-    normal = _bill(now)
-    attempt = format_time(now - timedelta(minutes=20))
-    last_month = now.astimezone(UTC).replace(day=1) - timedelta(days=1)
-    return {
-        # 1. まだ取得していない（記録が無い）。
-        "bill_missing": None,
-        # 2. 最後の取得が失敗（権限が無い）。成功が一度も無い（人間の作業の前の形）。
-        "bill_denied": BillRecord(last_attempt_at=attempt, last_error=ERROR_DENIED),
-        # 3. 最後の取得が失敗（届かない）。今月の前回の値を出す。
-        "bill_unreachable": BillRecord(
-            month=normal.month,
-            actual_usd=normal.actual_usd,
-            actual_through=normal.actual_through,
-            forecast_usd=normal.forecast_usd,
-            fetched_at=normal.fetched_at,
-            last_attempt_at=attempt,
-            last_error=ERROR_UNREACHABLE,
-        ),
-        # 4. 予測だけ出ない（AWS の履歴が足りない）。
-        "bill_no_forecast": BillRecord(
-            month=normal.month,
-            actual_usd=normal.actual_usd,
-            actual_through=normal.actual_through,
-            forecast_usd=None,
-            forecast_problem=FORECAST_UNAVAILABLE,
-            fetched_at=normal.fetched_at,
-            last_attempt_at=normal.last_attempt_at,
-        ),
-        # 5. 月が替わり今月の取得がまだ（先月の値は出さない）。
-        "bill_new_month": _bill(last_month, fetched=last_month),
-        # 6. 最後に成功した取得が 2 日より前（取得が止まっている）。
-        "bill_stopped": _bill(now, fetched=now - timedelta(days=3)),
-    }
 
 
 # --- 戦略と結果の架空の材料（D43 §11.3、実装 PR 2） --------------------------------------------
@@ -742,13 +609,9 @@ def _world(root: Path, now: datetime, **state: Any) -> Path:
     """架空のメインの worktree を `root` に作る（設定・カード・状態）。"""
     configs = root / "configs" / "runner"
     configs.mkdir(parents=True, exist_ok=True)
-    workcopy = json.dumps(str(root / "workcopy-not-used"))  # YAML の文字列として書く
-    (configs / "compute.yaml").write_text(
-        _COMPUTE.replace("__WORKCOPY__", workcopy), encoding="utf-8"
-    )
+    (configs / "compute.yaml").write_text(_COMPUTE, encoding="utf-8")
     _write_cards(root)
     _write_state(root, now, **state)
-    save_record(root / style.VIEWER_DIR / "aws_bill.json", _bill(now))
     return root
 
 
@@ -765,7 +628,6 @@ def _results(
     now: datetime,
     cards: Path,
     *,
-    fetched: str | None = None,
     diagnostics_cache: DiagnosticsCache | None = None,
 ) -> list[Path]:
     """戦略と結果（`out/index.html` と `out/strategies/`）を本物のツールの関数で書く。詳しい説明の
@@ -782,7 +644,6 @@ def _results(
         figures_dir=repo / readback.FIGURES_DIR,
         generated_at=now.astimezone().strftime("%Y-%m-%d %H:%M"),
         now=now,
-        fetched=fetched,
     )
     strategies = out / research_viewer.STRATEGIES_DIR
     return [index, *sorted(strategies.glob("*.html"))]
@@ -868,29 +729,17 @@ def build(out: Path, *, now: datetime | None = None) -> list[Path]:
         # 3. 戦略と結果（一覧のページと戦略のページ。D43 §5）。
         cache = DiagnosticsCache(Path(temp) / "diagnostics_cache.json")
         written.extend(_results(repo, out, moment, cards, diagnostics_cache=cache))
-        # 3'. 一覧の 2 つの場合: Voyager Research Engine の状態が読めない（照合表 R13）と、作業用の
-        #     写しの取ってきた時刻が 2 時間前（照合表 R15。ページを開くと右端が橙になる）。
+        # 3'. Voyager Research Engine の状態が読めないときの一覧（照合表 R13）。
         variants = out / "variants"
         fallback = _world(Path(temp) / "results_fallback", moment)
         _results_world(fallback, moment)
         (fallback / "runs" / "runner" / "state" / "global.json").write_text("{", encoding="utf-8")
         written.extend(_results(fallback, variants / "results_fallback", moment, cards))
-        stale = format_time(moment - timedelta(hours=2))
-        written.extend(
-            _results(
-                repo,
-                variants / "results_stale",
-                moment,
-                cards,
-                fetched=stale,
-                diagnostics_cache=cache,
-            )
-        )
         # 4. 見出しの 4 つの場合（P3）と、始めたカードの枚数の上限を置いたとき（P8）。
         cases: dict[str, dict[str, Any]] = {
             "runner_paused": {"reasons": [OpenReason(reason="HUMAN_PAUSE")]},
             "runner_stale": {"step_ago": timedelta(minutes=20)},
-            # 止まりの理由の言葉（D43 §9 の決定 16・17）: 全体・AWS の起動・カードの 3 か所。
+            # 止まりの理由の言葉（D43 §9 の決定 16・17）: 全体・段の比較の起動・カードの 3 か所。
             "runner_reasons": {
                 "reasons": [OpenReason(reason=item) for item in _DEMO_GLOBAL_REASONS],
                 "stopped_reasons": _DEMO_CARD_REASONS,
@@ -920,24 +769,6 @@ def build(out: Path, *, now: datetime | None = None) -> list[Path]:
         target = variants / "intake_capped.html"
         _progress(capped, moment, f"../{style.SCREEN_PAGE}", target)
         written.append(target)
-        # 5. 外の仕事の記録が読めないとき（D43 §7.2 の「数えられません（記録を読めない）」）。
-        unreadable = _world(Path(temp) / "cost_unreadable", moment)
-        jobs = unreadable / "runs" / "runner" / "state" / "cloud" / "jobs"
-        (jobs / "broken.json").write_text("{", encoding="utf-8")
-        target = variants / "cost_unreadable.html"
-        _progress(unreadable, moment, f"../{style.SCREEN_PAGE}", target)
-        written.append(target)
-        # 6. 実際の請求が取れないときの 6 つの表示（D43 §7.1。架空の記録）。
-        for name, record in _bill_cases(moment).items():
-            world = _world(Path(temp) / name, moment)
-            bill = world / style.VIEWER_DIR / "aws_bill.json"
-            if record is None:
-                bill.unlink()
-            else:
-                save_record(bill, record)
-            target = variants / f"{name}.html"
-            _progress(world, moment, f"../{style.SCREEN_PAGE}", target)
-            written.append(target)
     return written
 
 

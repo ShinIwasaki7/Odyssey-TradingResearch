@@ -32,12 +32,8 @@
   入れて作った名前で、そのプロセスがもう無いもの）は、次の公開のときに錠の中で消す
   （`sweep_leftovers`。D43 §5.1 の v0.13 の注記）。CSS と JS は埋め込み、外部へ通信しない。
   標準出力には保存先と件数だけを出し、成績の数値を出さない。
-- **読み戻しを探すルートディレクトリ**（`--readback-root`。D41 の仮置き 16、実装 PR 5）: 詳しい説明
-  （読み戻し）のファイルの有無は `<readback-root>/runs/viewer/cards/` で見る。既定は `--runs-root`
-  と同じ。作業用の写しから作る写しの画面は、5 分ごとの処理（`tools.viewer.progress_page`）が
-  `--runs-root <写しのルートディレクトリ> --readback-root runs/viewer_store --out
-  runs/viewer_store/runs/viewer/index.next.html`
-  で作る（写しの中には書かない）。リンクはページのフォルダからの相対で作る。
+- **詳しい説明**（読み戻し）のファイルの有無は `<runs-root>/runs/viewer/cards/` で見る。リンクは
+  ページのフォルダからの相対で作る。
 
 使い方（run の後に実行役が実行する。D14 §2.3 の 5）::
 
@@ -109,8 +105,7 @@
   `charts/` は消さず、画面から外すだけ（研究の画面は見ない）。
 - **上の帯**（D43 §3、仮置き 9・10）: どのページも最上部に全ページ共通の上の帯（`style.top_bar`。
   「進行状況」「戦略と結果」）を置き、右端に「作成 HH:MM」を出す。戦略のページの「戦略と結果」は
-  一覧へのリンク。作業用の写しから作った画面は取ってきた時刻を右端に埋め込み、見ている時刻より
-  1 時間以上古ければ右端を橙の「データは M/D HH:MM 時点」にする（`style.STALE_SCRIPT`）。
+  一覧へのリンク。
 - **「版の比較」**は変えない（D30 の仮置き 42）。前の版からの変更の要点は「戦略」と同じ HTML を
   使い、このタブでは戦略宣言の差分を開いて出す。
 - **判定の節で出さない注記**（D30-15、D30 §13.3。2026-12-02 夜の人間の指示）: 報告の最初の節
@@ -162,7 +157,6 @@ from tools.ops.research_runner.screening import (
     SCREENING_DIR,
     is_dropped,
 )
-from tools.ops.research_runner.workcopy import fetched_at
 from tools.viewer.card_states import RUNNING, UNREADABLE, WAITING, RunnerCard, runner_cards
 from tools.viewer.diagnostics_data import (
     DiagnosticsCache,
@@ -189,11 +183,8 @@ from tools.viewer.names import timeframe_name as timeframe_name
 from tools.viewer.siblings import Way, fold_html, recipe_of
 from tools.viewer.style import (
     SCREEN_PAGE,
-    STALE_SCRIPT,
     TOP_BAR_CSS,
-    one_screen_dir,
     progress_href,
-    results_href,
     top_bar,
 )
 
@@ -235,7 +226,7 @@ ROLE_NAMES: Mapping[str, str] = {
     "exit": "出口（利確など）",
 }
 
-#: 読み戻しの保存先（`<readback-root>`（既定は `<runs-root>`）からの相対。
+#: 読み戻しの保存先（`<runs-root>` からの相対。
 #: `tools.cards.readback.CARDS_DIR` と同じ）。
 READBACK_DIR = "runs/viewer/cards"
 #: 「結果」で開いて出す報告の節の数（報告の最初の 2 節。D30 の仮置き 44）。
@@ -589,15 +580,14 @@ def _with_readback(view: VersionView, cards_dir: Path) -> VersionView:
 def collect(
     runs_root: Path,
     repo_root: Path,
-    readback_root: Path | None = None,
     *,
     also: Collection[str] = (),
     ended: Collection[str] = (),
     cards_dir: Path | None = None,
     diagnostics_cache: DiagnosticsCache | None = None,
 ) -> list[ExperimentView]:
-    """実験の一覧を、名前の順・版の順に集める。読み戻しの有無は `readback_root`（既定は
-    `runs_root`。D41 の仮置き 16）の下の `runs/viewer/cards/` で見る（`cards_dir` を渡せばそこ。
+    """実験の一覧を、名前の順・版の順に集める。読み戻しの有無は `runs_root` の
+    下の `runs/viewer/cards/` で見る（`cards_dir` を渡せばそこ。
     見本を作るコマンドが使う）。`diagnostics_cache` は「診断」のタブの材料のキャッシュ
     （D48 §8.3。`None` ならキャッシュを使わずに毎回読む）。
 
@@ -605,7 +595,7 @@ def collect(
     実験の名前。D43 §5.3 の (b)・(c)）の分を集める。`ended` は終わったカードの実験の名前（事前
     スクリーニングで終えた版の「結果」に使う。D46 §9.2）。
     """
-    where = cards_dir or (readback_root or runs_root) / READBACK_DIR
+    where = cards_dir or runs_root / READBACK_DIR
     experiments: dict[str, ExperimentView] = {}
     base = runs_root / "runs" / "experiments"
     for directory in sorted(base.glob("*/v*")):
@@ -1742,56 +1732,29 @@ def _json(data: object) -> str:
     return json.dumps(data, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
 
 
-def _fetched_parts(fetched: str | None) -> tuple[str | None, str]:
-    """作業用の写しの取ってきた時刻（UTC の ISO 8601）と、Mac の時刻帯の「データは M/D HH:MM
-    時点」。"""
-    moment = _moment(fetched)
-    if fetched is None or moment is None:
-        return None, ""
-    local = moment.astimezone()
-    return fetched, f"データは {local.month}/{local.day} {local:%H:%M} 時点"
-
-
 def screens_row(
     out_dir: Path | None,
     generated_at: str = "",
     *,
-    fetched: str | None = None,
     here: Path | None = None,
 ) -> str:
     """上の帯（D43 §3。全ページ共通の `style.top_bar`）。ほかのページは**あるかどうかだけ**を見る
     （中身は読まない）。
 
     `out_dir` は一覧のページのフォルダ（研究の画面のフォルダ）、`here` はページを書くフォルダ
-    （戦略のページは `strategies/`。既定は `out_dir`）。「戦略と結果」は 1 つの研究の画面を指す
-    （D41 §6）: この画面がそれなら、一覧のページでは今いる印だけ（リンクにしない）、戦略のページでは
-    一覧へのリンクに今いる印を付ける。写しの画面があるときの手元の画面なら、写しの画面へのリンクに
-    して今いる印を付けない。右端は「作成 HH:MM」（マウスを重ねると日付つきの作成の時刻と、写しの
-    取ってきた時刻。D43 の仮置き 10）。
+    （戦略のページは `strategies/`。既定は `out_dir`）。「戦略と結果」は、一覧のページでは今いる印
+    だけ（リンクにしない）、戦略のページでは一覧へのリンクに今いる印を付ける。右端は「作成 HH:MM」
+    （マウスを重ねると日付つきの作成の時刻。D43 の仮置き 10）。
     """
     clock = generated_at.rsplit(" ", 1)[-1]
     right = f"作成 {clock}" if generated_at else ""
-    iso, stale_text = _fetched_parts(fetched)
     title = f"作成 {generated_at}" if generated_at else None
-    if title is not None and iso is not None:
-        title += f"。{stale_text}（研究の保存先から取得した時刻）"
     extra: dict[str, Any] = {"right": right, "right_title": title}
-    if iso is not None:
-        extra |= {"fetched": iso, "fetched_text": stale_text}
     if out_dir is None:
         return top_bar(current="results", progress=None, results=None, **extra)
     place = here or out_dir
-    if one_screen_dir(out_dir) == out_dir:
-        own = None if place == out_dir else _relative_href(out_dir / SCREEN_PAGE, place, Path())
-        return top_bar(
-            current="results", progress=progress_href(out_dir, place), results=own, **extra
-        )
-    return top_bar(
-        current=None,
-        progress=progress_href(out_dir, place),
-        results=results_href(out_dir, place),
-        **extra,
-    )
+    own = None if place == out_dir else _relative_href(out_dir / SCREEN_PAGE, place, Path())
+    return top_bar(current="results", progress=progress_href(out_dir, place), results=own, **extra)
 
 
 #: 立案者の絞り込みの選択肢（値は URL の `who=ai`・`who=human`。言葉は `tools.viewer.names`）。
@@ -1816,7 +1779,6 @@ def render_list_page(
     out_dir: Path | None = None,
     *,
     now: datetime,
-    fetched: str | None = None,
     fallback: bool = False,
 ) -> str:
     """一覧のページ（`index.html`。D43 §5.2、見本 `Results.dc.html`）。索引は埋め込んだ JSON で
@@ -1827,14 +1789,13 @@ def render_list_page(
     note = f"<span class='muted'>{_esc(FALLBACK_NOTE)}</span>" if fallback else ""
     return (
         _LIST_PAGE.replace("__CSS__", _COMMON_CSS + TOP_BAR_CSS + _LIST_CSS)
-        .replace("__TOP_BAR__", screens_row(out_dir, generated_at, fetched=fetched))
+        .replace("__TOP_BAR__", screens_row(out_dir, generated_at))
         .replace("__PAIRS__", pairs)
         .replace("__WHO__", _WHO_OPTIONS)
         .replace("__CHIPS__", _chips(data["states"]))
         .replace("__FALLBACK__", note)
         .replace("__INDEX__", _json(data))
         .replace("__SCRIPT__", _LIST_SCRIPT)
-        .replace("__STALE__", STALE_SCRIPT if fetched is not None else "")
     )
 
 
@@ -1928,7 +1889,6 @@ def render_strategy_page(
     *,
     figures_dir: Path,
     now: datetime,
-    fetched: str | None = None,
     siblings: str = "",
 ) -> str:
     """戦略のページ（`strategies/<実験の名前>.html`。D43 §5.4、見本 `Strategy.dc.html`）。
@@ -1936,7 +1896,7 @@ def render_strategy_page(
     折りたたみ（`sibling_fold`。兄弟のカードだけ）。"""
     here = None if out_dir is None else out_dir / STRATEGIES_DIR
     data = strategy_payload(item, here, figures_dir, now, siblings)
-    bar = screens_row(out_dir, generated_at, fetched=fetched, here=here)
+    bar = screens_row(out_dir, generated_at, here=here)
     if out_dir is None:
         bar = top_bar(current="results", progress=None, results=f"../{SCREEN_PAGE}", right="")
     return (
@@ -1948,7 +1908,6 @@ def render_strategy_page(
         .replace("__TOP_BAR__", bar)
         .replace("__DATA__", _json(data))
         .replace("__SCRIPT__", _STRATEGY_SCRIPT)
-        .replace("__STALE__", STALE_SCRIPT if fetched is not None else "")
     )
 
 
@@ -2063,7 +2022,6 @@ class Screen:
 def collect_screen(
     runs_root: Path,
     repo_root: Path,
-    readback_root: Path | None = None,
     *,
     cards_dir: Path | None = None,
     main_root: Path | None = None,
@@ -2071,7 +2029,7 @@ def collect_screen(
 ) -> Screen:
     """版のディレクトリ・事前登録の実験設定・カード・Voyager Research Engine の状態から、戦略と
     結果の材料を集める（D43 §5.3、§10 の「開くもの」）。詳しい説明の有無は
-    `<readback-root>/runs/viewer/cards/`（`cards_dir` を渡せばそこ）で見る。カードと Voyager
+    `<runs-root>/runs/viewer/cards/`（`cards_dir` を渡せばそこ）で見る。カードと Voyager
     Research Engine の状態はメインの worktree `main_root`（既定は `repo_root`。実行の包みは
     実験の worktree を `repo_root` に渡すので、メインの worktree を別に渡す）から読む。"""
     main = main_root or repo_root
@@ -2083,7 +2041,7 @@ def collect_screen(
         for name, card_id in names.items()
         if card_id in cards and cards[card_id].place == "done"
     }
-    where = cards_dir or (readback_root or runs_root) / READBACK_DIR
+    where = cards_dir or runs_root / READBACK_DIR
     experiments = collect(
         runs_root,
         repo_root,
@@ -2103,7 +2061,6 @@ def write_screen(
     figures_dir: Path,
     generated_at: str,
     now: datetime,
-    fetched: str | None = None,
     strategies_next: Path | None = None,
 ) -> int:
     """一覧のページを `out` に、戦略のページを `<out のフォルダ>/strategies/` に書く。書いた戦略の
@@ -2136,7 +2093,6 @@ def write_screen(
                 screen_dir,
                 figures_dir=figures_dir,
                 now=now,
-                fetched=fetched,
                 siblings=sibling_fold(item, groups),
             )
             (staging / f"{item.experiment}.html").write_text(page, encoding="utf-8")
@@ -2145,7 +2101,6 @@ def write_screen(
             generated_at,
             screen_dir,
             now=now,
-            fetched=fetched,
             fallback=screen.fallback,
         )
         if strategies_next is not None:
@@ -2190,13 +2145,6 @@ def main(argv: list[str] | None = None) -> int:
         "（既定: --repo-root）",
     )
     parser.add_argument(
-        "--readback-root",
-        type=Path,
-        default=None,
-        help="読み戻しを探すルートディレクトリ（その下の runs/viewer/cards/ を見る。"
-        "既定: --runs-root と同じ）",
-    )
-    parser.add_argument(
         "--out", type=Path, help="一覧のページの HTML（既定: <runs-root>/runs/viewer/index.html）"
     )
     parser.add_argument(
@@ -2209,15 +2157,13 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     out = args.out or args.runs_root / "runs" / "viewer" / "index.html"
-    # 「診断」のタブの材料のキャッシュ（D48 §8.3・第9.4節の P4。画面のフォルダの直下。手元の画面と
-    # 写しの画面で別のファイル）。読み直しが長いときは途中でも書き、最後にこの回に使った
-    # 項目だけを書く。
+    # 「診断」のタブの材料のキャッシュ（D48 §8.3・第9.4節の P4。画面のフォルダの直下）。読み直しが
+    # 長いときは途中でも書き、最後にこの回に使った項目だけを書く。
     diagnostics_cache = DiagnosticsCache(cache_path(out.parent))
     try:
         screen = collect_screen(
             args.runs_root,
             args.repo_root,
-            args.readback_root,
             main_root=args.main_root,
             diagnostics_cache=diagnostics_cache,
         )
@@ -2228,16 +2174,12 @@ def main(argv: list[str] | None = None) -> int:
     out.parent.mkdir(parents=True, exist_ok=True)
     now = datetime.now(UTC)
     generated_at = now.astimezone().strftime("%Y-%m-%d %H:%M")
-    # 研究の保存先（S3）の作業用の写しから作った画面は、取ってきた時刻を上の帯に埋め込む（D37 の
-    # 仮置き 53、D43 の仮置き 10。保存先に届かないときは最後に取ってきた写しで作るため）。
-    fetched = fetched_at(args.runs_root)
     pages = write_screen(
         screen,
         out,
         figures_dir=(args.main_root or args.repo_root) / readback.FIGURES_DIR,
         generated_at=generated_at,
         now=now,
-        fetched=fetched,
         strategies_next=args.strategies_next,
     )
     count = sum(len(item.versions) for item in screen.strategies)
@@ -2384,7 +2326,6 @@ __CHIPS__<button type="button" id="clear" class="clear">条件をクリア</butt
 <script id="index" type="application/json">__INDEX__</script>
 <script>
 __SCRIPT__</script>
-__STALE__
 </body>
 </html>
 """
@@ -2674,7 +2615,6 @@ __TOP_BAR__
 <script id="data" type="application/json">__DATA__</script>
 <script>
 __SCRIPT__</script>
-__STALE__
 </body>
 </html>
 """
