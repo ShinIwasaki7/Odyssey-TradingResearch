@@ -3,17 +3,20 @@ Engine が、AWS と S3 を 1 回も呼ばないこと（D71 第4節の順 5）�
 
 D71 第2.2節の表が挙げる「全部のカードを Mac で実行しても残る呼び出し」を、1 つずつ 2 つの設定で
 動かす。リポジトリの設定（試行台帳の宣言は手元）では 0 回。AWS を使う形の設定では、同じ状態・同じ
-処理で呼び出しが起きる（この確かめ方で、呼び出しを見つけられることの確かめ）。
+処理で、その行の呼び出し（サービス・操作・物の名前）が記録される。後の方は、偽物がその呼び出しを
+見落とさないことの検査で、表の全部の行を実際に動かす（コードを読んだだけの行は無い）。
 
-AWS は呼ばない: boto3 の session を、操作の名前を記録して「届かない」を返す偽物に替える。口を作る所
-（`cli.cloud_ports` など）は差し替えない。Voyager Research Engine の本物の 1 歩は実行しない。状態と
-カードは人工で、成績の数値は扱わない。
+AWS は呼ばない: boto3 の session を、呼び出しを記録する偽物に替える。S3 の偽物は、手元のメモリの物で
+答える（途中で失敗して、後ろの呼び出しに届かないことが無いように）。EC2 と Cost Explorer は、
+記録して「届かない」を返す。口を作る所（`cli.cloud_ports` など）は差し替えない。
+Voyager Research Engine の本物の 1 歩は実行しない。状態とカードは人工で、成績の数値は扱わない。
 """
 
 from __future__ import annotations
 
 import hashlib
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -24,11 +27,14 @@ from botocore.exceptions import EndpointConnectionError
 
 from odyssey_fx.app.composition import trial_ledger_place
 from odyssey_fx.app.config.trial_ledger_store import TRIAL_LEDGER_STORE_PATH
+from odyssey_fx.evaluation.adapters.fs_store import FileSystemExperimentStore
+from odyssey_fx.evaluation.domain.search import TrialLedgerLine
 from tests.fixtures.assembled_runner import assembled_from_main
 from tests.fixtures.compute_setting import AWS_COMPUTE
+from tests.fixtures.evaluation.trial_ledger import experiment_id, ledger_path, started
 from tests.fixtures.research_runner import CARD_ID, EXPERIMENT, QUEUE, RAW, Rig, make_rig
+from tests.fixtures.research_store import BUCKET, MemoryS3
 from tools.ops.baselines.share import PendingShare, pending_path, save_pending
-from tools.ops.hypothesis_cards.repo import ToolFailure
 from tools.ops.research_runner import cli
 from tools.ops.research_runner.compute import COMPUTE_PATH, MAC_ONLY, PlaceStore, load_compute
 from tools.ops.research_runner.ports import WorkerRequest
@@ -56,27 +62,51 @@ SWITCHED = "h-20270101-mac-switched"
 MIRRORED = "h-20270101-mac-mirrored"
 EXP = {AWS: "c_aws_done", SWITCHED: "c_mac_switched", MIRRORED: "c_mac_mirrored"}
 BASELINE = "baseline_breakout_both_h1_usdjpy_p6_d1_00000000"
+DIGEST = "a" * 64
 AT = "2026-12-20T00:00:00Z"
 HOME = "2027-01-02T00:00:00Z"
 
-Call = tuple[str, str]
+#: 呼び出しの記録（サービスの名前, 操作の名前, S3 の物の名前か名前の頭）。
+Call = tuple[str, str, str]
+BINDING = f"runs/experiments/{EXP[MIRRORED]}/v1/search/ledger_execution.json"
+RESULT = f"runs/experiments/{EXP[MIRRORED]}/v1/search/summary.json"
+ON_S3 = f"runs/experiments/{EXP[AWS]}/v1/search/summary.json"
+
+
+@dataclass
+class FakeAws:
+    """boto3 の client の偽物と、呼び出しの記録。"""
+
+    calls: list[Call] = field(default_factory=list)
+    #: S3 のバケットの名前 → 中身。
+    buckets: dict[str, MemoryS3] = field(default_factory=dict)
+    #: 偽なら、S3 も「届かない」を返す。
+    s3_answers: bool = True
+
+    def bucket(self, name: str) -> MemoryS3:
+        return self.buckets.setdefault(name, MemoryS3())
+
+    def call(self, service: str, operation: str, kwargs: dict[str, Any]) -> Any:
+        target = str(kwargs.get("Key") or kwargs.get("Prefix") or "")
+        self.calls.append((service, operation, target))
+        if service != "s3" or not self.s3_answers:
+            raise EndpointConnectionError(endpoint_url="https://example.invalid")
+        bucket = self.bucket(kwargs["Bucket"])
+        # 条件つきの書き込みの `IfMatch`（試行台帳）は、書き手が 1 つなので見ない。
+        sent = {key: value for key, value in kwargs.items() if key != "IfMatch"}
+        return getattr(bucket, operation)(**{**sent, "Bucket": BUCKET})
 
 
 @pytest.fixture
-def calls(monkeypatch: pytest.MonkeyPatch) -> list[Call]:
-    """boto3 の client への呼び出し（サービスの名前, 操作の名前）の記録。どれも「届かない」。"""
-    found: list[Call] = []
+def aws(monkeypatch: pytest.MonkeyPatch) -> FakeAws:
+    fake = FakeAws()
 
     class Client:
         def __init__(self, service: str) -> None:
             self.service = service
 
         def __getattr__(self, name: str) -> Callable[..., Any]:
-            def call(*args: object, **kwargs: object) -> Any:
-                found.append((self.service, name))
-                raise EndpointConnectionError(endpoint_url="https://example.invalid")
-
-            return call
+            return lambda **kwargs: fake.call(self.service, name, kwargs)
 
     class Session:
         def __init__(self, **kwargs: object) -> None:
@@ -86,7 +116,9 @@ def calls(monkeypatch: pytest.MonkeyPatch) -> list[Call]:
             return Client(service)
 
     monkeypatch.setattr(boto3.session, "Session", Session)
-    return found
+    fake.bucket("odyssey-ledger").objects["trial_ledger.jsonl"] = (b"", {})
+    fake.bucket("odyssey-research-bucket").objects[ON_S3] = (b"{}", {})
+    return fake
 
 
 @pytest.fixture
@@ -119,12 +151,14 @@ def rig(tmp_path: Path) -> Rig:
         )
         folder = made.paths.version_dir(experiment, 1)
         folder.mkdir(parents=True)
-        (folder / "search_binding.json").write_text("{}")
+        (folder / "search").mkdir()
+        (folder / "search" / "ledger_execution.json").write_text("{}")
+        (folder / "search" / "summary.json").write_text("{}")
     store.save_global(GlobalState(boot_id="boot-1", cards=list(EXP), weekly_last_week="2026-11-16"))
     made.world.record_finished(*EXP)
     save_pending(
         pending_path(made.paths.state_dir / "baselines" / "share", BASELINE),
-        PendingShare(experiment=BASELINE, digest="a" * 64, requested_at=AT),
+        PendingShare(experiment=BASELINE, digest=DIGEST, requested_at=AT),
     )
 
     def run_ids(version_dir: Path) -> tuple[str, ...]:
@@ -163,10 +197,23 @@ def _context(rig: Rig) -> _Context:
 Part = Callable[[Rig, Runner, ClaudeWorkers], object]
 
 
-def _append_place(rig: Rig, runner: Runner, workers: ClaudeWorkers) -> object:
-    """試行台帳の追記の操作が向く保存先（手元のファイルなら `None`）。"""
-    place = trial_ledger_place(rig.world.repo)
-    return None if place is None else place.read()
+def _append(rig: Rig, runner: Runner, workers: ClaudeWorkers) -> None:
+    """試行台帳の追記の操作（宣言が指す保存先に、人工の 1 行を足す）。"""
+    root = rig.world.repo
+    ledger_path(root).parent.mkdir(parents=True, exist_ok=True)
+    ledger_path(root).write_bytes(b"")
+    store = FileSystemExperimentStore(
+        root=root / "runs" / "experiments",
+        experiment_name="c_new",
+        experiment_version=1,
+        identity_of=lambda manifest: experiment_id("a"),
+        repo_root=root,
+        trial_ledger=trial_ledger_place(root),
+    )
+    line = TrialLedgerLine.of(started("a"), None)
+    assert store.append_trial_ledger(line) == line
+    wrote_here = ledger_path(root).read_bytes() != b""
+    assert wrote_here is (store.trial_ledger is None)
 
 
 def _bill(rig: Rig, runner: Runner, workers: ClaudeWorkers) -> None:
@@ -182,45 +229,60 @@ def _ideator_input(rig: Rig, runner: Runner, workers: ClaudeWorkers) -> object:
     return workers._bundle_runs(WorkerRequest(role="ideator", attempt=1), None)
 
 
-PARTS: dict[str, tuple[Part, str]] = {
-    "試行台帳の追記": (_append_place, "s3"),
-    "試行台帳の写し": (lambda rig, runner, _: runner._ledger_mirror(_context(rig)), "s3"),
-    "束縛の記録・Mac の結果の写しと、作業用の写し": (
-        lambda rig, runner, _: runner._store_upkeep(_context(rig)),
-        "s3",
+def _upkeep(rig: Rig, runner: Runner, workers: ClaudeWorkers) -> None:
+    runner._store_upkeep(_context(rig))
+
+
+LEDGER = "trial_ledger.jsonl"
+#: 表の呼び出し → 動かす処理と、AWS を使う形の設定で記録されるはずの呼び出し。1 つの処理が複数の
+#: 呼び出しを持つ行は、物の名前で見分ける（手元だけにある物を書く・S3 だけにある物を読む）。
+PARTS: dict[str, tuple[Part, Call]] = {
+    "試行台帳の追記": (_append, ("s3", "put_object", LEDGER)),
+    "試行台帳を実行用の worktree に写す": (
+        lambda rig, runner, _: runner._ledger_mirror(_context(rig)),
+        ("s3", "get_object", LEDGER),
     ),
-    "残った計算機の確認": (lambda rig, runner, _: runner._cloud_strays(_context(rig)), "ec2"),
-    "料金の取得": (_bill, "ce"),
-    "片づけ": (lambda rig, runner, _: runner._tidy(_context(rig)), "s3"),
-    "比較の基準の共有": (lambda rig, runner, _: runner._baseline_share(_context(rig)), "s3"),
-    "発想役の入力": (_ideator_input, "s3"),
+    "束縛の記録の写し": (_upkeep, ("s3", "put_object", BINDING)),
+    "作業用の写し": (_upkeep, ("s3", "get_object", ON_S3)),
+    "Mac の結果の写し": (_upkeep, ("s3", "put_object", RESULT)),
+    "残った計算機の確認": (
+        lambda rig, runner, _: runner._cloud_strays(_context(rig)),
+        ("ec2", "describe_instances", ""),
+    ),
+    "料金の取得": (_bill, ("ce", "get_cost_and_usage", "")),
+    "片づけ": (
+        lambda rig, runner, _: runner._tidy(_context(rig)),
+        ("s3", "list_objects_v2", f"runs/reproductions/{EXP[AWS]}/v1/"),
+    ),
+    "比較の基準の共有": (
+        lambda rig, runner, _: runner._baseline_share(_context(rig)),
+        ("s3", "get_object", f"runs/shared-baselines/{BASELINE}/{DIGEST}/complete.json"),
+    ),
+    "発想役の入力": (_ideator_input, ("s3", "get_object", ON_S3)),
 }
 
 
 @pytest.mark.parametrize("name", PARTS)
 def test_each_remaining_call_stops_with_the_shipped_setting(
-    rig: Rig, monkeypatch: pytest.MonkeyPatch, calls: list[Call], name: str
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, aws: FakeAws, name: str
 ) -> None:
     part, _ = PARTS[name]
     _declare(rig, SHIPPED, LOCAL_LEDGER)
     runner, workers = assembled_from_main(rig, monkeypatch)
     part(rig, runner, workers)
-    assert calls == []
+    assert aws.calls == []
 
 
 @pytest.mark.parametrize("name", PARTS)
 def test_the_same_call_is_seen_with_the_aws_setting(
-    rig: Rig, monkeypatch: pytest.MonkeyPatch, calls: list[Call], name: str
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, aws: FakeAws, name: str
 ) -> None:
-    """上のテストが、呼び出しを見つけられること（AWS を使う形の設定では、呼び出しが起きる）。"""
-    part, service = PARTS[name]
+    """上のテストが、その行の呼び出しを見落とさないこと。"""
+    part, expected = PARTS[name]
     _declare(rig, _aws_compute(rig), S3_LEDGER)
     runner, workers = assembled_from_main(rig, monkeypatch)
-    try:
-        part(rig, runner, workers)
-    except ToolFailure:
-        pass  # 「届かない」を呼び手に返す処理もある
-    assert {found for found, _ in calls} == {service}
+    part(rig, runner, workers)
+    assert expected in aws.calls
 
 
 # --- 組み立てた Voyager Research Engine の 1 歩を、続けて -----------------------------------------
@@ -236,7 +298,7 @@ def _steps(rig: Rig, monkeypatch: pytest.MonkeyPatch, count: int) -> list[str]:
 
 
 def test_steps_with_a_new_card_never_reach_aws(
-    rig: Rig, monkeypatch: pytest.MonkeyPatch, calls: list[Call]
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, aws: FakeAws
 ) -> None:
     """新しいカードを取り出して Mac で探索し、終わったカードを片づける間、1 回も呼ばない。"""
     _declare(rig, SHIPPED, LOCAL_LEDGER)
@@ -258,29 +320,33 @@ def test_steps_with_a_new_card_never_reach_aws(
     assert not (rig.paths.cloud_dir / "jobs").exists()
     assert not (rig.paths.cloud_dir / "ledger_mirror.json").exists()
     assert not [note for note in notes if "保存先に届かない" in note or "AWS" in note], notes
-    assert calls == []
+    assert aws.calls == []
 
 
 def test_the_shipped_compute_setting_alone_leaves_only_the_ledger_calls(
-    rig: Rig, monkeypatch: pytest.MonkeyPatch, calls: list[Call]
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, aws: FakeAws
 ) -> None:
     """試行台帳の宣言が S3 のままなら、止まらないのは試行台帳の呼び出しだけ（計算の場所の設定は、
     台帳の保存先を変えない）。2 つの PR を、試行台帳の宣言、計算の場所の順に入れる。"""
+    aws.s3_answers = False
     _declare(rig, SHIPPED, S3_LEDGER)
     runner, _workers = assembled_from_main(rig, monkeypatch)
     assert runner.ports.stores is None and runner.ports.cloud is None
     assert runner.ports.ledger is not None
     notes = _steps(rig, monkeypatch, 3)
     assert any("試行台帳の保存先に届かない" in note for note in notes)
-    assert {service for service, _ in calls} == {"s3"}
-    assert {name for _, name in calls} <= {"head_object", "get_object"}
+    assert aws.calls and {target for _, _, target in aws.calls} == {LEDGER}
+    assert {(service, name) for service, name, _ in aws.calls} <= {
+        ("s3", "head_object"),
+        ("s3", "get_object"),
+    }
 
 
 def test_the_status_command_reads_the_shipped_setting_without_aws(
-    rig: Rig, calls: list[Call], capsys: pytest.CaptureFixture[str]
+    rig: Rig, aws: FakeAws, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _declare(rig, SHIPPED, LOCAL_LEDGER)
     assert load_compute(rig.world.repo / COMPUTE_PATH) == MAC_ONLY
     assert cli.main(["status", "--repo", str(rig.world.repo)]) == 0
     assert AWS in capsys.readouterr().out
-    assert calls == []
+    assert aws.calls == []

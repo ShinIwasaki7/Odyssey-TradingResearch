@@ -141,6 +141,26 @@ def test_a_missing_file_means_the_mac(tmp_path: Path) -> None:
         compute_from_view(DirView(tmp_path))
 
 
+def test_the_exec_worktree_setting_is_read_when_origin_main_is_not(tmp_path: Path) -> None:
+    """`origin/main` を読めなければ、実行用の worktree の設定のファイルを読む。ファイルが無いときの
+    値（`MAC_ONLY`）ともリポジトリの値とも違う設定を置いて、読んだことを見分ける。"""
+    worktree = tmp_path / "exec"
+    (worktree / COMPUTE_PATH).parent.mkdir(parents=True)
+    (worktree / COMPUTE_PATH).write_text(
+        yaml.safe_dump(_with(place="aws", research_bucket="odyssey-exec-worktree")),
+        encoding="utf-8",
+    )
+
+    def broken() -> DirView:
+        raise ToolFailure("origin/main を読めない")
+
+    settings, _ = origin_settings(broken, worktree)
+    assert settings != MAC_ONLY
+    assert (settings.place, settings.research_bucket) == ("aws", "odyssey-exec-worktree")
+    settings, _ = origin_settings(broken, tmp_path / "absent")
+    assert settings == MAC_ONLY
+
+
 def test_the_place_is_fixed_once_and_unknown_cards_are_on_the_mac(tmp_path: Path) -> None:
     places = PlaceStore(tmp_path)
     assert places.place_of("h-old") == "mac"  # この PR の前に取り出したカード（仮置き 54）
