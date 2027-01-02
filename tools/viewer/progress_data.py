@@ -6,28 +6,15 @@
   の P6）・枠と上限の設定。状態の読み口（`StateStore`・`PlaceStore`・`BaselineStore`）を
   import して使い、状態のファイルには書かない（読むだけ）。比較の基準は Mac の枠の数にだけ
   入れ、行は出さない（D41 §3.2 の 3）。
-- **計算の見込み**（D43 §7.2、仮置き 28・29、実装 PR 3）: 外の仕事の記録
-  （`runs/runner/state/cloud/jobs/`。`JobStore`。成績を持たない）と計算機の設定
-  （`configs/runner/compute.yaml` の単価と月の上限）を読み、今月（UTC）の数え（`month_spend`。
-  月の上限の判定と同じ数え）とカードごとの使った分（`job_cost` の 1 つ目の合計）を出す。数えの
-  式は Voyager Research Engine の `cloud.py` のものをそのまま使う（ここでは数え直さない）。
-  記録には書かない。AWS で稼働中の計算機の台数（D41 §3.2 の 3）も、1 回で読んだ同じ記録から数える。
-- **実際の請求**（D43 §7.1・§7.3、実装 PR 4）: 請求の記録（`runs/viewer/aws_bill.json`。
-  `tools.viewer.aws_bill` が 1 日 1 回書く）を読み、実際の請求と月末の請求見込みの 2 つの箱の形
-  （`aws_bill.bill_view`）にする。ここでは AWS を呼ばない（呼ぶのは `progress_page.tick`）。
-- **読まないもの**: 版のディレクトリ・run の詳細・台帳・作業用の写しの中身（D41 §8）。出来事の
-  記録の `outcome`（終わり方）も画面に出さない。
+- **読まないもの**: 版のディレクトリ・run の詳細・台帳（D41 §8）。出来事の記録の `outcome`
+  （終わり方）も画面に出さない。AWS の計算機で実行していた間の記録（外の仕事・請求）は、手元に
+  残っていても読まない（D71 第7.12節の 183）。
 - **段の記録**（`runs/viewer/progress_seen.json`。仮置き 7、表 2-1）: カードごとに「見た（版, 段）の
   組」と「初めて見た時刻」を持ち、この段に入ってからの経過を数える。
-- **入力の指紋**（仮置き 14・23、表 2-3）: 研究の画面と読み戻しを作り直すかを決める。手元の画面
-  （`progress_fingerprint_local.json`）と写しの画面（`progress_fingerprint_store.json`。実装
-  PR 5）で別々に持つ。5 つ目の部分として Voyager Research Engine の状態のカードの区分（進行中・
-  待ち・それ以外）を入れる（D43 §5.3、実装 PR 2。一覧の行の状態が変わったら作り直す）。
-- **写しのルートディレクトリ**（D41 の仮置き 16）: 作業用の写しのルートディレクトリは Voyager
-  Research Engine と同じ設定（`configs/runner/compute.yaml` の `aws.workcopy_root`。研究の保存先
-  `aws.research_bucket` があるときだけ。`cli.cloud_ports` と同じ条件）から引き、取ってきた時刻は
-  写しのルートディレクトリの記録（`workcopy.fetched_at`）から読む。写しの中のほかのファイルは
-  開かない。
+- **入力の指紋**（仮置き 14、表 2-3）: 研究の画面と読み戻しを作り直すかを決める
+  （`progress_fingerprint_local.json`）。5 つ目の部分として Voyager Research Engine の状態の
+  カードの区分（進行中・待ち・それ以外）を入れる（D43 §5.3、実装 PR 2。一覧の行の状態が変わったら
+  作り直す）。
 """
 
 from __future__ import annotations
@@ -35,11 +22,10 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
-from types import MappingProxyType
 from typing import Any, Final
 
 from odyssey_fx.app.config.loader import ConfigError, load_yaml_mapping
@@ -47,14 +33,6 @@ from tools.cards.readback import is_card_file_name
 from tools.ops.hypothesis_cards.card import MOUTHS
 from tools.ops.hypothesis_cards.repo import DirView, ToolFailure
 from tools.ops.research_runner.baseline_state import BaselinePhase, BaselineStore
-from tools.ops.research_runner.cloud import (
-    JobRecord,
-    JobStore,
-    MonthSpend,
-    job_cost,
-    month_of,
-    month_spend,
-)
 from tools.ops.research_runner.compute import (
     PLACE_AWS,
     ComputeSettings,
@@ -73,17 +51,14 @@ from tools.ops.research_runner.state import (
     parse_time,
     write_json,
 )
-from tools.ops.research_runner.workcopy import fetched_at
-from tools.viewer.aws_bill import BILL_FILE, BillView, bill_view, load_record
 from tools.viewer.card_states import fingerprint_part as runner_card_classes
 from tools.viewer.names import planner_label
-from tools.viewer.style import PROGRESS_PAGE, SCREEN_PAGE, STORE_ROOT, VIEWER_DIR
+from tools.viewer.style import PROGRESS_PAGE, VIEWER_DIR
 
 __all__ = [
     "BANDS",
     "STALE_AFTER",
     "CardRow",
-    "Costs",
     "FingerprintError",
     "Finished",
     "Paths",
@@ -95,9 +70,7 @@ __all__ = [
     "band_of",
     "collect",
     "fingerprint_local",
-    "fingerprint_store",
     "load_seen",
-    "store_root",
     "update_seen",
 ]
 
@@ -155,17 +128,6 @@ class Paths:
         return self.repo / VIEWER_DIR
 
     @property
-    def store_out(self) -> Path:
-        """写しの画面の保存先のルートディレクトリ（`runs/viewer_store`。D41 の仮置き 16。写しの
-        中には書かない）。"""
-        return self.repo / STORE_ROOT
-
-    @property
-    def store_viewer(self) -> Path:
-        """写しの画面の研究の画面のフォルダ（`runs/viewer_store/runs/viewer`）。"""
-        return self.store_out / VIEWER_DIR
-
-    @property
     def page(self) -> Path:
         return self.viewer / PROGRESS_PAGE
 
@@ -178,19 +140,9 @@ class Paths:
         return self.viewer / "progress_fingerprint_local.json"
 
     @property
-    def fingerprint_store(self) -> Path:
-        return self.viewer / "progress_fingerprint_store.json"
-
-    @property
     def cloud(self) -> Path:
-        """外の仕事の記録と場所の記録の保存先（Voyager Research Engine の `Paths.cloud_dir` と同じ
-        場所）。"""
+        """場所の記録の保存先（Voyager Research Engine の `Paths.cloud_dir` と同じ場所）。"""
         return self.state / "cloud"
-
-    @property
-    def bill(self) -> Path:
-        """請求の記録（D43 の仮置き 35。進行状況の画面の隣。git 管理外）。"""
-        return self.viewer / BILL_FILE
 
     @property
     def compute(self) -> Path:
@@ -351,44 +303,11 @@ class Intake:
         return self.cap is not None and self.used >= self.cap
 
 
-#: 計算の見込みを数えられないときの理由（D43 §7.2 の「数えられません（記録を読めない）」）。
-COSTS_UNREADABLE_RECORDS: Final = "記録を読めない"
-COSTS_UNREADABLE_SETTINGS: Final = "設定を読めない"
-
-
-@dataclass(frozen=True, slots=True)
-class Costs:
-    """計算の見込み（D43 §7.2、仮置き 28・29。成績を持たない）。
-
-    - `shown`: 「Voyager Research Engine の計算（いま）」の箱を出すか。研究の保存先が設定にあるとき
-      真。設定を読めないときは AWS を使うかどうかが分からないので、箱を出して理由を書く（真）。
-    - `month`: 数える月（UTC の `YYYY-MM`。`month_of`。AWS の請求の月と同じ）。
-    - `spend`: 今月の数え（`month_spend`。数えられないときは `None`）。
-    - `budget`: 月の上限（`aws.monthly_budget_usd`。設定に無い・読めないときは `None`）。
-    - `problem`: 数えられない理由（`COSTS_UNREADABLE_*`。数えられれば `None`）。
-    - `by_card`: カード → 使った分のドル（全部の版・全部の種類・全部の月。外の仕事の記録がある
-      カードだけ）。数えられないときは `None`。
-    """
-
-    shown: bool
-    month: str
-    spend: MonthSpend | None
-    budget: float | None
-    problem: str | None
-    by_card: Mapping[str, float] | None
-
-    def __post_init__(self) -> None:
-        # 渡された対応表の写しを読むだけの形で持つ（frozen の中身を外から変えられないように）。
-        if self.by_card is not None:
-            object.__setattr__(self, "by_card", MappingProxyType(dict(self.by_card)))
-
-
 @dataclass(frozen=True, slots=True)
 class RunnerSummary:
     last_step: datetime
     phase: GlobalPhase
     stop_reasons: tuple[str, ...]
-    aws_launch_reasons: tuple[str, ...]
     #: main の全部のテストの落ち・結果待ちで merge を控えている理由（`GlobalState.merge_hold`。
     #: 控えていなければ `None`）と、新しい計算が実行記録の PR を待っているか（D33 の決定 23）。
     merge_hold: str | None
@@ -396,9 +315,6 @@ class RunnerSummary:
     #: Mac で使っている枠の数（比較の基準の記録を読めず数えられなければ `None`）。
     mac_slots_used: int | None
     mac_slots_max: int
-    #: AWS で稼働中の計算機の台数（外の仕事の記録を読めず数えられなければ `None`）。
-    aws_machines: int | None
-    aws_machines_max: int | None
     intake: tuple[Intake, ...]
     #: 枠と上限の設定を読めなかったときの 1 文（読めれば `None`）。
     settings_problem: str | None
@@ -419,11 +335,6 @@ class Snapshot:
     stopped: tuple[CardRow, ...]
     queue: tuple[Queued, ...]
     finished: tuple[Finished, ...]
-    #: 計算の見込み（D43 §7.2。実装 PR 3）。`None` は数えていない（テストで材料を手で作るとき）。
-    costs: Costs | None = None
-    #: 実際の請求の 2 つの箱（D43 §7.1。実装 PR 4）。`None` は読んでいない（テストで材料を
-    #: 手で作るとき。そのときは 3 つ目の箱だけを出す）。
-    bill: BillView | None = None
 
     @property
     def stale(self) -> bool:
@@ -628,13 +539,12 @@ def _compute(paths: Paths) -> tuple[ComputeSettings | None, str | None]:
 
 
 def _settings(
-    paths: Paths, mouths: list[str], compute: ComputeSettings | None, compute_problem: str | None
-) -> tuple[tuple[Intake, ...], int | None, str | None]:
-    """取り出しの上限（口ごと）と AWS の計算機の上限。読めない設定は空にして 1 文を返す
-    （片方が読めなくても、もう片方は出す）。"""
+    paths: Paths, mouths: list[str], compute_problem: str | None
+) -> tuple[tuple[Intake, ...], str | None]:
+    """取り出しの上限（口ごと）と、読めない設定の 1 文（取り出しの上限と計算機の設定。片方が
+    読めなくても、もう片方は出す）。"""
     problems: list[str] = []
     intake: tuple[Intake, ...] = ()
-    machines: int | None = None
     try:
         limits = mouth_limits(DirView(paths.repo))
     except ToolFailure as exc:
@@ -647,66 +557,7 @@ def _settings(
         )
     if compute_problem is not None:
         problems.append(compute_problem)
-    elif compute is not None and compute.aws is not None:
-        machines = compute.aws.max_machines
-    return intake, machines, "。".join(problems) or None
-
-
-def _jobs(paths: Paths) -> list[JobRecord] | None:
-    """全部の外の仕事の記録（1 つでも読めなければ `None`）。1 回の作り直しで 1 度だけ読む。"""
-    try:
-        return JobStore(paths.cloud).all()
-    except ToolFailure:
-        return None
-
-
-def _aws_machines(records: Sequence[JobRecord] | None) -> int | None:
-    """AWS で稼働中の計算機の台数（D41 §3.2 の 3）。数えられなければ `None`。
-
-    Voyager Research Engine が計算機の上限を判定するときと同じ数え（`plan_launch`。動いている外の
-    仕事 1 つを 1 台）。最初の run だけでなく、審査・再現・報告の計算機も入る。
-    """
-    if records is None:
-        return None
-    try:
-        return sum(1 for record in records if record.active)
-    except TypeError:  # 状態の欄が文字でない（壊れた記録）。
-        return None
-
-
-def _costs(
-    records: Sequence[JobRecord] | None, now: datetime, compute: ComputeSettings | None
-) -> Costs:
-    """計算の見込み（D43 §7.2、仮置き 28・29）。`compute` が `None` なら設定を読めない。
-
-    今月の数えは `month_spend(全部の外の仕事の記録, month=month_of(now), now, 単価)`（月の上限の
-    判定と同じ数え）。カードごとの計算費用は、そのカードの外の仕事の記録の `job_cost` の使った分の
-    合計（残りの予約は足さない。仮置き 29）。読めない記録が 1 つでもあれば（`records` が
-    `None`）、どちらも数えられない（どのカードの記録かが分からないため）。
-    """
-    month = month_of(now)
-    if compute is None:
-        return Costs(True, month, None, None, COSTS_UNREADABLE_SETTINGS, None)
-    aws = compute.aws
-    shown = aws is not None and aws.research_bucket is not None
-    budget = None if aws is None else aws.monthly_budget_usd
-    unreadable = Costs(shown, month, None, budget, COSTS_UNREADABLE_RECORDS, None)
-    if records is None:
-        return unreadable
-    if aws is None:
-        # AWS の設定（単価）が無い。外の仕事の記録が無ければ費用は 0、あれば数えられない。
-        if records:
-            return Costs(shown, month, None, None, COSTS_UNREADABLE_SETTINGS, None)
-        return Costs(shown, month, None, None, None, {})
-    try:
-        spend = month_spend(records, month=month, now=now, prices=aws.prices)
-        by_card: dict[str, float] = {}
-        for record in records:
-            used, _ = job_cost(record, now, aws.prices)
-            by_card[record.card_id] = by_card.get(record.card_id, 0.0) + used
-    except (ValueError, TypeError):  # 時刻の形が違う（`parse_time` の `ValueError`）。
-        return unreadable
-    return Costs(shown, month, spend, budget, None, by_card)
+    return intake, "。".join(problems) or None
 
 
 def collect(paths: Paths, now: datetime, book: SeenBook | None) -> tuple[Snapshot, SeenBook | None]:
@@ -718,19 +569,15 @@ def collect(paths: Paths, now: datetime, book: SeenBook | None) -> tuple[Snapsho
     compute, compute_problem = _compute(paths)
     # 設定を読めなければ、研究の保存先があると読む（いままでの数え方のまま）。
     remote = compute is None or compute.research_bucket is not None
-    jobs = _jobs(paths)
-    costs = _costs(jobs, now, compute)
-    bill = bill_view(load_record(paths.bill), now)
     try:
         state = store.load_global()
     except (OSError, ValueError, KeyError, TypeError):
         alone = tuple(_finished_detail(paths, item, {}, places) for item in finished)
-        empty = Snapshot(now, None, True, (), (), tuple(queue), alone, costs, bill)
-        return empty, None
+        return Snapshot(now, None, True, (), (), tuple(queue), alone), None
     if state is None:
         # Voyager Research Engine の状態がまだ無い（作り直された）: 全カードの記録を消す（表 2-1）。
         alone = tuple(_finished_detail(paths, item, {}, places) for item in finished)
-        empty = Snapshot(now, None, False, (), (), tuple(queue), alone, costs, bill)
+        empty = Snapshot(now, None, False, (), (), tuple(queue), alone)
         return empty, SeenBook(updated_at=format_time(now), cards={})
     loaded: list[tuple[str, CardState | None, str | None]] = []
     for card_id in state.cards:
@@ -771,18 +618,15 @@ def collect(paths: Paths, now: datetime, book: SeenBook | None) -> tuple[Snapsho
         elif _screened_out(card):
             screened_out.add(card_id)
     baseline_slots = _baseline_slots(store, places, remote=remote)
-    intake, machines_max, problem = _settings(paths, mouths, compute, compute_problem)
+    intake, problem = _settings(paths, mouths, compute_problem)
     summary = RunnerSummary(
         last_step=datetime.fromtimestamp(store.global_path.stat().st_mtime, tz=now.tzinfo),
         phase=state.phase,
         stop_reasons=tuple(sorted({item.reason for item in state.stop_reasons()})),
-        aws_launch_reasons=tuple(sorted({item.reason for item in state.aws_launch_reasons()})),
         merge_hold=state.merge_hold(),
         launch_waits_record=state.exec_pr is not None,
         mac_slots_used=None if baseline_slots is None else slots + baseline_slots,
         mac_slots_max=MAX_SLOTS,
-        aws_machines=_aws_machines(jobs),
-        aws_machines_max=machines_max,
         intake=intake,
         settings_problem=problem,
         stage_launch_reasons=tuple(sorted({item.reason for item in state.stage_launch_reasons()})),
@@ -800,8 +644,6 @@ def collect(paths: Paths, now: datetime, book: SeenBook | None) -> tuple[Snapsho
         tuple(stopped),
         queue_rows,
         finished_rows,
-        costs,
-        bill,
     )
     return snapshot, new_book
 
@@ -831,7 +673,7 @@ def _sha256(path: Path) -> str:
 
 
 def _shared_parts(repo: Path, head: Callable[[Path], str]) -> list[Any]:
-    """両方の画面に共通の部分（仮置き 14 の (3)・(4)）と、D43 §5.3 の 5 つ目の部分（Voyager Research
+    """仮置き 14 の (3)・(4) の部分と、D43 §5.3 の 5 つ目の部分（Voyager Research
     Engine の状態のカードの識別子と「進行中・待ち・それ以外」の区分。一覧の行の状態が変わったら
     作り直す。状態が読めないときは `"unreadable"` の印。`card_states.fingerprint_part`）。
     読めなければ `OSError`・`ToolFailure`。"""
@@ -850,17 +692,14 @@ def _digest(parts: list[Any]) -> str:
 
 
 def fingerprint_local(repo: Path, head: Callable[[Path], str]) -> str:
-    """手元の画面の入力の指紋（仮置き 14 の (1)・(3)・(4)。(2) の写しの取ってきた時刻は写しの画面
-    だけのもの。`fingerprint_store`）。
+    """手元の画面の入力の指紋（仮置き 14 の (1)・(3)・(4)）。
 
     (1) `runs/experiments/` の下のファイルの名前と更新時刻、(3) `research/hypotheses/` と
     `runs/runner/figures/` の下のファイルの名前と SHA-256、(4) メインの worktree の HEAD の
     コミット、(5) Voyager Research Engine の状態のカードの区分（D43 §5.3。
-    `_shared_parts`）。加えて、上の帯のリンクの行き先のページがあるかどうか: 進行状況の画面
-    （`runs/viewer/progress.html`。最初の 1 回は進行状況の画面より先に作り直すので、次の回で
-    作り直してリンクを入れる）と、写しの画面（`runs/viewer_store/runs/viewer/index.html`。写しの
-    画面ができたら、手元の画面と詳しい説明のページの上の帯の「戦略と結果」は写しの画面を指す。
-    D41 §6、D43 §3.1）。読めない入力があれば `FingerprintError`。
+    `_shared_parts`）。加えて、上の帯のリンクの行き先の進行状況の画面（`runs/viewer/progress.html`）が
+    あるかどうか（最初の 1 回は進行状況の画面より先に作り直すので、次の回で作り直してリンクを
+    入れる）。読めない入力があれば `FingerprintError`。
     """
     paths = Paths(repo)
     parts: list[Any] = []
@@ -872,44 +711,6 @@ def fingerprint_local(repo: Path, head: Callable[[Path], str]) -> str:
                 for path in _files(experiments)
             ]
         )
-        parts.extend(_shared_parts(repo, head))
-        parts.append(paths.page.is_file())
-        parts.append((paths.store_viewer / SCREEN_PAGE).is_file())
-    except (OSError, ToolFailure) as exc:
-        raise FingerprintError(str(exc)) from exc
-    return _digest(parts)
-
-
-def store_root(repo: Path) -> Path | None:
-    """作業用の写しのルートディレクトリ（設定に研究の保存先と写しのルートディレクトリがあるときだけ。
-    無ければ `None`: 写しの画面は作らない。表 2-3 の「写しの根が設定に無い」）。設定を読めなければ
-    `FingerprintError`。"""
-    try:
-        settings = load_compute(repo / "configs" / "runner" / "compute.yaml")
-    except ToolFailure as exc:
-        raise FingerprintError(f"計算機の設定を読めない: {exc}") from exc
-    aws = settings.aws
-    if aws is None or aws.research_bucket is None:
-        return None
-    return aws.workcopy_root
-
-
-def fingerprint_store(repo: Path, root: Path, head: Callable[[Path], str]) -> str:
-    """写しの画面の入力の指紋（仮置き 14 の (2)・(3)・(4)、仮置き 23）。
-
-    (2) 作業用の写しを取ってきた時刻（写しのルートディレクトリの記録。写しの中身は開かない）、
-    (3)・(4)・(5) は手元の画面と同じ。加えて、写しのルートディレクトリの場所と、上の帯のリンクの
-    行き先のページ（進行状況の画面）があるかどうか。写しの画面の上の帯は手元の画面を
-    指さない（D41 §6、実装 PR 6）ので、手元の研究の画面があるかどうかは入れない。取ってきた
-    時刻が無い（まだ取ってきていない・記録が読めない）ときや、読めない入力があれば
-    `FingerprintError`。
-    """
-    paths = Paths(repo)
-    fetched = fetched_at(root)
-    if fetched is None:
-        raise FingerprintError(f"作業用の写しの取ってきた時刻を読めない（{root}）")
-    parts: list[Any] = [str(root), fetched]
-    try:
         parts.extend(_shared_parts(repo, head))
         parts.append(paths.page.is_file())
     except (OSError, ToolFailure) as exc:

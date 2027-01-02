@@ -17,24 +17,18 @@
 説明のページ）も、`<body>` の直下・最上部に、ページ本体の容器の外で、同じ HTML と同じ CSS の帯
 （`top_bar`・`TOP_BAR_CSS`）を置く。タブは「進行状況」「戦略と結果」の 2 つで、行き来は上の帯
 だけ（戻る用のリンクを置かない。D43 の決定 10）。帯の色と書体は帯の中で決め、ページの CSS に
-左右されない（タブの文字の位置がページごとにずれない。D43 §3.2）。作業用の写しから作った一覧と
-戦略のページは、右端に取ってきた時刻を埋め込み、見ている時刻より 1 時間以上古ければ右端を橙の
-「データは M/D HH:MM 時点」にする（`STALE_SCRIPT`。D43 の仮置き 10、実装 PR 2）。
+左右されない（タブの文字の位置がページごとにずれない。D43 §3.2）。
 
-**1 つの研究の画面**（D41 §6、仮置き 15・16。実装 PR 6）: 研究の画面（戦略と結果）のファイルは
-2 つある。手元の画面（`runs/viewer/index.html`。実行の包みと 5 分ごとの処理が作り続ける）と、
-作業用の写しから作る写しの画面（`runs/viewer_store/runs/viewer/index.html`）。上の帯の「戦略と
-結果」は、どのページからも **1 つの研究の画面**（写しの画面があれば写しの画面、無ければ手元の
-画面）を指し、手元の画面は上の帯に出さない（`one_screen_dir`・`results_href`）。どのページも
-**あるかどうかだけ**を見る（中身は読まない）。保存先の形はページのフォルダの名前から決める
-（`screen_dirs`。形が違えば、そのページのフォルダを 1 つの研究の画面として扱う）。
+**研究の画面**（戦略と結果）は `runs/viewer/index.html` の 1 つだけで、上の帯の「戦略と結果」は、
+どのページからもこれを指す（`results_href`）。どのページも**あるかどうかだけ**を見る（中身は
+読まない）。研究の保存先（S3）の作業用の写しから作る画面（`runs/viewer_store/`）は作らず、前に
+作ったファイルが残っていても指さない（D71 第7.12節の 181）。
 """
 
 from __future__ import annotations
 
 import html
 import os
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Literal
 
@@ -44,28 +38,17 @@ __all__ = [
     "PROGRESS_PAGE",
     "RESULTS_LABEL",
     "SCREEN_PAGE",
-    "STALE_AFTER_MS",
-    "STALE_CHECK_MS",
-    "STALE_SCRIPT",
-    "STORE_ROOT",
     "TOKENS_CSS",
     "TOP_BAR_CSS",
     "VIEWER_DIR",
-    "ScreenDirs",
-    "one_screen_dir",
     "progress_href",
     "results_href",
-    "screen_dirs",
     "top_bar",
 ]
 
 #: 研究の画面のフォルダ（保存先のルートディレクトリからの相対。進行状況の画面も同じフォルダ。
 #: D41 の仮置き 9）。
 VIEWER_DIR: Final = Path("runs") / "viewer"
-#: 作業用の写しから作る画面の保存先のルートディレクトリ（メインの worktree からの相対。D41 の
-#: 仮置き 16）。その下を手元と同じ形にする（研究の画面は
-#: `runs/viewer_store/runs/viewer/index.html`）。
-STORE_ROOT: Final = Path("runs") / "viewer_store"
 #: 研究の画面（戦略と結果）のファイルの名前と、進行状況の画面のファイルの名前（研究の画面の隣）。
 SCREEN_PAGE: Final = "index.html"
 PROGRESS_PAGE: Final = "progress.html"
@@ -133,44 +116,10 @@ nav.topbar [aria-current] { color: var(--tb-ink); font-weight: 700;
 nav.topbar .tab[aria-current] { color: var(--tb-ink); font-weight: 700; }
 nav.topbar span.off { opacity: .55; }
 nav.topbar .right { margin-left: auto; color: var(--tb-sub); font-size: 13px; }
-nav.topbar .right.stale { color: var(--tb-stale); font-weight: 700; }
 nav.topbar a:focus-visible { outline: 2px solid var(--tb-ink); outline-offset: 2px; }
-nav.topbar { --tb-stale: #c77700; }
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) nav.topbar { --tb-stale: #ffb84d; }
-}
-:root[data-theme="dark"] nav.topbar { --tb-stale: #ffb84d; }
 """
 
-#: 写しの古さの表示（D43 の仮置き 10、照合表 R15）。上の帯の右端に取ってきた時刻
-#: （`data-fetched`。UTC の ISO 8601）があるページだけで動く。ページを開いたときと、開いている間
-#: 5 分ごとに、ブラウザの今の時刻と比べ、1 時間以上古ければ右端を橙の「データは M/D HH:MM 時点」に
-#: 替える（古さは作った時刻ではなく見ている時刻で決める。作り直しに頼らない）。
-STALE_AFTER_MS: Final = 3_600_000
-STALE_CHECK_MS: Final = 300_000
-STALE_SCRIPT: Final = """<script>
-(() => {
-  const right = document.querySelector("nav.topbar .right[data-fetched]");
-  if (!right) return;
-  const fetched = new Date(right.getAttribute("data-fetched"));
-  if (Number.isNaN(fetched.getTime())) return;
-  const base = right.textContent;
-  const two = (n) => String(n).padStart(2, "0");
-  const label = `データは ${fetched.getMonth() + 1}/${fetched.getDate()} ` +
-    `${two(fetched.getHours())}:${two(fetched.getMinutes())} 時点`;
-  const check = () => {
-    const old = Date.now() - fetched.getTime() >= __STALE_AFTER__;
-    right.textContent = old ? label : base;
-    right.classList.toggle("stale", old);
-  };
-  check();
-  setInterval(check, __STALE_CHECK__);
-})();
-</script>""".replace("__STALE_AFTER__", str(STALE_AFTER_MS)).replace(
-    "__STALE_CHECK__", str(STALE_CHECK_MS)
-)
-
-#: 上の帯の今いるタブ（`None` はどちらでもない: 写しの画面があるときの手元の研究の画面）。
+#: 上の帯の今いるタブ。
 TopBarTab = Literal["progress", "results"]
 
 
@@ -186,13 +135,11 @@ def _tab(label: str, href: str | None, *, current: bool) -> str:
 
 def top_bar(
     *,
-    current: TopBarTab | None,
+    current: TopBarTab,
     progress: str | None,
     results: str | None,
     right: str = "",
     right_title: str | None = None,
-    fetched: str | None = None,
-    fetched_text: str = "",
 ) -> str:
     """上の帯の HTML（D43 §3.1）。全ページがこの関数で作る（タブの位置がそろう。§3.2）。
 
@@ -201,58 +148,17 @@ def top_bar(
     （戦略のページ・詳しい説明のページの「戦略と結果」。見本どおり）。`right` は右端の文
     （進行状況の画面は「更新 HH:MM（5 分ごと）」、戦略と結果は「作成 HH:MM」、詳しい説明の
     ページは空。仮置き 10）、`right_title` はマウスを重ねたときの文。
-
-    `fetched` は作業用の写しを取ってきた時刻（UTC の ISO 8601。写しから作った一覧と戦略の
-    ページだけ。D43 の仮置き 10）。渡すと右端に `data-fetched` を付け（`STALE_SCRIPT` が古さを
-    見る）、スクリプトが動かないときのために `<noscript>` で右端の「作成」を隠し、橙の
-    `fetched_text`（「データは M/D HH:MM 時点」）を常に出す。
     """
     title = "" if right_title is None else f" title='{html.escape(right_title, quote=True)}'"
-    data = "" if fetched is None else f" data-fetched='{html.escape(fetched, quote=True)}'"
-    fallback = (
-        ""
-        if fetched is None
-        else "<noscript><style>nav.topbar .right[data-fetched] { display: none; }</style>"
-        f"<span class='right stale'>{html.escape(fetched_text)}</span></noscript>"
-    )
     return (
         "<nav class='topbar' aria-label='画面の行き来'>"
         + _tab(PROGRESS_LABEL, progress, current=current == "progress")
         + _tab(RESULTS_LABEL, results, current=current == "results")
-        + f"<span class='right'{title}{data}>{html.escape(right)}</span>{fallback}</nav>"
+        + f"<span class='right'{title}>{html.escape(right)}</span></nav>"
     )
 
 
-# --- 研究の画面の保存先（D41 §6、仮置き 16。上の帯は 1 つの研究の画面を指す。実装 PR 6） --
-
-
-@dataclass(frozen=True, slots=True)
-class ScreenDirs:
-    """手元の画面と写しの画面のフォルダ。`is_store` は与えたフォルダが写しの画面のものか。"""
-
-    local: Path
-    store: Path
-    is_store: bool
-
-
-def screen_dirs(viewer_dir: Path) -> ScreenDirs | None:
-    """研究の画面のフォルダから、手元と写しの 2 つの研究の画面のファイルのフォルダを決める（名前の
-    形だけで決める）。
-
-    `<ルートディレクトリ>/runs/viewer_store/runs/viewer` なら写しの画面、
-    `<ルートディレクトリ>/runs/viewer` なら手元の画面。どちらの形でもなければ `None`（その
-    ページのフォルダを 1 つの研究の画面として扱う）。
-    """
-    parts = viewer_dir.parts
-    store = (*STORE_ROOT.parts, *VIEWER_DIR.parts)
-    if len(parts) >= len(store) and parts[-len(store) :] == store:
-        root = Path(*parts[: -len(store)])
-        return ScreenDirs(local=root / VIEWER_DIR, store=viewer_dir, is_store=True)
-    local = VIEWER_DIR.parts
-    if len(parts) >= len(local) and parts[-len(local) :] == local:
-        root = Path(*parts[: -len(local)])
-        return ScreenDirs(local=viewer_dir, store=root / STORE_ROOT / VIEWER_DIR, is_store=False)
-    return None
+# --- 研究の画面へのリンク（D41 §6） ---------------------------------------------------------
 
 
 def _href(target: Path, here: Path) -> str:
@@ -260,41 +166,22 @@ def _href(target: Path, here: Path) -> str:
 
 
 def progress_href(viewer_dir: Path, here: Path) -> str | None:
-    """進行状況の画面（手元の画面の隣）へのリンク。無ければ `None`。
+    """進行状況の画面（研究の画面の隣）へのリンク。無ければ `None`。
 
-    `viewer_dir` はページの属する研究の画面のフォルダ、`here` はページを書くフォルダ。保存先の形が
-    分からなければ `viewer_dir` の隣を見る（いまと同じ）。
+    `viewer_dir` は研究の画面のフォルダ、`here` はページを書くフォルダ。
     """
-    dirs = screen_dirs(viewer_dir)
-    page = (viewer_dir if dirs is None else dirs.local) / PROGRESS_PAGE
+    page = viewer_dir / PROGRESS_PAGE
     return _href(page, here) if page.is_file() else None
 
 
-def one_screen_dir(viewer_dir: Path) -> Path:
-    """上の帯の「戦略と結果」が指す 1 つの研究の画面のフォルダ（D41 §6、実装 PR 6）。
-
-    写しの側のページなら写しの画面（その画面を今作っていて、まだファイルが無くても）。手元の側の
-    ページなら、写しの画面があれば写しの画面、無ければ手元の画面。保存先の形が分からなければ
-    `viewer_dir` そのもの。
-    """
-    dirs = screen_dirs(viewer_dir)
-    if dirs is None:
-        return viewer_dir
-    if dirs.is_store or (dirs.store / SCREEN_PAGE).is_file():
-        return dirs.store
-    return dirs.local
-
-
 def results_href(viewer_dir: Path, here: Path, *, own_always: bool = False) -> str | None:
-    """上の帯の「戦略と結果」の行き先（1 つの研究の画面の `index.html`。D41 §6、D43 §3.1）。
+    """上の帯の「戦略と結果」の行き先（研究の画面の `index.html`。D41 §6、D43 §3.1）。
 
-    `viewer_dir` はページの属する研究の画面のフォルダ（進行状況の画面は手元の画面のフォルダ）、
-    `here` はページを書くフォルダ。行き先のファイルがあるときだけリンクにする（無ければ `None`）。
-    `own_always` が真で、ページが 1 つの研究の画面に属する（その画面の詳しい説明のページ）なら、
-    ファイルがまだ無くても張る（詳しい説明のページは研究の画面より先に作るため。いまと同じ）。
+    `viewer_dir` は研究の画面のフォルダ、`here` はページを書くフォルダ。行き先のファイルがある
+    ときだけリンクにする（無ければ `None`）。`own_always` が真なら、ファイルがまだ無くても張る
+    （詳しい説明のページは研究の画面より先に作るため）。
     """
-    one = one_screen_dir(viewer_dir)
-    page = one / SCREEN_PAGE
-    if page.is_file() or (own_always and one == viewer_dir):
+    page = viewer_dir / SCREEN_PAGE
+    if own_always or page.is_file():
         return _href(page, here)
     return None

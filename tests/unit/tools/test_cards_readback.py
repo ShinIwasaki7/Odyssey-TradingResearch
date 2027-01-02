@@ -754,9 +754,10 @@ def test_d1_d2_the_card_page_has_the_top_bar_and_no_back_links(tmp_path: Path) -
     assert (out / "../index.html").resolve() == (tmp_path / "runs/viewer/index.html").resolve()
 
 
-def test_card_page_links_to_the_progress_page_and_the_store_screen(tmp_path: Path) -> None:
-    """進行状況の画面があればリンクする。写しの画面があれば、手元の分のページの「戦略と結果」は
-    写しの画面を指す（1 つの研究の画面。D41 §6、D43 §3.1）。"""
+def test_card_page_links_to_the_progress_page_and_the_one_screen(tmp_path: Path) -> None:
+    """進行状況の画面があればリンクする。「戦略と結果」は研究の画面を指し、研究の
+    保存先の作業用の写しから作っていた画面が残っていても、そちらは指さない（D71 第7.12節の
+    181）。"""
     places = tmp_path / "research/hypotheses/queue"
     places.mkdir(parents=True)
     (places / "h-20261120-dual-ema.yaml").write_bytes(card_bytes(card_data(title="dual-ema")))
@@ -769,8 +770,7 @@ def test_card_page_links_to_the_progress_page_and_the_store_screen(tmp_path: Pat
     assert main(["--all", "--repo-root", str(tmp_path), "--runs-root", str(tmp_path)]) == 0
     page = (tmp_path / "runs/viewer/cards/h-20261120-dual-ema.html").read_text(encoding="utf-8")
     assert "<a class='tab' href='../progress.html'>進行状況</a>" in page
-    target = "../../viewer_store/runs/viewer/index.html"
-    assert f"<a class='tab' href='{target}' aria-current='page'>戦略と結果</a>" in page
+    assert "<a class='tab' href='../index.html' aria-current='page'>戦略と結果</a>" in page
 
 
 def test_input_errors_end_with_exit_code_2(tmp_path: Path) -> None:

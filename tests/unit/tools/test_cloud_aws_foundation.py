@@ -538,15 +538,6 @@ def test_runner_reads_only_cost_and_forecast_from_cost_explorer(
                 assert not any(a.startswith("ce:") for a in _actions(stmt)), name
 
 
-def test_cost_operations_match_the_viewer_guard() -> None:
-    """型板の 2 つの操作と、画面のツールが通す boto3 の操作の名前が同じ 2 つ（D43 §7.3.1）。"""
-    from tools.viewer.aws_bill import COST_OPERATIONS
-
-    snake = {re.sub(r"(?<!^)([A-Z])", r"_\1", a.split(":")[1]).lower()
-             for a in ("ce:GetCostAndUsage", "ce:GetCostForecast")}  # fmt: skip
-    assert snake == COST_OPERATIONS
-
-
 # --- 網と計算機 ---------------------------------------------------------------------------------
 
 

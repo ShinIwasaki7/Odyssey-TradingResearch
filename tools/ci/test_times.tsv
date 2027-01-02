@@ -361,8 +361,6 @@ tests/unit/tools/test_cloud_migration_inventory.py	0.151
 tests/unit/tools/test_cloud_migration_transfer.py	0.894
 tests/unit/tools/test_cloud_one_job.py	1.093
 tests/unit/tools/test_component_requests.py	12.813
-tests/unit/tools/test_d43_bill.py	15.671
-tests/unit/tools/test_d43_costs.py	16.617
 tests/unit/tools/test_d43_results.py	14.896
 tests/unit/tools/test_d43_screens.py	13.138
 tests/unit/tools/test_d45_baseline_definition.py	3.473

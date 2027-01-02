@@ -11,48 +11,28 @@
 
 1 回の処理（D41 §3.4）:
 
-1. 手元の画面の入力の指紋（仮置き 14・23）を計算する。前回の記録と違えば、読み戻し
+1. 研究の画面の入力の指紋（仮置き 14）を計算する。前回の記録と違えば、読み戻し
    （`tools.cards.readback --all`）→ 研究の画面（`tools.viewer.research_viewer`）の順で作り直す。
    作り直しが全部成功したときだけ指紋を書く（表 2-3）。研究の画面は一覧のページを
    `index.next.html` に、戦略のページを `strategies.next/` に書かせ、戦略のページ → 一覧のページの
    順に置き換える（D43 §5.1、仮置き 24。実装 PR 2）。指紋には Voyager Research Engine の状態の
    カードの区分（進行中・待ち・それ以外）も入る（D43 §5.3）。
-2. 写しの画面（D41 の仮置き 16・23、実装 PR 5）: 写しのルートディレクトリが設定に
-   無ければ何もしない。あれば写しの画面の入力の指紋（取ってきた時刻を含む）を計算し、前回の記録と
-   違えば、読み戻し（`--runs-root runs/viewer_store`）→ 研究の画面（`--runs-root
-   <写しのルートディレクトリ> --readback-root runs/viewer_store --out
-   runs/viewer_store/runs/viewer/index.html`）の順で作り直す。指紋の記録は
-   `runs/viewer/progress_fingerprint_store.json`。手元の画面と写しの画面は別々に判断し、片方の
-   失敗はもう片方を作り直させない。
-3. Voyager Research Engine の状態を読み、段の記録（`runs/viewer/progress_seen.json`。表 2-1）を
-   進め、進行状況の画面 `runs/viewer/progress.html` を書く（仮置き 9）。上の帯（D43 §3）の
-   「戦略と結果」は 1 つの研究の画面を指す（写しの画面があれば写しの画面、無ければ手元の画面。
-   手元の画面は上の帯に出さない。D41 §6、実装 PR 6）。
+2. Voyager Research Engine の状態を読み、段の記録（`runs/viewer/progress_seen.json`。表 2-1）を
+   進め、進行状況の画面 `runs/viewer/progress.html` を書く（仮置き 9）。
+
+AWS の費用の欄・カードごとの計算費用・AWS の起動と計算機の行・研究の保存先（S3）の作業用の写しから
+作る研究の画面は、D71 第3.11.5節の (2) で消した（2027-01-02。第7.12節）。計算の場所の表示
+（過去に AWS で実行したカード）は残す（D71 の仮決定 139）。
 
 画面の言葉（D43 §9、実装 PR 1。プログラムの名前は人間の決定 2026-12-29）: 研究の一巡を進める
 プログラムは「Voyager Research Engine」、その最後の 1 歩は「最後に動いた時刻」、「Mac の重い処理の
-枠」→「Mac で計算中」、「AWS の計算機」→「AWS で稼働中の計算機」、仮説カードキューは
+枠」→「Mac で計算中」、仮説カードキューは
 「待っているカード」、口 → 立案者（「岩﨑」「AI」）。カードは表示名
 （`英字の名前（通貨ペア）`。`tools.viewer.names`）で出し、正式な識別子はマウスを重ねたときの文
 （`title`）にだけ出す（D43 の仮置き 27）。取り出しの上限は値のある口だけ「始めたカード（岩﨑） 5 /
 上限 5 枚」と出す（仮置き 30）。止まりの理由は、言葉を決めた理由だけを言葉で出す（全体の停止の
 `HUMAN_PAUSE` →「人間が止めています」。2026-12-16 の人間の決定。ほかは識別子のまま）。言葉の
 直しは画面だけ（ログ・issue は変えない。仮置き 18）。
-
-計算の見込み（D43 §7.1・§7.2、仮置き 28・29、実装 PR 3）: 見出しの下に「今月（M 月）の AWS の
-費用」の欄を置き、箱「Voyager Research Engine の計算（いま）」に今月（UTC）の数え（`month_spend`
-の合計。月の上限の判定と同じ数え）と「/ 上限 $<月の上限>」と棒、内訳（使った分・実行中の仕事の
-残り・保存先）を出す。研究の保存先が設定に無いときは欄を出さない。動いているカードの行と
-最近終わったカードの表に、カードごとの計算費用（外の仕事の記録の使った分の合計。Mac で記録が
-無ければ「$0（Mac）」）を出す。
-
-実際の請求（D43 §7.1・§7.3、仮置き 33〜36、実装 PR 4）: 費用の欄の 3 つ目の箱の前に「実際の
-請求（M/D まで）」「月末の請求見込み」の 2 つの箱を置く。材料は請求の記録
-（`runs/viewer/aws_bill.json`）。
-1 回の処理の中で、進行状況の画面を書く前に `tools.viewer.aws_bill` が 1 日 1 回だけ AWS の Cost
-Explorer に問い合わせて記録を書き直す（研究の保存先が設定にあるときだけ。鍵は `compute.yaml` の
-`aws.profile`）。取得の失敗は記録とログに残すだけで、ほかの欄と Voyager Research Engine には
-何も起こさない。
 
 - 失敗は Voyager Research Engine に何も起こさない。失敗は `runs/viewer/progress.log` に残し、
   次の 5 分でやり直す。画面は書きかけの名前に書いてから置き換える（前回の画面を壊さない）。
@@ -80,18 +60,14 @@ from typing import Final
 from xml.sax.saxutils import escape
 
 from tools.ops.hypothesis_cards.repo import ToolFailure
-from tools.ops.research_runner.compute import PLACE_MAC, load_compute
 from tools.ops.research_runner.intake import mouth_of_card
 from tools.ops.research_runner.state import MAIN_CI_HALT, CardPhase, GlobalPhase
 from tools.ops.research_runner.texts import merge_hold_text, place_label
-from tools.viewer import aws_bill
-from tools.viewer.aws_bill import BillBox, CostSource
 from tools.viewer.names import StrategyName, card_strategy_name
 from tools.viewer.progress_data import (
     BANDS,
     STALE_AFTER,
     CardRow,
-    Costs,
     FingerprintError,
     Intake,
     Paths,
@@ -99,12 +75,10 @@ from tools.viewer.progress_data import (
     band_of,
     collect,
     fingerprint_local,
-    fingerprint_store,
     load_fingerprint,
     load_seen,
     save_fingerprint,
     save_seen,
-    store_root,
 )
 from tools.viewer.research_viewer import (
     STRATEGIES_DIR,
@@ -135,8 +109,9 @@ SYSTEM_PATH: Final = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")
 RUNNER_NAME: Final = "Voyager Research Engine"
 #: 止まりの理由の識別子を画面に出す言葉（D43 §9。`HUMAN_PAUSE` は 2026-12-16 の人間の決定 14、
 #: ほかは決定 16・17）。Voyager Research Engine の理由の表（`tools/ops/research_runner/reasons.py`
-#: の `REASONS`）の全部の識別子を持ち、言葉は各行の問いの文（D25 §4.7）と「起きたこと」（D25
-#: §4.6）に合わせて、なぜ止まったかを 1 文で言う（識別子を添えない）。表に無い理由は
+#: の `REASONS`）の識別子を、`CLOUD_BUDGET`（AWS の計算機の起動だけの止まり。画面に出さない。
+#: D71 第7.12節の 183）を除いて全部持ち、言葉は各行の問いの文（D25 §4.7）と「起きたこと」
+#: （D25 §4.6）に合わせて、なぜ止まったかを 1 文で言う（識別子を添えない）。表に無い理由は
 #: 識別子のまま出す（言葉を決めていない理由を推し量って言い換えない）。issue・ログの言葉は変えない
 #: （仮置き 18）。
 #: Voyager Research Engine の理由が増えたらテストが落ちる（`test_d43_screens.py`）。
@@ -163,8 +138,6 @@ _REASON_WORDS: Final = {
     # 範囲「カードと全体」「PR に合わせる」（両方の欄に出うる）。
     "LEDGER_CHECK_FAILED": "試行の台帳か実行記録の、コミットの前の検査に通りません",
     "MERGE_STALLED": "Voyager Research Engine の PR が、時間内に merge されていません",
-    # 範囲「AWS の起動」（「AWS の起動」の欄に出る）。
-    "CLOUD_BUDGET": "今月の AWS の費用の見込みが上限を超えるか、計算機を起こす権限が外されました",
     # 範囲「定型 PR の merge」（「merge」の欄に出る言葉と同じ。D33 第14.9節）。
     "MAIN_CI_FAILED": "main のテストが落ちた",
     # 範囲「段の起動」（「段の比較の起動」の欄に出る。D45 §22）。
@@ -207,10 +180,9 @@ _REASON_WORDS: Final = {
     ),
     "FINAL_VALIDATION_FAILED": "最終検証が終わりませんでした",
 }
-#: 作り直しに失敗したときの注意の文の、2 つの研究の画面の名前（D43 §9 の「戦略と結果」。ログの
+#: 作り直しに失敗したときの注意の文の、研究の画面の名前（D43 §9 の「戦略と結果」。ログの
 #: 言葉は変えない。仮置き 18）。
 _LOCAL_SCREEN: Final = "戦略と結果（手元）"
-_STORE_SCREEN: Final = "戦略と結果（研究の保存先の写し）"
 _GITHUB: Final = re.compile(r"github\.com[:/](?P<slug>[^/\s]+/[^/\s]+?)(?:\.git)?/?$")
 
 
@@ -268,7 +240,7 @@ def _rebuild_run(command: Sequence[str], cwd: Path) -> tuple[int, str]:
 
 def rebuild_commands(repo: Path, out_next: Path) -> list[list[str]]:
     """手元の画面の作り直しのコマンド（読み戻し → 研究の画面。D41 §3.4）。研究の画面の戦略の
-    ページは `strategies.next/` に書かせ、ここで置き換える（D43 の仮置き 24。`_rebuild`）。"""
+    ページは `strategies.next/` に書かせ、ここで置き換える（D43 の仮置き 24。`rebuild_local`）。"""
     return [
         [
             sys.executable,
@@ -286,43 +258,6 @@ def rebuild_commands(repo: Path, out_next: Path) -> list[list[str]]:
             "tools.viewer.research_viewer",
             "--runs-root",
             str(repo),
-            "--repo-root",
-            str(repo),
-            "--out",
-            str(out_next),
-            "--strategies-next",
-            str(out_next.parent / STRATEGIES_NEXT),
-        ],
-    ]
-
-
-def store_rebuild_commands(repo: Path, root: Path, out_next: Path) -> list[list[str]]:
-    """写しの画面の作り直しのコマンド（読み戻し → 研究の画面。D41 §3.4、仮置き 16）。
-
-    読み戻しは `runs/viewer_store` の下に書き（写しの中には書かない）、研究の画面は写しの
-    ルートディレクトリの版のディレクトリを読み、読み戻しの有無を `runs/viewer_store` の下で見る。
-    カードと台本はメインの worktree のもの（仮置き 21）。
-    """
-    out = Paths(repo).store_out
-    return [
-        [
-            sys.executable,
-            "-m",
-            "tools.cards.readback",
-            "--all",
-            "--runs-root",
-            str(out),
-            "--repo-root",
-            str(repo),
-        ],
-        [
-            sys.executable,
-            "-m",
-            "tools.viewer.research_viewer",
-            "--runs-root",
-            str(root),
-            "--readback-root",
-            str(out),
             "--repo-root",
             str(repo),
             "--out",
@@ -338,24 +273,19 @@ def store_rebuild_commands(repo: Path, root: Path, out_next: Path) -> list[list[
 _READBACK_WROTE: Final = frozenset({0, 1, 2})
 
 
-def _rebuild(
-    paths: Paths,
-    directory: Path,
-    commands: Callable[[Path], list[list[str]]],
-    rebuild: Rebuilder,
-    log: Callable[[str], None],
-    name: str,
-) -> bool:
-    """読み戻し → 研究の画面（`directory/index.html` と `directory/strategies/`）を作り直す。全部
-    成功したら真。一覧のページは書きかけの名前に、戦略のページは `strategies.next/` に書いてから、
-    戦略のページ → 一覧のページの順に置き換える（D43 の仮置き 24。消えた戦略のファイルを残さない）。
-    失敗したら書きかけを消し、前の画面を残す。置き換える前に、錠の中で、強制終了された研究の画面の
-    ツールの書きかけを消す（`sweep_leftovers`。D43 §5.1 の v0.13 の注記）。"""
+def rebuild_local(paths: Paths, rebuild: Rebuilder, log: Callable[[str], None]) -> bool:
+    """読み戻し → 研究の画面（`runs/viewer/index.html` と `runs/viewer/strategies/`）を作り直す。
+    全部成功したら真。一覧のページは書きかけの名前に、戦略のページは `strategies.next/` に書いて
+    から、戦略のページ → 一覧のページの順に置き換える（D43 の仮置き 24。消えた戦略のファイルを
+    残さない）。失敗したら書きかけを消し、前の画面を残す。置き換える前に、錠の中で、強制終了された
+    研究の画面のツールの書きかけを消す（`sweep_leftovers`。D43 §5.1 の v0.13 の注記）。"""
+    name = "研究の画面（手元）"
+    directory = paths.viewer
     out = directory / SCREEN_PAGE
     out_next = directory / "index.next.html"
     strategies_next = directory / STRATEGIES_NEXT
     directory.mkdir(parents=True, exist_ok=True)
-    readback, viewer = commands(out_next)
+    readback, viewer = rebuild_commands(paths.repo, out_next)
     code, output = rebuild(readback, paths.repo)
     if code not in _READBACK_WROTE:
         log(f"{name}の読み戻しの作り直しに失敗した（終了コード {code}）: {output[-500:]}")
@@ -373,30 +303,6 @@ def _rebuild(
             replace_dir(strategies_next, directory / STRATEGIES_DIR)
         os.replace(out_next, out)
     return True
-
-
-def rebuild_local(paths: Paths, rebuild: Rebuilder, log: Callable[[str], None]) -> bool:
-    """手元の画面の読み戻し → 研究の画面を作り直す。全部成功したら真。"""
-    return _rebuild(
-        paths,
-        paths.viewer,
-        lambda out_next: rebuild_commands(paths.repo, out_next),
-        rebuild,
-        log,
-        "研究の画面（手元）",
-    )
-
-
-def rebuild_store(paths: Paths, root: Path, rebuild: Rebuilder, log: Callable[[str], None]) -> bool:
-    """写しの画面の読み戻し → 研究の画面を作り直す（D41 の仮置き 16）。全部成功したら真。"""
-    return _rebuild(
-        paths,
-        paths.store_viewer,
-        lambda out_next: store_rebuild_commands(paths.repo, root, out_next),
-        rebuild,
-        log,
-        "研究の画面（研究の保存先）",
-    )
 
 
 # --- 画面 -----------------------------------------------------------------------
@@ -440,111 +346,16 @@ def _name(card_id: str, symbol: str | None) -> StrategyName:
     return card_strategy_name(card_id, symbol or None)
 
 
-def _who(row: CardRow, note: str = "", cost: str | None = None) -> str:
+def _who(row: CardRow, note: str = "") -> str:
     """カードの行の左の欄: 表示名（正式な識別子はマウスを重ねたときだけ。D43 の仮置き 27）と、
-    場所の印・版・立案者・計算費用（`cost`。D43 §7.2。`None` なら出さない）。"""
+    場所の印・版・立案者。"""
     name = _name(row.card_id, row.symbol)
     version = f"<span class='ver'>版 {row.version}</span>" if row.phase is not None else ""
-    spent = f"<span class='cost'>計算費用 {_e(cost)}</span>" if cost is not None else ""
     extra = f"<span class='note'>{_e(note)}</span>" if note else ""
     return (
         f"<div class='who'><div class='name' title='{_e(row.card_id)}'>{_e(name.label)}</div>"
         f"<div class='meta'>{_chip(row.place)}{version}"
-        f"<span>立案者 {_e(name.planner)}</span>{spent}{extra}</div></div>"
-    )
-
-
-# --- 計算の見込み（D43 §7.1 の 3 つ目の箱・§7.2、実装 PR 3） ----------------------------------
-
-
-def _dollars(value: float) -> str:
-    """ドルの額（小数 2 桁。`$1,234.50`）。"""
-    return f"${value:,.2f}"
-
-
-def _budget(value: float) -> str:
-    """月の上限（整数なら小数を付けない。見本の「上限 $50」）。"""
-    return f"${value:,.0f}" if value == int(value) else _dollars(value)
-
-
-def _card_cost(
-    costs: Costs | None, card_id: str, place: str | None, *, suffix: str = ""
-) -> str | None:
-    """カードごとの計算費用の文（仮置き 29）。
-
-    外の仕事の記録の使った分の合計を「$x.xx」で出す（`suffix` はドルの額の後ろに添える文。
-    動いているカードの行の「（見込み）」）。記録が 1 つも無く場所が Mac のカードは「$0（Mac）」。
-    数えられないときは「—」。材料が無い（`costs` が `None`）ときは出さない。
-    """
-    if costs is None:
-        return None
-    if costs.by_card is None:
-        return "—"
-    if card_id in costs.by_card:
-        return _dollars(costs.by_card[card_id]) + suffix
-    if place == PLACE_MAC:
-        return "$0（Mac）"
-    return _dollars(0.0) + suffix
-
-
-_TONE_CLASS: Final = {
-    aws_bill.TONE_PLAIN: "s",
-    aws_bill.TONE_RED: "s warn",
-    aws_bill.TONE_ORANGE: "s stale",
-}
-
-
-def _bill_box(box: BillBox) -> str:
-    """実際の請求の箱 1 つ（D43 §7.1 の表）。値が無ければ大きな数は「—」。"""
-    value = "—" if box.value is None else _dollars(box.value)
-    return (
-        f"<div class='box'><div class='k'>{_e(box.label)}</div><div class='v'>{_e(value)}</div>"
-        f"<div class='{_TONE_CLASS[box.tone]}'>{_e(box.note)}</div></div>"
-    )
-
-
-def _costs_html(costs: Costs | None, bill: aws_bill.BillView | None = None) -> str:
-    """「今月（M 月）の AWS の費用」の欄（D43 §7.1）。
-
-    箱の並びは見本どおり「実際の請求（M/D まで）」→「月末の請求見込み」→「Voyager
-    Research Engine の計算（いま）」。`bill` が `None`（材料を手で作ったとき）は 3 つ目の箱だけを
-    出す。研究の保存先が設定に無いとき（AWS を使わない設定）は欄ごと出さない（§7.2）。月は UTC の
-    月（仮置き 28）。
-    """
-    if costs is None or not costs.shown:
-        return ""
-    month = int(costs.month[5:7])
-    cap = (
-        f" <span class='cap'>/ 上限 {_e(_budget(costs.budget))}</span>"
-        if costs.budget is not None
-        else ""
-    )
-    if costs.spend is None:
-        reason = costs.problem or "記録を読めない"
-        body = (
-            f"<div class='v'>—{cap}</div><div class='s warn'>数えられません（{_e(reason)}）</div>"
-        )
-    else:
-        spend = costs.spend
-        bar = ""
-        if costs.budget is not None:
-            share = min(100, max(0, round(spend.total / costs.budget * 100)))
-            bar = (
-                f"<div class='bar' role='img' aria-label='上限の {share}%'>"
-                f"<span style='width: {share}%'></span></div>"
-            )
-        body = (
-            f"<div class='v'>{_e(_dollars(spend.total))}{cap}</div>{bar}"
-            "<div class='s'>稼働時間 × 単価。5 分ごとに更新</div>"
-            f"<div class='s parts'>使った分 {_e(_dollars(spend.used))}・"
-            f"実行中の仕事の残り {_e(_dollars(spend.reserved))}・"
-            f"保存先 {_e(_dollars(spend.storage))}</div>"
-        )
-    box = f"<div class='box'><div class='k'>{RUNNER_NAME} の計算（いま）</div>{body}</div>"
-    billed = "" if bill is None else _bill_box(bill.actual) + _bill_box(bill.forecast)
-    return (
-        f"<section class='costs'><h2>今月（{month} 月）の AWS の費用</h2>"
-        f"<div class='boxes'>{billed}{box}</div></section>"
+        f"<span>立案者 {_e(name.planner)}</span>{extra}</div></div>"
     )
 
 
@@ -577,17 +388,16 @@ def _line(row: CardRow) -> str:
     return f"<ol class='line {place}' aria-label='{_e(label)}'>{''.join(cells)}</ol>"
 
 
-def _running(row: CardRow, costs: Costs | None) -> str:
-    cost = _card_cost(costs, row.card_id, row.place, suffix="（見込み）")
+def _running(row: CardRow) -> str:
     if row.phase is None:
         return (
-            f"<article class='run'>{_who(row, cost=cost)}<div class='why'><b>状態を読めない</b>"
+            f"<article class='run'>{_who(row)}<div class='why'><b>状態を読めない</b>"
             "<span>次の 5 分で読み直す</span></div></article>"
         )
     note = ""
     if row.estimate_seconds:
         note = f"見積もり {_span(timedelta(seconds=row.estimate_seconds))}"
-    return f"<article class='run'>{_who(row, note, cost)}{_line(row)}</article>"
+    return f"<article class='run'>{_who(row, note)}{_line(row)}</article>"
 
 
 def _reasons_text(reasons: Sequence[str]) -> str:
@@ -631,12 +441,12 @@ def _intake_facts(intake: Sequence[Intake]) -> list[tuple[str, str, bool]]:
     return facts
 
 
-def _used_fact(name: str, used: int | None, limit: int, unit: str = "") -> tuple[str, str, bool]:
+def _used_fact(name: str, used: int | None, limit: int) -> tuple[str, str, bool]:
     """「使っている数 / 上限」の事実の欄。記録を読めず数えられない（`None`）なら、数を出さず赤で
-    そう出す（費用の箱と同じ言葉。D43 §7.2）。"""
+    そう出す。"""
     if used is None:
         return name, "数えられません（記録を読めない）", True
-    return name, f"{used} / {limit}{unit}", False
+    return name, f"{used} / {limit}", False
 
 
 def _header(snapshot: Snapshot, notes: Sequence[str]) -> str:
@@ -660,10 +470,6 @@ def _header(snapshot: Snapshot, notes: Sequence[str]) -> str:
         facts.append(("最後に動いた時刻", _clock(runner.last_step, now), False))
         if runner.stop_reasons:
             facts.append(("未解除の理由", _reasons_text(runner.stop_reasons), True))
-        if runner.aws_launch_reasons:
-            launch = _reasons_text(runner.aws_launch_reasons)
-            text = f"止まっている（{launch}）。Mac のカードは続く"
-            facts.append(("AWS の起動", text, True))
         if runner.stage_launch_reasons:
             text = f"止まっている（{_reasons_text(runner.stage_launch_reasons)}）。カードは進む"
             facts.append(("段の比較の起動", text, True))
@@ -675,15 +481,6 @@ def _header(snapshot: Snapshot, notes: Sequence[str]) -> str:
             )
             facts.append(("merge", text, runner.merge_hold == MAIN_CI_HALT))
         facts.append(_used_fact("Mac で計算中", runner.mac_slots_used, runner.mac_slots_max))
-        if runner.aws_machines_max is not None:
-            facts.append(
-                _used_fact(
-                    "AWS で稼働中の計算機",
-                    runner.aws_machines,
-                    runner.aws_machines_max,
-                    " 台",
-                )
-            )
         facts.extend(_intake_facts(runner.intake))
         if runner.settings_problem:
             facts.append(("設定", runner.settings_problem, True))
@@ -728,17 +525,13 @@ def _queue_html(snapshot: Snapshot) -> str:
 
 
 def _finished_html(snapshot: Snapshot) -> str:
-    """最近終わったカードの表（D43 §11.2 の P6）。計算費用（見込み）の列は計算の見込みの材料が
-    あるときだけ（D43 §7.2、仮置き 29。実装 PR 3）。"""
-    costs = snapshot.costs
+    """最近終わったカードの表（D43 §11.2 の P6）。"""
     if not snapshot.finished:
         body = "<p class='empty'>まだありません。</p>"
     else:
         rows = []
         for item in snapshot.finished:
             name = _name(item.card_id, item.symbol)
-            cost = _card_cost(costs, item.card_id, item.place)
-            cell = f"<td class='num'>{_e(cost)}</td>" if cost is not None else ""
             ended = (
                 "<br><span class='note'>事前スクリーニングで終えた</span>"
                 if item.screened_out
@@ -747,13 +540,12 @@ def _finished_html(snapshot: Snapshot) -> str:
             rows.append(
                 f"<tr><th scope='row' title='{_e(item.card_id)}'>{_e(name.label)}{ended}</th>"
                 f"<td>{_e(name.planner)}</td><td>{_e(place_label(item.place))}</td>"
-                f"<td>{_e(_clock(item.at, snapshot.now))}</td>{cell}</tr>"
+                f"<td>{_e(_clock(item.at, snapshot.now))}</td></tr>"
             )
-        head = "<th scope='col' class='num'>計算費用（見込み）</th>" if costs is not None else ""
         body = (
             "<div class='table-wrap'><table class='t'><thead><tr>"
             "<th scope='col'>戦略</th><th scope='col'>立案者</th><th scope='col'>計算の場所</th>"
-            f"<th scope='col'>終わった時刻</th>{head}</tr></thead>"
+            "<th scope='col'>終わった時刻</th></tr></thead>"
             f"<tbody>{''.join(rows)}</tbody></table></div>"
         )
     return f"<section><h2>最近終わったカード</h2>{body}</section>"
@@ -768,11 +560,10 @@ def render(
 ) -> str:
     """進行状況の画面の HTML（成績・判定の値を持たない材料だけから作る）。
 
-    上の帯（D43 §3）の「戦略と結果」は `results_href`（1 つの研究の画面。無ければ `None`。`tick`
-    が `style.results_href` で決める）。右端は「更新 HH:MM（5 分ごと）」。並びは見本
-    （`docs/design/D43_mockup/Main.dc.html`）の順: 見出し → 今月の AWS の費用（D43 §7.1。実際の
-    請求・月末の請求見込み・Voyager Research Engine の計算の 3 つの箱）→ いま動いているカード →
-    止まっているカード → 待っているカード → 最近終わったカード。
+    上の帯（D43 §3）の「戦略と結果」は `results_href`（研究の画面。無ければ `None`。`tick` が
+    `style.results_href` で決める）。右端は「更新 HH:MM（5 分ごと）」。並びは見本
+    （`docs/design/D43_mockup/Main.dc.html`）の順: 見出し → いま動いているカード → 止まっている
+    カード → 待っているカード → 最近終わったカード。
     """
     bar = top_bar(
         current="progress",
@@ -780,9 +571,9 @@ def render(
         results=results_href,
         right=f"更新 {_clock(snapshot.now, snapshot.now)}（5 分ごと）",
     )
-    sections = [_header(snapshot, notes), _costs_html(snapshot.costs, snapshot.bill)]
+    sections = [_header(snapshot, notes)]
     if snapshot.runner is not None or snapshot.running:
-        body = "".join(_running(row, snapshot.costs) for row in snapshot.running) or (
+        body = "".join(_running(row) for row in snapshot.running) or (
             "<p class='empty'>いま動いているカードはありません。</p>"
         )
         sections.append(
@@ -864,21 +655,6 @@ table.t th, table.t td { padding: 12px 14px; text-align: left;
 table.t thead th { color: var(--sub); font-weight: 600; font-size: 13px; }
 table.t tbody th { font-weight: 700; overflow-wrap: anywhere; }
 table.t tbody tr:last-child th, table.t tbody tr:last-child td { border-bottom: 0; }
-table.t th.num, table.t td.num { text-align: right; font-variant-numeric: tabular-nums; }
-section.costs h2 { margin-bottom: 12px; }
-.boxes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
-@media (max-width: 760px) { .boxes { grid-template-columns: minmax(0, 1fr); } }
-.box { background: var(--soft); border-radius: 6px; padding: 18px 20px; }
-.box .k { color: var(--sub); font-size: 14px; }
-.box .v { font-size: 32px; font-weight: 800; line-height: 1.3;
-  font-variant-numeric: tabular-nums; }
-.box .cap { font-size: 15px; font-weight: 600; color: var(--sub); }
-.box .bar { height: 6px; background: var(--rail); border-radius: 3px; margin-top: 6px; }
-.box .bar span { display: block; height: 6px; background: var(--ink); border-radius: 3px; }
-.box .s { color: var(--sub); font-size: 13px; margin-top: 6px; }
-.box .s.parts { margin-top: 2px; }
-.box .s.warn { color: var(--red); font-weight: 700; }
-.box .s.stale { color: var(--aws); font-weight: 700; }
 .empty { color: var(--sub); margin: 0; }
 footer { padding-block: 28px 0; font-size: 13px; color: var(--sub); }
 """
@@ -921,24 +697,14 @@ def _logger(paths: Paths, now: datetime) -> Callable[[str], None]:
     return log
 
 
-#: 請求の口を作る関数（プロファイルの名前 → 口。テストでは偽物に替える。D43 §7.3.1）。
-BillSourceFactory = Callable[[str | None], CostSource]
-
-
 def tick(
     repo: Path,
     *,
     now: datetime,
     git: Git,
     rebuild: Rebuilder,
-    bill: BillSourceFactory | None = None,
 ) -> int:
-    """5 分ごとの 1 回。進行状況の画面を書けたら 0。
-
-    手元の画面と写しの画面は、指紋の計算・作り直し・記録を別々に行う（仮置き 23）。片方が読めない・
-    失敗しても、もう片方の判断に効かない。`bill` が `None` なら AWS の請求を取ってこない（記録に
-    あるものだけを出す。テストの既定）。
-    """
+    """5 分ごとの 1 回。進行状況の画面を書けたら 0。"""
     paths = Paths(repo)
     log = _logger(paths, now)
     notes: list[str] = []
@@ -954,12 +720,6 @@ def tick(
                 log("研究の画面（手元）と読み戻しを作り直した")
             else:
                 notes.append(f"{_LOCAL_SCREEN}の作り直しに失敗した（次の 5 分でやり直す）")
-    notes.extend(_tick_store(paths, now, git, rebuild, log))
-    if bill is not None:
-        try:
-            _tick_bill(paths, now, bill, log)
-        except Exception as exc:  # noqa: BLE001  請求の失敗は進行状況の画面のほかの欄に効かせない
-            log(f"AWS の請求の 1 回分が失敗した: {type(exc).__name__}: {exc}")
     snapshot, book = collect(paths, now, load_seen(paths.seen))
     if book is not None:
         save_seen(paths.seen, book)
@@ -971,73 +731,6 @@ def tick(
     )
     _write_page(paths.page, page)
     return 0
-
-
-def _tick_store(
-    paths: Paths, now: datetime, git: Git, rebuild: Rebuilder, log: Callable[[str], None]
-) -> list[str]:
-    """写しの画面の 1 回分（表 2-3。写しの画面の指紋）。進行状況の画面に出す注意の文を返す。
-
-    写しのルートディレクトリが設定に無ければ何もしない（記録にも触れない）。
-    """
-    try:
-        root = store_root(paths.repo)
-        if root is None:
-            return []
-        current = fingerprint_store(paths.repo, root, git.head)
-    except FingerprintError as exc:
-        log(f"写しの画面の入力の指紋を計算できない（作り直さない）: {exc}")
-        return [f"{_STORE_SCREEN}を作り直せない（入力を読めない）"]
-    if load_fingerprint(paths.fingerprint_store) == current:
-        return []
-    if not rebuild_store(paths, root, rebuild, log):
-        return [f"{_STORE_SCREEN}の作り直しに失敗した（次の 5 分でやり直す）"]
-    save_fingerprint(paths.fingerprint_store, current, now)
-    log("研究の画面（研究の保存先）と読み戻しを作り直した")
-    return []
-
-
-def _tick_bill(
-    paths: Paths, now: datetime, source: BillSourceFactory, log: Callable[[str], None]
-) -> None:
-    """実際の請求の 1 回分（D43 §7.3.1、表 2-3）。呼ぶ時機に当たったときだけ問い合わせる。
-
-    研究の保存先が設定に無い（AWS を使わない）・設定が読めないときは問い合わせない（費用の欄も
-    出ない・鍵が分からない）。失敗は記録とログに残し、ほかの欄に効かせない。
-    """
-    try:
-        settings = load_compute(paths.compute)
-    except ToolFailure:
-        return
-    if settings.aws is None or settings.aws.research_bucket is None:
-        return
-    record = aws_bill.load_record(paths.bill)
-    if not aws_bill.due(record, now):
-        return
-    try:
-        new = aws_bill.fetch(record, source(settings.aws.profile), now)
-    except Exception as exc:  # noqa: BLE001  口を作れない誤りも「そのほか」として記録する
-        log(f"AWS の請求の口を作れない: {type(exc).__name__}")
-        new = aws_bill.fetch(record, _Broken(), now)
-    try:
-        aws_bill.save_record(paths.bill, new)
-    except OSError as exc:
-        log(f"AWS の請求の記録を書けない: {exc}")
-        return
-    if new.last_error is None:
-        log("AWS の請求を取ってきた")
-    else:
-        log(f"AWS の請求を取ってこられなかった（{new.last_error}。1 時間後にやり直す）")
-
-
-class _Broken:
-    """作れなかった口の代わり（どの問い合わせも「そのほか」の誤り）。"""
-
-    def actual(self, start: object, end: object) -> float:
-        raise aws_bill.BillFailure(aws_bill.ERROR_OTHER, "口を作れない")
-
-    def forecast(self, start: object, end: object) -> float | None:
-        raise aws_bill.BillFailure(aws_bill.ERROR_OTHER, "口を作れない")
 
 
 # --- launchd の定義 --------------------------------------------------------------
@@ -1122,13 +815,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     now = datetime.now(UTC)
     try:
-        return tick(
-            repo,
-            now=now,
-            git=Git(_run),
-            rebuild=_rebuild_run,
-            bill=aws_bill.CostExplorer.for_profile,
-        )
+        return tick(repo, now=now, git=Git(_run), rebuild=_rebuild_run)
     except Exception as exc:  # noqa: BLE001  失敗は記録に残して次の 5 分でやり直す
         # Voyager Research Engine には効かせない。
         _logger(Paths(repo), now)(f"進行状況の画面を書けなかった: {type(exc).__name__}: {exc}")

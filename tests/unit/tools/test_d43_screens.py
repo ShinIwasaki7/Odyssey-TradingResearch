@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from tools.ops.research_runner.reasons import REASONS
+from tools.ops.research_runner.reasons import REASONS, Scope
 from tools.viewer import demo_screens, names, progress_page, research_viewer, style
 from tools.viewer.names import (
     StrategyName,
@@ -137,13 +137,6 @@ def test_the_demo_writes_every_kind_of_page(demo: Path) -> None:
         "index.html",
         "progress.html",
         "strategies/c_a20261205_trend_reclaim_eurjpy.html",
-        "variants/bill_denied.html",
-        "variants/bill_missing.html",
-        "variants/bill_new_month.html",
-        "variants/bill_no_forecast.html",
-        "variants/bill_stopped.html",
-        "variants/bill_unreachable.html",
-        "variants/cost_unreadable.html",
         "variants/intake_capped.html",
         "variants/runner_missing.html",
         "variants/runner_paused.html",
@@ -152,7 +145,6 @@ def test_the_demo_writes_every_kind_of_page(demo: Path) -> None:
         "variants/figure_gave_up/h-20261212-range-breakout.html",
         "variants/runner_unreadable.html",
         "variants/results_fallback/index.html",
-        "variants/results_stale/index.html",
     } <= written
     # 戦略と結果（D43 §5。実装 PR 2）: 一覧 1 枚と、架空の 45 戦略の戦略のページ。
     assert len(list((demo / "strategies").glob("*.html"))) == 45
@@ -184,7 +176,9 @@ def test_p2_p7_the_progress_page_uses_the_new_words(demo: Path) -> None:
     running = "Voyager Research Engine は動いています"
     for word in (running, "最後に動いた時刻", "Mac で計算中", "0 / 2"):
         assert word in page
-    assert "AWS で稼働中の計算機</dt><dd>1 / 3 台" in page
+    # AWS の費用の欄・計算費用の列・計算機の行は消した（D71 第3.11.5節。空の欄も残さない）。
+    for word in ("費用", "AWS で稼働中", "AWS の起動", "class='box"):
+        assert word not in page, word
     for word in ("満杯", "実行器", "1 歩", "口", "取り出し", "この画面の更新", "待ち行列"):
         assert word not in page, word
     # 表示名と立案者。正式な識別子は title にだけ（仮置き 27）。
@@ -195,7 +189,7 @@ def test_p2_p7_the_progress_page_uses_the_new_words(demo: Path) -> None:
     # 最近終わったカードの表（戦略・立案者・計算の場所・終わった時刻）。通貨は done/ のカードから。
     assert (
         "<th scope='col'>戦略</th><th scope='col'>立案者</th><th scope='col'>計算の場所</th>"
-        "<th scope='col'>終わった時刻</th>"
+        "<th scope='col'>終わった時刻</th></tr></thead>"
     ) in page
     assert ">trend_reclaim（EURJPY）</th><td>AI</td><td>AWS</td>" in page
     assert ">dow_fib_sample（AUDUSD）</th><td>岩﨑</td><td>Mac</td>" in page
@@ -246,7 +240,9 @@ def test_every_runner_reason_has_screen_words_without_identifiers() -> None:
     設計書の番号・「実行器」を入れない。`HUMAN_PAUSE` は人間の決定 14 の言葉のまま。
     """
     words = progress_page._REASON_WORDS
-    assert set(words) == set(REASONS)
+    # AWS の計算機の起動だけの止まりは、画面に出さない（D71 第7.12節の 183）。
+    hidden = {name for name, reason in REASONS.items() if reason.scope is Scope.AWS_LAUNCH}
+    assert set(words) == set(REASONS) - hidden
     assert words["HUMAN_PAUSE"] == "人間が止めています"
     for identifier, word in words.items():
         assert word and not _IDENTIFIER_LIKE.search(word), (identifier, word)
@@ -264,14 +260,12 @@ def test_a_reason_without_words_is_shown_as_its_identifier() -> None:
 
 
 def test_p3_stop_reasons_are_shown_in_words_in_all_three_places(demo: Path) -> None:
-    """未解除の理由・AWS の起動・段の比較の起動・止まっているカードの行で、識別子でなく言葉を出す
+    """未解除の理由・段の比較の起動・止まっているカードの行で、識別子でなく言葉を出す
     （D43 §9 の決定 16・17）。"""
     page = _read(demo / "variants" / "runner_reasons.html")
     words = progress_page._REASON_WORDS
     stop = "／".join(words[item] for item in ("SAME_FAILURE_TWICE", "USAGE_LIMIT"))
     assert f"<dt>未解除の理由</dt><dd class=warn>{stop}</dd>" in page
-    launch = f"止まっている（{words['CLOUD_BUDGET']}）。Mac のカードは続く"
-    assert f"<dt>AWS の起動</dt><dd class=warn>{launch}</dd>" in page
     stages = f"止まっている（{words['STAGE_FAILED_TWICE']}）。カードは進む"
     assert f"<dt>段の比較の起動</dt><dd class=warn>{stages}</dd>" in page
     assert f"<div class='why'><b>{words['HUMAN_CARD_STOP']}</b>" in page
@@ -401,9 +395,7 @@ def test_p8_caps_use_plain_words_and_disappear_when_null(demo: Path) -> None:
     # 上限があるときは「自動で始まります」の文を出さない（待っているカードが無いときの文）。
     assert "自動で始まります" not in capped
     page = _read(demo / "progress.html")  # 上限が null（設定が無い）: 上限の行が無い
-    # （「上限」の字は計算の見込みの箱の「/ 上限 $50」にあるので、上限の行の文で確かめる。）
-    assert "始めたカード" not in page and "上限に達した" not in page
-    assert "上限で待っている" not in page and "上限 $50" in page
+    assert "始めたカード" not in page and "上限" not in page
 
 
 def test_the_auto_start_sentence_only_when_no_cap_is_known(tmp_path: Path) -> None:

@@ -28,7 +28,7 @@ import pytest
 from tests.unit.tools.test_d43_screens import _bar, _bar_shape
 from tools.cards import figures
 from tools.ops.research_runner.state import CardState, GlobalState, StateStore
-from tools.viewer import demo_screens, research_viewer, style
+from tools.viewer import demo_screens, research_viewer
 from tools.viewer.card_states import (
     OTHER,
     RUNNING,
@@ -448,76 +448,6 @@ def test_r13_the_fallback_note_and_rows(demo: Path) -> None:
     assert rows["c_h20261212_range_breakout_gbpjpy"] == "wait"  # queue/
     assert "c_a20261214_gap_fade_eurusd" not in rows  # 状態にだけあるカードは出せない
     assert "進行中かどうか" not in _read(demo / "index.html")
-
-
-# --- R15: 写しの古さ --------------------------------------------------------------------------
-
-_STALE_HARNESS = (
-    _DOM
-    + r"""
-const [scriptPath, fetched, nowMs, laterMs] = process.argv.slice(2);
-const right = new El("right");
-right.attrs["data-fetched"] = fetched;
-right.textContent = "作成 20:35";
-const document = {querySelector: () => right};
-const timers = [];
-const setInterval = (fn, ms) => timers.push([fn, ms]);
-Date.now = () => Number(nowMs);
-new Function("document", "setInterval", fs.readFileSync(scriptPath, "utf8"))(document, setInterval);
-const out = [{text: right.textContent, stale: right.classes.has("stale"), every: timers[0][1]}];
-Date.now = () => Number(laterMs);
-timers[0][0]();
-out.push({text: right.textContent, stale: right.classes.has("stale")});
-console.log(JSON.stringify(out));
-"""
-)
-
-
-@needs_node
-@pytest.mark.parametrize(
-    ("opened", "later", "first", "second"),
-    [
-        (timedelta(hours=2), timedelta(hours=2, minutes=5), True, True),
-        (timedelta(minutes=30), timedelta(minutes=58), False, False),
-        (timedelta(minutes=58), timedelta(hours=1, minutes=3), False, True),  # 開いたまま越えた
-    ],
-)
-def test_r15_the_stale_mark_uses_the_viewing_time(
-    demo: Path, tmp_path: Path, opened: timedelta, later: timedelta, first: bool, second: bool
-) -> None:
-    assert NODE is not None
-    page = _read(demo / "variants" / "results_stale" / "index.html")
-    fetched = re.search(r"data-fetched='([^']+)'", page)
-    assert fetched is not None
-    script = page.split("<script>", 2)[2].split("</script>", 1)[0]
-    assert (
-        script.strip()
-        == style.STALE_SCRIPT.removeprefix("<script>").removesuffix("</script>").strip()
-    )
-    (tmp_path / "stale.js").write_text(script, encoding="utf-8")
-    (tmp_path / "h.js").write_text(_STALE_HARNESS, encoding="utf-8")
-    base = datetime.fromisoformat(fetched[1])
-    args = [str(int((base + delta).timestamp() * 1000)) for delta in (opened, later)]
-    done = subprocess.run(
-        [NODE, str(tmp_path / "h.js"), str(tmp_path / "stale.js"), fetched[1], *args],
-        capture_output=True,
-        text=True,
-    )
-    assert done.returncode == 0, done.stderr
-    shown = json.loads(done.stdout)
-    assert shown[0]["every"] == 300_000  # 開いている間 5 分ごと
-    assert (shown[0]["stale"], shown[1]["stale"]) == (first, second)
-    for item in shown:
-        assert (
-            item["text"].startswith("データは ") if item["stale"] else item["text"] == "作成 20:35"
-        )
-    # スクリプトが動かないときは常に出す（noscript）。
-    # 右端の「作成」は隠し、橙の文だけを出す（右端に 2 つ並べない）。
-    hidden = "<noscript><style>nav.topbar .right[data-fetched] { display: none; }</style>"
-    assert re.search(
-        re.escape(hidden) + r"<span class='right stale'>データは \d+/\d+ \d\d:\d\d 時点", page
-    )
-    assert "data-fetched" not in _read(demo / "index.html")  # 手元の画面には無い
 
 
 # --- 1,000 件の人工の索引 ---------------------------------------------------------------------

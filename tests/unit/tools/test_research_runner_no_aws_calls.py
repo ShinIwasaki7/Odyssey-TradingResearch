@@ -4,7 +4,9 @@ Engine が、AWS と S3 を 1 回も呼ばないこと（D71 第4節の順 5）�
 D71 第2.2節の表が挙げる「全部のカードを Mac で実行しても残る呼び出し」を、1 つずつ 2 つの設定で
 動かす。リポジトリの設定（試行台帳の宣言は手元）では 0 回。AWS を使う形の設定では、同じ状態・同じ
 処理で、その行の呼び出し（サービス・操作・物の名前）が記録される。後の方は、偽物がその呼び出しを
-見落とさないことの検査で、表の全部の行を実際に動かす（コードを読んだだけの行は無い）。
+見落とさないことの検査で、残っている行を全部、実際に動かす（コードを読んだだけの行は無い）。
+表の「料金の取得」は、取得するコードを消したので（D71 第3.11.5節の (2)）、研究画面の 5 分ごとの
+処理を丸ごと動かし、どちらの設定でも 1 回も呼ばないことを見る。
 
 AWS は呼ばない: boto3 の session を、呼び出しを記録する偽物に替える。S3 の偽物は、手元のメモリの物で
 答える（途中で失敗して、後ろの呼び出しに届かないことが無いように）。EC2 と Cost Explorer は、
@@ -15,7 +17,8 @@ Voyager Research Engine の本物の 1 歩は実行しない。状態とカー�
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Callable
+import subprocess
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -41,7 +44,7 @@ from tools.ops.research_runner.ports import WorkerRequest
 from tools.ops.research_runner.runner import Runner, _Context
 from tools.ops.research_runner.state import CardState, GlobalState, StateStore
 from tools.ops.research_runner.workers import ClaudeWorkers
-from tools.viewer import aws_bill, progress_page
+from tools.viewer import progress_page
 from tools.viewer.progress_data import Paths as ViewerPaths
 
 pytestmark = pytest.mark.repo_inputs(
@@ -216,15 +219,6 @@ def _append(rig: Rig, runner: Runner, workers: ClaudeWorkers) -> None:
     assert wrote_here is (store.trial_ledger is None)
 
 
-def _bill(rig: Rig, runner: Runner, workers: ClaudeWorkers) -> None:
-    progress_page._tick_bill(
-        ViewerPaths(rig.world.repo),
-        rig.clock.now(),
-        aws_bill.CostExplorer.for_profile,
-        lambda line: None,
-    )
-
-
 def _ideator_input(rig: Rig, runner: Runner, workers: ClaudeWorkers) -> object:
     return workers._bundle_runs(WorkerRequest(role="ideator", attempt=1), None)
 
@@ -249,7 +243,6 @@ PARTS: dict[str, tuple[Part, Call]] = {
         lambda rig, runner, _: runner._cloud_strays(_context(rig)),
         ("ec2", "describe_instances", ""),
     ),
-    "料金の取得": (_bill, ("ce", "get_cost_and_usage", "")),
     "片づけ": (
         lambda rig, runner, _: runner._tidy(_context(rig)),
         ("s3", "list_objects_v2", f"runs/reproductions/{EXP[AWS]}/v1/"),
@@ -283,6 +276,30 @@ def test_the_same_call_is_seen_with_the_aws_setting(
     runner, workers = assembled_from_main(rig, monkeypatch)
     part(rig, runner, workers)
     assert expected in aws.calls
+
+
+@pytest.mark.parametrize("aws_setting", [False, True])
+def test_the_progress_page_never_reaches_aws(rig: Rig, aws: FakeAws, aws_setting: bool) -> None:
+    """研究画面の 5 分ごとの処理（前は 1 日 1 回、料金を取得していた）は、AWS を使う形の設定が
+    残っていても、1 回も呼ばない（取得するコードが無い）。"""
+    if aws_setting:
+        _declare(rig, _aws_compute(rig), S3_LEDGER)
+    else:
+        _declare(rig, SHIPPED, LOCAL_LEDGER)
+
+    def git(command: Sequence[str]) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(list(command), 0, "a" * 40 + "\n", "")
+
+    def rebuild(command: Sequence[str], cwd: Path) -> tuple[int, str]:
+        if "--out" in command:
+            Path(command[command.index("--out") + 1]).write_text("page", encoding="utf-8")
+        return 0, ""
+
+    repo = rig.world.repo
+    now = rig.clock.now()
+    assert progress_page.tick(repo, now=now, git=progress_page.Git(git), rebuild=rebuild) == 0
+    assert ViewerPaths(repo).page.is_file() and ViewerPaths(repo).fingerprint_local.is_file()
+    assert aws.calls == []
 
 
 def test_the_two_listings_of_the_version_records_are_seen_with_the_aws_setting(
