@@ -195,7 +195,12 @@ def _commands(args: argparse.Namespace) -> int:
         print(f"\n消す物は残っていない。判定: {_TOOL} remaining --folder {folder}")
         return EXIT_OK
     print("\n■ 始める条件")
-    print("- 【ツールが見た】数えた時刻に、AWS の計算機が 0 台。実行した人と口座も見た")
+    print("- 【ツールが見た】数えた時刻に、AWS の計算機が 0 台")
+    print("- 【ツールが見た】残すはずの、封印の取得用の利用者が、同じ出力に見えること")
+    if counted.of("stack", STACK):
+        print("- 【ツールが見た】実行した人が、型板の AdminPrincipalArn の管理者と同じこと")
+    else:
+        print("- 【ツールは見ていない】スタックが無いので、実行した人を、管理者と比べていない")
     for condition in _HUMAN_CONDITIONS:
         print(f"- 【人間が見る。ツールは確かめていない】{condition}")
     if not args.human_checked:

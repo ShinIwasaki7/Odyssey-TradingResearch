@@ -10,7 +10,7 @@ import json
 import re
 import shlex
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 from typing import Any, Final
@@ -271,6 +271,24 @@ def _principal(arn: str) -> str:
     return f"arn:aws:iam::{role[1]}:role/{role[2]}" if role else arn
 
 
+def _hide_account(folder: Path, one: Found) -> Found:
+    """画面に出す名前から、口座の番号を伏せる（一覧と比べる `name` は変えない）。
+
+    名乗りから口座の番号が分かればその番号を、分からなければ 12 桁の数字を全部伏せる。ARN の中の
+    番号は、いつも伏せる。命令に使う識別子（鍵・ディスク）は変えない。
+    """
+    if one.kind in {"access-key", "volume"}:
+        return one
+    try:
+        caller = re.match(r"arn:[^:]*:[^:]*:[^:]*:(\d{12}):", _text(_read(folder, _CALLER)))
+    except _Unreadable:
+        caller = None
+    shown = re.sub(r"(arn:[^:]*:[^:]*:[^:]*:)\d{12}", r"\1<口座の番号>", one.ident)
+    account = caller[1] if caller else r"\d{12}"
+    shown = re.sub(rf"(?<!\d){account}(?!\d)", "<口座の番号>", shown)
+    return replace(one, ident=shown)
+
+
 def _wrong_caller(folder: Path, found: list[Found], *, users: bool, stacks: bool) -> list[str]:
     """ARN は口座の番号を含むので、文に入れない。"""
     wrong: list[str] = []
@@ -354,4 +372,5 @@ def load(folder: Path, before: Path | None = None) -> Counted:
         item["Name"] == STACK and item["Status"] == "DELETE_FAILED"
         for item in _items(folder, _LISTS["stack"][0])
     )
-    return Counted(tuple(found), unreadable, tuple(wrong), failed, known is not None)
+    shown = tuple(_hide_account(folder, one) for one in found)
+    return Counted(shown, unreadable, tuple(wrong), failed, known is not None)

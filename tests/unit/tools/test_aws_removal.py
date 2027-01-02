@@ -313,6 +313,45 @@ def test_a_thing_the_human_decided_to_keep_does_not_stop(
     assert "cf-templates-x" not in "".join(_aws_lines(out))
 
 
+@pytest.mark.parametrize("caller", [ADMIN, ""])
+def test_the_account_number_is_not_shown(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], caller: str
+) -> None:
+    """物理 ID の ARN にも、名前の中にもある口座の番号を伏せる。取得用の見分けは変わらない。"""
+    outputs = _before()
+    arn = "arn:aws:iam::000000000000:policy/"
+    outputs["stack_resources"] += [
+        {"Name": "Other", "Id": f"{arn}other"},
+        {"Name": "RunnerPolicy", "Id": f"{arn}odyssey-mt5-probe-operator-policy"},
+    ]
+    outputs["buckets"].append("logs-000000000000-x")
+    folder = _save(tmp_path / "before", outputs)
+    if not caller:
+        (folder / "caller.json").write_text("", encoding="utf-8")
+    keep = ("--seen", "bucket:logs-<口座の番号>-x")
+    for run in (_commands, _remaining):
+        for more in ((), keep):
+            assert run(folder, *more) == 1
+            out = capsys.readouterr().out
+            assert "000000000000" not in out
+            hidden = "arn:aws:iam::<口座の番号>:policy/"
+            assert f"stack-resource:Other（{hidden}other）" in out
+            assert f"stack-resource:RunnerPolicy（{hidden}odyssey-mt5-probe-operator-" in out
+            assert ("一覧に無い物: bucket:logs-<口座の番号>-x" in out) is not bool(more)
+
+
+@pytest.mark.parametrize("stack", [True, False])
+def test_the_caller_is_said_to_be_checked_only_with_the_stack(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], stack: bool
+) -> None:
+    outputs = _before() if stack else PROBE_OUTPUTS | {"buckets": ["odyssey-ledger-bucket"]}
+    assert _commands(_save(tmp_path / "before", outputs)) == 0
+    out = capsys.readouterr().out
+    assert "【ツールが見た】残すはずの、封印の取得用の利用者が" in out
+    assert ("【ツールが見た】実行した人が" in out) is stack
+    assert ("実行した人を、管理者と比べていない" in out) is not stack
+
+
 def test_a_failed_stack_deletion_is_not_repeated(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

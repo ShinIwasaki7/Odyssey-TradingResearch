@@ -42,7 +42,11 @@ class Step:
 
 
 def orphans(counted: Counted) -> tuple[str, ...]:
-    """スタックが無いのに残っている、型板の物。個別に消す命令は、設計に無いので出さない。"""
+    """スタックが無いのに残っている、スタックの削除でしか消えない物（ロールなど）。
+
+    個別に消す命令が順番にある物（バケット・鍵・ディスク・Voyager Research Engine 用の利用者と、
+    その権限）は、スタックが無くても、その命令で消すので入れない。計算機は、別に止める。
+    """
     if counted.of("stack", STACK):
         return ()
     alone = {"instance", "volume", "access-key", "bucket", "user-permission"}
