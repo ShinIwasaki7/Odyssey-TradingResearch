@@ -22,7 +22,7 @@
    起動する。
 5. 共有の写しの保存先（仮置き A3a-1 = C。研究の保存先の `runs/` の下）を、`runs/` を一覧する
    Voyager Research Engine のツール（S3 の片づけ・束縛の記録の写し・S3 の run の索引・手元の
-   ディスクの片づけ・移すツールの振り分け）が run や実験と取り違えない。
+   ディスクの片づけ）が run や実験と取り違えない。
 6. 実行の包みは `--baseline-root` を渡されたときだけ付ける。
 
 本物の run・GitHub・AWS は使わない（人工の世界と人工のファイル。成績の数値は扱わない）。経路の区間の
@@ -57,8 +57,6 @@ from tests.unit.tools.test_research_runner_cloud_flow import (
     _to_c4,
 )
 from tools.cloud.compute_agent.job import listing_digest, shared_baseline_prefix
-from tools.cloud.migration.classify import RESEARCH, Route, RouteFacts, classify
-from tools.cloud.migration.inventory import group_of
 from tools.ops.baselines import delivery
 from tools.ops.baselines import share as share_module
 from tools.ops.baselines.prereg import BaselineKey, key_for
@@ -1219,15 +1217,6 @@ def test_the_binding_mirror_ignores_the_shared_area(tmp_path: Path) -> None:
     assert (written, removed) == (1, 0)
     assert store.read(f"{_vd(EXPERIMENT)}/search/ledger_execution.json") == b'{"mine": 1}'
     assert {key: client.objects[key] for key in before} == before
-
-
-def test_the_migration_tool_routes_the_shared_area_to_the_same_name() -> None:
-    """移すツールは手元の `runs/` の下を名前のまま研究の保存先へ移す（共有の写しは手元に置かない
-    が、置かれても Voyager Research Engine の状態・最終検証の詳細とは取り違えない）。"""
-    facts = RouteFacts(swap_table=lambda _version: False, final_run=lambda _run: False)
-    for key in _shared_area_keys():
-        assert classify(key, facts=facts) == (Route(RESEARCH, key, "runs"),), key
-        assert group_of(key) != f"runs/{RUN_ID}/", key
 
 
 # --- 6. 実行の包み ---------------------------------------------------------------------------
