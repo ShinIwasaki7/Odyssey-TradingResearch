@@ -56,4 +56,4 @@
 | [0050](0050-heavy-compute-and-stores-on-aws.md) | 重い計算と研究の置き場と試行台帳の正本を AWS に置く。計算の環境は固定し、変えるのはカードの切れ目（ADR-0013 の置き場に AWS の行を足す。ADR-0037 に注記を足す。提案。番号は merge の時点で確定） | D37（PR #317）の D37-12（第0.1節の 19）・第13節、決定記録の PR #320 の要決定への回答 |
 | [0051](0051-research-on-one-mac-revising-adr-0050.md) | 研究の計算と記録を 1 台の Mac に置く。AWS の計算機と S3 を研究の流れから外す（ADR-0050 の第1・2・3・5・7項を改め、第4項の 1・2 を引き継ぐ。ADR-0013・ADR-0037 に注記を足す。AWS の資源とコードを消す時期は ADR-0052 で改める。提案。番号は merge の時点で確定） | D71 の D71-1〜D71-9（人間の答え 2027-01-01） |
 | [0052](0052-remove-research-aws-before-resume-revising-adr-0051.md) | 研究用の AWS の資源・コード・設計文書を、新しい Mac で再開する前に消す（ADR-0051 の片づけの時期を改める。封印の取得用は残す。提案。番号は merge の時点で確定） | D71 の 130〜141（人間の答え 2027-01-02） |
-| [0053](0053-compaction-keeps-what-cannot-be-refetched.md) | コンテキストを圧縮するときは、取り直せない物を原文のまま残し、取り直せる物は場所だけ残す（`CLAUDE.md` の「Compact Instructions」の節。提案。番号は merge の時点で確定） | PR #736 の 1（人間の答え 2027-01-02） |
+| [0053](0053-compaction-keeps-what-cannot-be-refetched.md) | コンテキストを圧縮するときは、取り直せない物を原文のまま残し、取り直せる物は場所だけ残す（`CLAUDE.md` の「Compact Instructions」の節。提案。番号は merge の時点で確定） | PR #736 の 1・6・8（人間の答え 2027-01-02） |
