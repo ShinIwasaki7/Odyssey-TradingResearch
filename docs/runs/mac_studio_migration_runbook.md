@@ -60,6 +60,12 @@
 
    下ろす先は `~/odyssey_ledger_return/`。同じ名前のファイルがあると、出た命令は止まる（上書きしない）。下ろし直すときは、`--folder <別のフォルダ>` を付けて命令を出し直し、順 3・順 4 のパスも、そのフォルダに読み替える。
 
+   **出た命令の全部を、試行台帳の宣言の PR（順 4 の 3）を merge する前に、ファイルに残す**。merge した後は、`ledger_return commands` が「もう手元のファイルになっている」と出して終了コード 2 で止まり、書き込みを元に戻す命令（出力の最後の「■ 元に戻すとき」）を出せなくなるためである。次の命令は、同じ名前のファイルがあれば、上書きせずに止まる（`--folder` を付けて出し直したときは、`commands` の後ろに同じ `--folder` を付け、保存先もそのフォルダに変える）:
+
+   ```
+   out=$(uv run python -m tools.ops.ledger_return commands) && mkdir -p ~/odyssey_ledger_return && (set -C; printf '%s\n' "$out" > ~/odyssey_ledger_return/commands.txt)
+   ```
+
 ### 順 2: 照合して、`data/` と `runs/` に戻す【Claude】
 
 ```
@@ -105,7 +111,7 @@ uv run python -m tools.ops.ledger_return compare --s3-file ~/odyssey_ledger_retu
 
 ### 順 4: 書き込みを止めて、宣言を切り替える【人間】
 
-1. 順 1 の 3 で出した命令の **■ 2（書き込みを止める。管理者の AWS CloudShell）→ ■ 3（止まったことを確かめる。`AccessDenied` と出れば止まっている）→ ■ 4（下ろし直す）** を、順に実行する。■ 2 の最後に出る時刻を控える。
+1. 順 1 の 3 で出した命令の **■ 2（書き込みを止める。管理者の AWS CloudShell）→ ■ 3（止まったことを確かめる。`AccessDenied` と出れば止まっている）→ ■ 4（下ろし直す）** を、順に実行する。■ 2 の最後に出る時刻を控える。始める前に、命令を残したファイル（順 1 の 3 の `commands.txt`）があることを見る。無ければ、ここで残す（命令を出せるのは、3 の merge の前だけ）。
 2. もう一度確かめる【Claude】:
 
    ```
@@ -134,7 +140,7 @@ uv run python -m tools.ops.ledger_return compare --s3-file ~/odyssey_ledger_retu
      uv run python -m tools.ops.ledger_return commands --folder ~/odyssey_ledger_return_2
      ```
 
-     ファイルは `~/odyssey_ledger_return_2/trial_ledger_1.jsonl` にできる。
+     ファイルは `~/odyssey_ledger_return_2/trial_ledger_1.jsonl` にできる。この命令の出し直しも、試行台帳の宣言の PR を merge する前だけできる。
   3. 2 回目のファイルを基準にして、もう一度確かめる【Claude】:
 
      ```

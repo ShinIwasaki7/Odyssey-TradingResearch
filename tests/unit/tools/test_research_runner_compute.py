@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 import yaml
 
+from odyssey_fx.app.config.trial_ledger_store import TRIAL_LEDGER_STORE_PATH
 from odyssey_fx.evaluation.adapters import s3_trial_ledger
 from tests.fixtures.compute_setting import AWS_COMPUTE
 from tools.ops.hypothesis_cards.repo import DirView, ToolFailure
@@ -28,6 +29,10 @@ from tools.ops.research_runner.runner import Paths
 REPO = Path(__file__).resolve().parents[3]
 #: AWS を使う形の設定（D40 の実装 PR 5 の形）。
 AWS_SETTING: dict[str, Any] = yaml.safe_load(AWS_COMPUTE)
+#: 台帳の保存先を S3 とする人工の宣言（実の宣言は手元のファイル。D71 §3.2）。
+S3_LEDGER = (
+    "schema_version: 1\nstore: s3\ns3:\n  bucket: odyssey-ledger\n  profile: odyssey-runner\n"
+)
 #: S3 のバケットの名前の形（3〜63 字の小文字・数字・`-`。`compute.py` の検査と同じ形）。
 BUCKET_NAME = re.compile(r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]")
 #: AWS を使う形の設定の、研究の保存先の名前と、作業用の写しのルートディレクトリを展開した道。
@@ -186,8 +191,9 @@ def test_the_cloud_ports_are_built_only_with_a_research_bucket(
     assert stores is not None and stores.remote is not None and cloud is not None
     PlaceStore(paths.cloud_dir).fix("h-a", "aws", "2026-12-06T00:00:00Z")
     assert stores.is_remote("h-a") and not stores.is_remote("h-b")
-    # 台帳の宣言は S3（D37 §5.4.5 の手順 4）。読む口を作るだけでは AWS の client を作らない
-    # （client を作る関数を「呼ばれたら失敗する偽物」に差し替えて確かめる）。
+    # 実の台帳の宣言は手元のファイル（D71 §3.2）なので、S3 の正本を読む口は無い。宣言が S3 の
+    # ときも、読む口を作るだけでは AWS の client を作らない（client を作る関数を「呼ばれたら
+    # 失敗する偽物」に差し替えて確かめる）。
     made: list[str | None] = []
 
     def no_aws_client(*, profile: str | None) -> object:
@@ -195,9 +201,13 @@ def test_the_cloud_ports_are_built_only_with_a_research_bucket(
         raise AssertionError("台帳を読む口を作るだけで AWS の client を作った")
 
     monkeypatch.setattr(s3_trial_ledger, "s3_client", no_aws_client)
-    source = ledger_source(REPO)
+    assert ledger_source(REPO) is None and made == []
+    declared = tmp_path / TRIAL_LEDGER_STORE_PATH
+    declared.parent.mkdir(parents=True)
+    declared.write_text(S3_LEDGER, encoding="utf-8")
+    source = ledger_source(tmp_path)
     assert isinstance(source, S3LedgerSource)
-    assert source.bucket == "odyssey-ledger-bucket" and made == []
+    assert source.bucket == "odyssey-ledger" and made == []
     # 最初に使うときに、宣言のプロファイルで作る。
     with pytest.raises(AssertionError):
         source.client_factory()
@@ -211,12 +221,9 @@ def test_the_settings_follow_origin_main_not_the_exec_worktree(tmp_path: Path) -
     (origin / COMPUTE_PATH).write_text(
         yaml.safe_dump(_with(place="aws", research_bucket="odyssey-research")), encoding="utf-8"
     )
-    ledger = origin / "configs" / "ledger" / "trial_ledger_store.yaml"
+    ledger = origin / TRIAL_LEDGER_STORE_PATH
     ledger.parent.mkdir(parents=True)
-    ledger.write_text(
-        "schema_version: 1\nstore: s3\ns3:\n  bucket: odyssey-ledger\n  profile: odyssey-runner\n",
-        encoding="utf-8",
-    )
+    ledger.write_text(S3_LEDGER, encoding="utf-8")
     stale = tmp_path / "exec"  # 実行用の worktree（設定の PR の前のまま。ファイルが無い）
     settings, source = origin_settings(lambda: DirView(origin), stale)
     assert settings.place == "aws" and settings.research_bucket == "odyssey-research"
@@ -226,9 +233,15 @@ def test_the_settings_follow_origin_main_not_the_exec_worktree(tmp_path: Path) -
         raise ToolFailure("origin/main を読めない")
 
     settings, source = origin_settings(broken, REPO)
-    # 読めなければ実行用の worktree（ここではリポジトリ）から（実の宣言は S3。D37 §5.4.5 の手順 4）
+    # 読めなければ実行用の worktree（ここではリポジトリ）から（実の宣言は手元。D71 §3.2）
     assert settings == load_compute(REPO / COMPUTE_PATH)
-    assert isinstance(source, S3LedgerSource) and source.bucket == "odyssey-ledger-bucket"
+    assert source is None
+    # 実行用の worktree の宣言が S3 なら、その S3（ファイルを読んでいることを確かめる）。
+    worktree = tmp_path / "exec-s3"
+    (worktree / TRIAL_LEDGER_STORE_PATH).parent.mkdir(parents=True)
+    (worktree / TRIAL_LEDGER_STORE_PATH).write_text(S3_LEDGER, encoding="utf-8")
+    _, source = origin_settings(broken, worktree)
+    assert isinstance(source, S3LedgerSource) and source.bucket == "odyssey-ledger"
 
 
 # --- place: auto（D40 §3.2、D40 の仮置き 3。実装 PR 1） -------------------------------------

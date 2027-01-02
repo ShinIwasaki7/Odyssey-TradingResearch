@@ -1,22 +1,18 @@
 # 試行台帳の保存先の宣言（D37 §5.4、仮置き 41・42・63）。人間が PR の merge で変える。
 #
-# いまの宣言: store: s3（台帳の保存先の 1 つの物 trial_ledger.jsonl に書く）。
-#   バケットとプロファイルの名前は D37 §5.4.5.1 の L1・L2。
+# いまの宣言: store: local（手元のファイルに書く。人間の決定 D71-2 = A。D71 §3.2）。
+#   正本は、Voyager Research Engine の実行用の worktree（ブランチ runner/exec）の
+#   research/trial_ledger.jsonl。git のチェックアウトでは、ほかの worktree からは行を書く前に
+#   断る（D71 §7.6）。
 #
-# store: local  手元のファイル research/trial_ledger.jsonl に書く。s3 は null。
-# store: s3     台帳の保存先（S3。版の保持あり）の 1 つの物 trial_ledger.jsonl に書く。
-#               この間、experiment run は手元のファイルを読みも書きもしない（仮置き 41）。
-#               s3:
-#                 bucket: <台帳の保存先のバケットの名前>
-#                 profile: <名乗りのプロファイルの名前>   # null なら既定の名乗りの順
+# store: local  手元のファイル research/trial_ledger.jsonl に書く。s3 は null
+#               （項目ごと消す・値を書くのは、どちらも設定の誤り）。
+# store: s3     台帳の保存先（S3）の 1 つの物 trial_ledger.jsonl に書く（D71 の切り替えの前の形）。
 #
-# local から s3 への切り替えは D37 §5.4.5 の手順で行う。この宣言を s3 にする PR の merge は、
-# 探索の実行が Mac にも AWS にも 0 本で Voyager Research Engine が止まっているときに、main の台帳と同じバイトを
-# 台帳の保存先に置いて照合した後（D37 §5.4.5 の手順 3 の後）だけ。先に merge すると、
-# 台帳の保存先に物が無いため探索の追記が失敗する（READ_FAILED）。
-# s3 から local へ戻す手順は無い（鎖が 2 本に分かれる危険。D37 §5.4.5.1 の L6・§15）。
+# s3 から local への切り替えは、D71 §3.2 の手順で行う。この宣言を local にする PR の merge は、
+# 台帳の保存先への書き込みを止め、S3 の最新・origin/main・実行用の worktree の 3 つの台帳が
+# 同じバイト列だと確かめた後だけ。
+# 手元に行を書いた後は、s3 に戻さない（台帳の鎖が 2 本に分かれる。D71 §5.1）。
 schema_version: 1
-store: s3
-s3:
-  bucket: odyssey-ledger-bucket
-  profile: odyssey-runner
+store: local
+s3: null
