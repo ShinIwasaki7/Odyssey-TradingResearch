@@ -31,6 +31,7 @@ import pytest
 from odyssey_fx.app import composition, stage_run
 from odyssey_fx.app.config import ConfigError
 from odyssey_fx.app.config.strategy_file import load_strategy_file
+from odyssey_fx.app.config.trial_ledger_store import TRIAL_LEDGER_STORE_PATH
 from odyssey_fx.app.stage_run import StageRequest, StageRunOutcome, run_stage
 from odyssey_fx.common.canonical import digest
 from odyssey_fx.common.errors import KernelValueError
@@ -68,9 +69,12 @@ from odyssey_fx.evaluation.domain.status import EvaluationStatus
 from odyssey_fx.evaluation.domain.variant import VARIANTS, Variant
 from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
 from odyssey_fx.strategy.declarations.digest import strategy_ref_for
+from tests.fixtures.evaluation import fake_s3
 from tests.fixtures.evaluation.search_experiments import write_search_experiment
+from tests.fixtures.git_origin import git, isolate_git
 from tests.fixtures.mt5 import guard_scenes as scenes
 from tests.fixtures.mt5.market import TIMEFRAME_DEFS
+from tools.ops.hypothesis_cards import run_stage as run_stage_tool
 
 FIRST: Final = StageRow(0)
 _ALWAYS: Final = """
@@ -425,6 +429,132 @@ def test_nothing_runs_without_the_mark_of_the_ledger_switch(card: _Card) -> None
         )
     assert card.entries() == already and card.files() == before
     assert not (card.directory / "stages").exists()
+
+
+@pytest.fixture
+def executing(card: _Card, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    """実行用の worktree（宣言は手元。台帳は、段の worktree より新しい正本）。`card.repo` は、台帳の
+    古い段の worktree になる。"""
+    isolate_git(monkeypatch, tmp_path / "home")
+    root = tmp_path / "runner-exec"
+    declared = root / TRIAL_LEDGER_STORE_PATH
+    declared.parent.mkdir(parents=True)
+    declared.write_text("schema_version: 1\nstore: local\ns3: null\n", encoding="utf-8")
+    (root / "research").mkdir()
+    git(root, "init", "-q")
+    git(root, "checkout", "-q", "-b", "runner/exec")
+    git(
+        root,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@x.invalid",
+        "commit",
+        "-qm",
+        "x",
+        "--allow-empty",
+    )
+    git(card.repo, "init", "-q")
+    git(card.repo, "checkout", "-q", "-b", "stage")
+    yield root
+    shutil.rmtree(card.repo / ".git")
+
+
+def test_a_stage_writes_its_lines_to_the_given_ledger_only(card: _Card, executing: Path) -> None:
+    """D71 §7.6: 台帳と宣言だけを渡した場所から読み書きし、段の worktree の台帳は変えない。"""
+    ledger = executing / "research/trial_ledger.jsonl"
+    before = card.workspace.ledger.read_bytes()
+    ledger.write_bytes(before)
+    # 2 回目は、正本にだけある行（1 回目の終わりの行）も読んで比べる（決定 B2-1）。
+    for count, request in enumerate((card.rerun(), card.request(compare_with_rerun=True)), start=1):
+        found = run_stage(
+            request,
+            artifacts_root=card.out,
+            snapshots_root=card.repo / "data/snapshots",
+            repo_root=card.repo,
+            ledger_switched=True,
+            ledger_root=executing,
+        )
+        assert isinstance(found, StageRunOutcome), found
+        assert card.workspace.ledger.read_bytes() == before
+        assert ledger.read_bytes().startswith(before)
+        contents = read_trial_ledger_file(ledger)
+        assert isinstance(contents, TrialLedgerContents)
+        assert len(contents.lines) == len(card.entries()) + 2 * count
+        assert [line.entry.event for line in contents.lines[-2:]] == [
+            TrialLedgerEvent.STARTED,
+            TrialLedgerEvent.FINISHED,
+        ]
+
+
+def test_a_stage_without_the_place_of_the_ledger_writes_nothing(
+    card: _Card, executing: Path
+) -> None:
+    before, files = card.workspace.ledger.read_bytes(), card.files()
+    with pytest.raises(ConfigError, match="正本でない"):
+        card.run(card.request())
+    assert card.workspace.ledger.read_bytes() == before and card.files() == files
+    assert not (card.directory / "stages").exists()
+
+
+@pytest.fixture
+def closed_s3(card: _Card, monkeypatch: pytest.MonkeyPatch) -> Iterator[fake_s3.FakeS3Client]:
+    """切り替えの前のコミットの段の worktree（宣言は S3）と、書き込みを止めた S3 の偽物。"""
+    client = fake_s3.FakeS3Client(fake_s3.FakeLedgerObject(card.workspace.ledger.read_bytes()))
+    client.put_faults = [fake_s3.client_error("AccessDenied", 403, "PutObject")]
+    monkeypatch.setattr(composition, "s3_client", lambda *, profile: client)
+    declared = card.repo / TRIAL_LEDGER_STORE_PATH
+    declared.parent.mkdir(parents=True, exist_ok=True)
+    declared.write_text(
+        f"schema_version: 1\nstore: s3\ns3:\n  bucket: {fake_s3.BUCKET}\n  profile: null\n",
+        encoding="utf-8",
+    )
+    yield client
+    declared.unlink()
+
+
+def test_an_old_stage_worktree_without_the_place_writes_nothing_but_asks_the_closed_s3(
+    card: _Card,
+    executing: Path,
+    closed_s3: fake_s3.FakeS3Client,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """D71 §7.6 の限界: 段の worktree の宣言が S3 のままなら、正本の検査は当たらず、S3 へ書きに
+    行く。書き込みを止めてあれば、段を始めずに終了コード 2 で終わる。"""
+    before = card.workspace.ledger.read_bytes()
+    monkeypatch.setattr(run_stage_tool, "_request", lambda *_: card.request())
+    code = run_stage_tool.run_card_stage(
+        card.repo,
+        "h-20270102-x",
+        None,
+        artifacts_root=card.out,
+        snapshots_root=card.repo / "data/snapshots",
+        swap_tables_root=None,
+        ledger_switched=True,
+    )
+    assert code == 2
+    assert "put_object" in [name for name, _ in closed_s3.calls]
+    assert len(closed_s3.target.versions) == 1 and card.workspace.ledger.read_bytes() == before
+    assert not (card.directory / "stages").exists()
+
+
+def test_the_given_place_wins_over_the_s3_declaration_of_an_old_stage_worktree(
+    card: _Card, executing: Path, closed_s3: fake_s3.FakeS3Client
+) -> None:
+    """場所を渡せば、宣言もそこから読むので、S3 には触らない。"""
+    ledger = executing / "research/trial_ledger.jsonl"
+    ledger.write_bytes(card.workspace.ledger.read_bytes())
+    lines = len(ledger.read_bytes().splitlines())
+    found = run_stage(
+        card.request(),
+        artifacts_root=card.out,
+        snapshots_root=card.repo / "data/snapshots",
+        repo_root=card.repo,
+        ledger_switched=True,
+        ledger_root=executing,
+    )
+    assert isinstance(found, StageRunOutcome), found
+    assert closed_s3.calls == [] and len(ledger.read_bytes().splitlines()) == lines + 2
 
 
 def test_a_card_that_cannot_be_rebuilt_is_refused(

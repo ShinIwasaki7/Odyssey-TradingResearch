@@ -1,7 +1,8 @@
 """後から当てるツールの入口（決定 D46-N12）。
 
 終了コード: 0 = 最後まで進んだ（当てられないカードがあっても 0）、1 = 途中で
-止めた（Voyager Research Engine の状態を読めない・別の起動が動いている・書けない・台帳を読めない）、
+止めた（Voyager Research Engine の状態を読めない・別の起動が動いている・書けない・台帳を読めない・
+試行台帳の行を正本に書ける状態でない）、
 2 = 使い方の誤り、130 = 人が止めた。
 """
 
@@ -21,7 +22,13 @@ from typing import Final
 from tools.ops.research_runner.adapters import LocalSystem, SystemClock
 from tools.ops.research_runner.state import format_time
 from tools.ops.screening_backfill.cards import BACKFILL_DIR
-from tools.ops.screening_backfill.execute import COMMAND, Machine, RunnerUnreadable, run_all
+from tools.ops.screening_backfill.execute import (
+    COMMAND,
+    LedgerNotReady,
+    Machine,
+    RunnerUnreadable,
+    run_all,
+)
 from tools.ops.screening_backfill.table import LineError, build_table, parse_lines
 
 __all__ = ["main"]
@@ -82,6 +89,8 @@ def _run(repo: Path, snapshots: Path, machine: Machine, retry_failed: bool) -> i
         return _fail("止めた: 同じツールがもう動いている", 1)
     except RunnerUnreadable as exc:
         return _fail(f"止めた: {exc}（主の作業場所から動かす。済んだ分は残っている）", 1)
+    except LedgerNotReady as exc:
+        return _fail(f"止めた: {exc}。済んだ分は残っている", 1)
     except OSError as exc:
         return _fail(f"止めた: 読み書きできない（{exc.strerror}）。済んだ分は残っている", 1)
     except KeyboardInterrupt:

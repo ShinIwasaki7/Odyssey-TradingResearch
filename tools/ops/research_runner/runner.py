@@ -422,6 +422,7 @@ from tools.ops.research_runner.stage_runs import (
     read_output,
     result_file,
     stage_rows,
+    takes_ledger_root,
 )
 from tools.ops.research_runner.state import (
     BASELINE_STATE_PREFIX,
@@ -4428,7 +4429,7 @@ class Runner:
         self, ctx: _Context, origin: Origin, checked: str | None
     ) -> str | None:
         """最初の版のコミットで段を実行できない理由（できるなら `None`。仮決定 12）。`checked` は、
-        もう要約値まで確かめたコミット（台帳の版だけは、途中で切り替わりうるので毎回確かめる）。"""
+        もう要約値まで確かめたコミット（台帳の版と保存先は、途中で切り替わりうるので毎回確かめる）。"""
         git = self.ports.git
         if origin.dirty:
             return "最初の版の記録に、未コミットの変更があった印がある"
@@ -4437,6 +4438,8 @@ class Runner:
         try:
             if not self._reads_ledger(ctx, origin.commit):
                 return "最初の版のコミットが、今の試行台帳を読める段のコマンドを含まない"
+            if self.ports.ledger is None and not takes_ledger_root(git.snapshot(origin.commit)):
+                return "最初の版のコミットの段のコマンドが、台帳の場所を渡す引数を知らない"
         except CommitMissing:
             return "最初の版のコミットが手元の履歴に無い"
         if origin.commit == checked:
@@ -4454,8 +4457,10 @@ class Runner:
         """段の行を台帳に書いてよいか（よければ `None`）。1 つでも違うか、調べられなければ理由を返す
         （起動せずに待つ）。
 
-        1. 台帳の保存先が S3 で（段のコマンドが書いた行を 1 歩ごとに写せる）、送っていない台帳の
-           行が無い（S3 の正本・実行用の worktree・main が同じ）。
+        1. 送っていない台帳の行が無い。台帳の保存先が S3 なら、S3 の正本・実行用の worktree・main が
+           同じ（段のコマンドが書いた行は 1 歩ごとに写す）。手元なら、正本は実行用の worktree の
+           台帳なので、それと main が同じで、実行用の worktree の宣言も main と同じ手元（段の
+           コマンドは、実行用の worktree の宣言と台帳を読み書きする。D71 §7.6）。
         2. main の台帳に、段の終わりの行がもうある（最初の本物の段は手で実行する。D45 §20.6.3。
            カードの行の実行し直しの行と、始めの行だけの段は数えない）。
         3. 実行用の worktree と main が、台帳の版を切り替えたコミットの全部（`_reads_ledger`）を
@@ -4463,8 +4468,8 @@ class Runner:
         4. 実行中の計算（Mac と AWS の全部）のコミットが、どれも同じ物を含む。
         """
         try:
-            if self.ports.ledger is None:
-                return "試行台帳の保存先が S3 でない"
+            if self.ports.ledger is None and not self._local_ledger_declared(ctx):
+                return "実行用の worktree の試行台帳の宣言が、main と同じ手元でない"
             unsent = self._unsent_ledger(ctx, card)
             if unsent is not None:
                 return unsent
@@ -4483,6 +4488,25 @@ class Runner:
         except ToolFailure as exc:
             return f"台帳の版を確かめられない: {exc}"
         return None
+
+    def _local_ledger_declared(self, ctx: _Context) -> bool:
+        """実行用の worktree の試行台帳の宣言が、main と同じバイトで、手元を指すか（段の起動は
+        実行用の worktree の早送りを通らないので、古い宣言が残りうる）。"""
+        from odyssey_fx.app.config import ConfigError
+        from odyssey_fx.app.config.trial_ledger_store import (
+            TRIAL_LEDGER_STORE_PATH,
+            TrialLedgerStoreKind,
+            load_trial_ledger_store,
+        )
+
+        declared = self._exec_file(TRIAL_LEDGER_STORE_PATH.as_posix())
+        if declared is None or declared != self._view(ctx).read(TRIAL_LEDGER_STORE_PATH.as_posix()):
+            return False
+        try:
+            found = load_trial_ledger_store(self.paths.exec_worktree)
+        except ConfigError as exc:
+            raise ToolFailure(str(exc)) from exc
+        return found.kind is TrialLedgerStoreKind.LOCAL
 
     def _unsent_ledger(self, ctx: _Context, card: CardState) -> str | None:
         """main に入っていない台帳の行があるか（無ければ `None`）。送る PR が無ければ頼む。"""
@@ -4597,8 +4621,14 @@ class Runner:
             self.stage_store.save(record)
             ctx.notes.append(f"{card.card_id}: 段 {number} の worktree を用意できない: {exc}")
             return
+        # 台帳の保存先が手元なら、段の worktree でなく、正本（実行用の worktree）の台帳に書かせる。
+        ledger_root = str(self.paths.exec_worktree) if self.ports.ledger is None else None
         command = run_stage_command(
-            card.card_id, number, snapshots=str(self.paths.snapshots), out=str(self.paths.repo)
+            card.card_id,
+            number,
+            snapshots=str(self.paths.snapshots),
+            out=str(self.paths.repo),
+            ledger_root=ledger_root,
         )
         estimate = stage_estimate_seconds(
             executed_variants(self.paths.version_dir(card.experiment, 1))
@@ -4623,6 +4653,7 @@ class Runner:
                 **self._disk_marks(card, _STAGE),
             },
             ledger_checked=True,
+            ledger_root=ledger_root,
         )
         if _STAGE in card.procs:
             self.events.add(ctx.now, "stage_started", card=card.card_id, stage=number)
@@ -7052,16 +7083,20 @@ class Runner:
         cwd: Path,
         marks: Mapping[str, Any] | None = None,
         ledger_checked: bool = False,
+        ledger_root: str | None = None,
     ) -> None:
         """`marks` は起動の印に一緒に書く照合の材料（起動の前に保存する）。`ledger_checked` は、
-        台帳の版の機械の検査に通ったこと（段の起動だけ。D45 §22）。起動した worktree のコミットも
+        台帳の版の機械の検査に通ったこと、`ledger_root` は、コマンドに付いていなければならない台帳の
+        場所（どちらも段の起動だけ。D45 §22、D71 §7.6）。起動した worktree のコミットも
         印に残す（段の起動の前に、実行中の計算のプログラムが台帳の段の行を読めるかを確かめるため）。
 
         起動の前に、コマンドが許可の一覧（`commands`）にあるかを確かめる。無ければ起動せず、
         当たったカードを添えて全体の停止（`COST_RISK`。D25 §4.6）。予約は呼び出し側が外して
         いても、止まりが外れた後の照らし合わせ（`_reconcile`）で戻る。
         """
-        unlisted = unlisted_command(command, self.ports.odyssey, ledger_checked=ledger_checked)
+        unlisted = unlisted_command(
+            command, self.ports.odyssey, ledger_checked=ledger_checked, ledger_root=ledger_root
+        )
         if unlisted is not None:
             self._stop_global(ctx, "COST_RISK", f"{name}: {unlisted}", card=card.card_id)
             return

@@ -35,6 +35,7 @@ import yaml
 
 from tools.ops.hypothesis_cards.generate import prereg_note_path
 from tools.ops.hypothesis_cards.repo import RepoView, ToolFailure
+from tools.ops.research_runner.commands import LEDGER_ROOT
 from tools.ops.research_runner.ledger_rows import STAGE_KIND, STAGE_PREFIX
 from tools.ops.research_runner.state import write_json
 
@@ -66,6 +67,7 @@ __all__ = [
     "read_output",
     "result_file",
     "stage_rows",
+    "takes_ledger_root",
 ]
 
 #: 段の自動の起動の設定。
@@ -132,6 +134,15 @@ def ledger_version(view: RepoView) -> int:
     if not found:
         raise ToolFailure(f"{_LEDGER_SOURCE} から試行台帳の行の形の版を読めない")
     return max(int(value) for value in found)
+
+
+_STAGE_COMMAND_SOURCE: Final = "tools/ops/hypothesis_cards/cli.py"
+
+
+def takes_ledger_root(view: RepoView) -> bool:
+    """`view` の時点の段のコマンドが、台帳の場所を渡す引数を知っているか（ソースの文字列で見る。
+    D71 §7.6 の 110）。"""
+    return f'"{LEDGER_ROOT}"'.encode() in (view.read(_STAGE_COMMAND_SOURCE) or b"")
 
 
 # --- 設定と段の一覧 ------------------------------------------------------------------------

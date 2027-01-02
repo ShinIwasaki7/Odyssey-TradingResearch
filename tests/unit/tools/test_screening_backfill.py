@@ -58,6 +58,7 @@ plan = (here / "plan.txt").read_text().split()
 step = plan[min(count, len(plan) - 1)]
 with calls.open("a") as log:
     log.write(step + "\\n")
+(here / "args.json").write_text(json.dumps(args))
 if step == "fail":
     sys.exit(3)
 if step == "hang":
@@ -74,6 +75,10 @@ data["launch_id"] = value("--launch-id")
 (out / "screening.json").write_text(json.dumps(data))
 print("前さばきの時間: 120.0 秒、最大メモリ: 2048 MiB", file=sys.stderr)
 """
+
+
+S3: Final = "schema_version: 1\nstore: s3\ns3:\n  bucket: ledger-test\n  profile: null\n"
+LOCAL: Final = "schema_version: 1\nstore: local\ns3: null\n"
 
 
 @pytest.fixture(scope="module")
@@ -122,9 +127,22 @@ class Bench:
         self.memory = 64 * GIB
         self.disk = 500 * GIB
         self.on_nap: Callable[[], None] = lambda: None
+        self.declare(self.root, S3)
         self.state([])
         self.prices()
         self.ledger([])
+
+    @staticmethod
+    def declare(root: Path, text: str) -> None:
+        """試行台帳の宣言（リポジトリの今の値によらない）。"""
+        path = root / "configs" / "ledger" / "trial_ledger_store.yaml"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def given(self, name: str) -> Path:
+        """最後に起動したコマンドに渡した引数。"""
+        args = json.loads((self.fake / "args.json").read_text(encoding="utf-8"))
+        return Path(args[args.index(name) + 1])
 
     def plan(self, *steps: str) -> None:
         (self.fake / "plan.txt").write_text(" ".join(steps), encoding="utf-8")
@@ -224,6 +242,74 @@ def test_a_finished_card_is_screened_once_outside_its_version(bench: Bench) -> N
     assert bench.run() == 0
     assert bench.calls == ["ok"]
     assert any("飛ばす" in text for text in bench.said)
+
+
+# --- 試行台帳の正本の場所（D71 §7.6） ------------------------------------------------------
+
+
+@pytest.fixture
+def executing(bench: Bench) -> Path:
+    """宣言が手元のときの、正本を持つ実行用の worktree。"""
+    root = bench.root / ".claude" / "worktrees" / "runner-exec"
+    shutil.copytree(bench.root, root, ignore=shutil.ignore_patterns(".claude", "runs"))
+    for place in (bench.root, root):
+        bench.declare(place, LOCAL)
+        (place / "uv.lock").write_text("same", encoding="utf-8")
+    return root
+
+
+@pytest.mark.parametrize("other", ["s3", "local", "unreadable", "lock", "no_worktree"])
+def test_an_s3_ledger_never_looks_at_the_executing_worktree(
+    bench: Bench, executing: Path, other: str
+) -> None:
+    """宣言が S3 の間は、実行用の worktree がどんな形でも、今までと同じに動く。"""
+    bench.declare(bench.root, S3)
+    bench.declare(executing, {"local": LOCAL, "unreadable": "store: ["}.get(other, S3))
+    if other == "lock":
+        (executing / "uv.lock").write_text("other", encoding="utf-8")
+    elif other == "no_worktree":
+        shutil.rmtree(executing)
+    assert bench.run() == 0
+    assert bench.calls == ["ok"] and bench.given("--repo-root") == bench.root
+    assert bench.root / "configs" in bench.given("--experiment").parents
+
+
+def test_a_local_ledger_is_the_one_of_the_executing_worktree(bench: Bench, executing: Path) -> None:
+    """設定と台帳は実行用の worktree、結果の保存先は今までどおり。"""
+    assert bench.run() == 0
+    assert bench.calls == ["ok"] and bench.given("--repo-root") == executing
+    assert executing in bench.given("--experiment").parents
+    assert bench.place in bench.given("--out").parents and (bench.place / "record.json").is_file()
+    assert not (executing / "runs").exists()
+
+
+@pytest.mark.parametrize("broken", ["no_worktree", "stale_exec", "lock", "text"])
+def test_nothing_runs_when_the_lines_would_not_reach_the_original(
+    bench: Bench, executing: Path, broken: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    if broken == "no_worktree":
+        shutil.rmtree(executing)
+    elif broken == "stale_exec":
+        bench.declare(executing, S3)
+    elif broken == "lock":
+        (executing / "uv.lock").write_text("other", encoding="utf-8")
+    else:
+        bench.declare(executing, "store: [")
+    assert bench.run() == 1
+    error = capsys.readouterr().err
+    assert error.startswith("止めた: ") and error.count("\n") == 1
+    assert bench.calls == [] and not (bench.place / "record.json").exists()
+
+
+def test_the_place_is_checked_again_after_waiting(bench: Bench, executing: Path) -> None:
+    bench.memory = 0
+
+    def change() -> None:
+        bench.memory = 64 * GIB
+        (executing / "uv.lock").write_text("other", encoding="utf-8")
+
+    bench.on_nap = change
+    assert bench.run() == 1 and bench.calls == []
 
 
 def test_a_failure_is_retried_once_and_then_counted(bench: Bench) -> None:

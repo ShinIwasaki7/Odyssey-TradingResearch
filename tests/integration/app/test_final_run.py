@@ -127,7 +127,7 @@ from tests.fixtures.final_validation import (
     write_fixation,
     write_review,
 )
-from tests.fixtures.git_origin import isolate_git, publish_repo
+from tests.fixtures.git_origin import git, isolate_git, publish_repo
 from tests.fixtures.strategy.strategy_b import HOURLY_SERIES
 from tests.fixtures.synthetic import market
 from tests.fixtures.synthetic import snapshots as synthetic
@@ -1243,6 +1243,8 @@ def test_a_search_runs_while_the_disk_image_is_closed(env: _Env, tmp_path: Path)
     argv += ["--out", str(root / "again"), "--repo-root", str(repo)]
     with pytest.MonkeyPatch.context() as patch:
         isolate_git(patch, root / "githome")
+        # 探索の行を書けるのは、実行用の worktree のブランチだけ（D71 §7.6 の 109）。
+        git(repo, "checkout", "-q", "-b", "runner/exec")
         assert main(argv) == 0
     again = root / "again/runs/experiments/final_case/v1"
     assert ExperimentCandidates(repo).read(again, 2).combined is SearchVerdict.MEETS_STANDARD

@@ -15,7 +15,9 @@ D25 §4.6 の表: 「実行器が起動するコマンドは許可の一覧（�
   許す（D45 §21.1 の 1 = A、§22）: 段 1 つを実行する `run-stage <カード> --stage <番号>` と、表を
   作る `write-stage-table <カード>`。引数の並びまで一致したときだけ通し、`--card-rerun` と、同じ
   ツールのほかの命令は断る。`run-stage` に付ける `--ledger-switched`（試行台帳の版の切り替えの手順を
-  踏んだ印）は、台帳の版の機械の検査に通った起動（`ledger_checked`）だけに許す。
+  踏んだ印）は、台帳の版の機械の検査に通った起動（`ledger_checked`）だけに許す。試行台帳の保存先が
+  手元の間は、最後に `--ledger-root <実行用の worktree>` が付く（D71 §7.6）。付くか付かないかも、
+  渡す場所も、起動する側が言った `ledger_root` と一致したときだけ通す。
 - 中身は読まない（コマンドの形だけを見る）。費用を発生させない・外に問い合わせない。
 """
 
@@ -29,6 +31,7 @@ __all__ = [
     "ALLOWED_EXPERIMENT_COMMANDS",
     "ALLOWED_PROGRAMS",
     "CARD_TOOL",
+    "LEDGER_ROOT",
     "PYTHON",
     "run_stage_command",
     "stage_table_command",
@@ -46,12 +49,17 @@ PYTHON: Final = ("uv", "run", "--frozen", "python")
 CARD_TOOL: Final = ("-m", "tools.ops.hypothesis_cards")
 #: 台帳の版の切り替えの手順を踏んだ印（D45 §20.6.3）。
 _LEDGER_SWITCHED: Final = "--ledger-switched"
+#: 試行台帳の宣言と台帳だけを読み書きする場所を渡す引数（D71 §7.6）。
+LEDGER_ROOT: Final = "--ledger-root"
 _CARD_ID: Final = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
 _UNAVAILABLE: Final = re.compile(r"[0-2]=[A-Z_]+")
 
 
-def run_stage_command(card_id: str, number: int, *, snapshots: str, out: str) -> list[str]:
-    """段 1 つを実行する固定の形（段の worktree のルートディレクトリで実行する）。"""
+def run_stage_command(
+    card_id: str, number: int, *, snapshots: str, out: str, ledger_root: str | None = None
+) -> list[str]:
+    """段 1 つを実行する固定の形（段の worktree のルートディレクトリで実行する）。`ledger_root` は
+    試行台帳の保存先が手元のときの実行用の worktree。S3 のときは `None`（引数を付けない）。"""
     return [
         *PYTHON,
         *CARD_TOOL,
@@ -64,7 +72,12 @@ def run_stage_command(card_id: str, number: int, *, snapshots: str, out: str) ->
         "--out",
         out,
         _LEDGER_SWITCHED,
+        *_ledger_root_part(ledger_root),
     ]
+
+
+def _ledger_root_part(ledger_root: str | None) -> list[str]:
+    return [] if ledger_root is None else [LEDGER_ROOT, ledger_root]
 
 
 def stage_table_command(card_id: str, *, out: str, unavailable: Sequence[str]) -> list[str]:
@@ -73,9 +86,9 @@ def stage_table_command(card_id: str, *, out: str, unavailable: Sequence[str]) -
     return [*PYTHON, *CARD_TOOL, "write-stage-table", card_id, "--out", out, *declared]
 
 
-def _is_run_stage(rest: Sequence[str]) -> bool:
+def _is_run_stage(rest: Sequence[str], ledger_root: str | None) -> bool:
     return (
-        len(rest) == 9
+        len(rest) >= 9
         and rest[0] == "run-stage"
         and _CARD_ID.fullmatch(rest[1]) is not None
         and rest[2] == "--stage"
@@ -84,6 +97,7 @@ def _is_run_stage(rest: Sequence[str]) -> bool:
         and rest[6] == "--out"
         and not any(value.startswith("-") for value in (rest[5], rest[7]))
         and rest[8] == _LEDGER_SWITCHED
+        and list(rest[9:]) == _ledger_root_part(ledger_root)
     )
 
 
@@ -101,30 +115,40 @@ def _is_stage_table(rest: Sequence[str]) -> bool:
     )
 
 
-def _unlisted_card_tool(rest: Sequence[str], *, ledger_checked: bool) -> str | None:
+def _unlisted_card_tool(
+    rest: Sequence[str], *, ledger_checked: bool, ledger_root: str | None
+) -> str | None:
     """仮説カードのツールの命令（`rest` は命令の名前から後ろ）。"""
-    if _is_stage_table(rest) or (_is_run_stage(rest) and ledger_checked):
+    stage = _is_run_stage(rest, ledger_root)
+    if _is_stage_table(rest) or (stage and ledger_checked):
         return None
     name = " ".join((*CARD_TOOL[1:], *rest[:1]))
-    if _is_run_stage(rest):
+    if stage:
         return f"{name}（台帳の版の検査に通っていない {_LEDGER_SWITCHED}）"
     return name
 
 
 def unlisted_command(
-    command: Sequence[str], odyssey: Sequence[str], *, ledger_checked: bool = False
+    command: Sequence[str],
+    odyssey: Sequence[str],
+    *,
+    ledger_checked: bool = False,
+    ledger_root: str | None = None,
 ) -> str | None:
     """`command` が許可の一覧に無ければ、その名前（問いの背景に書く短い文字列）を返す。
 
     `odyssey` は `odyssey-fx` を実行するコマンドの頭（既定 `uv run --frozen odyssey-fx`）。
-    `ledger_checked` は、起動の直前に台帳の版の機械の検査に通ったこと（D45 §22）。一覧にあれば
+    `ledger_checked` は、起動の直前に台帳の版の機械の検査に通ったこと（D45 §22）。`ledger_root` は、
+    段のコマンドに付いていなければならない台帳の場所（`None` なら、付いていれば断る）。一覧にあれば
     `None`。
     """
     parts = list(command)
     head = list(odyssey)
     tool = [*PYTHON, *CARD_TOOL]
     if parts[: len(tool)] == tool:
-        return _unlisted_card_tool(parts[len(tool) :], ledger_checked=ledger_checked)
+        return _unlisted_card_tool(
+            parts[len(tool) :], ledger_checked=ledger_checked, ledger_root=ledger_root
+        )
     if not parts:
         return "（空のコマンド）"
     if head and parts[: len(head)] == head:

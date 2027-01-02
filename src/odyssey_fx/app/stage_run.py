@@ -330,6 +330,7 @@ def run_stage(
     snapshots_root: Path,
     repo_root: Path,
     ledger_switched: bool,
+    ledger_root: Path | None = None,
     swap_tables_root: Path | None = None,
     notify: Callable[[str], None] | None = None,
 ) -> StageRunOutcome | StageRefusal:
@@ -337,6 +338,8 @@ def run_stage(
 
     `artifacts_root` は最初の版の成果物の基点（`runs/` の親）、`swap_tables_root` はスワップの値の
     版の保存先（省くと `experiment run` と同じ既定）。試行台帳の行を書けなければ `TrialLedgerStop`。
+    `ledger_root` は、試行台帳の宣言と台帳だけを読み書きするルートディレクトリ（省くと `repo_root`。
+    D71 §7.6）。プログラム・設定・`uv.lock` は、渡しても `repo_root` から読む。
 
     `ledger_switched` は、試行台帳の版の切り替えの手順（D45 §20.6.3）を踏んだ印。段の行が 1 行でも
     入ると、古いプログラムは台帳を読めなくなるので、偽なら何も読み書きせずに `ConfigError`。
@@ -363,13 +366,14 @@ def run_stage(
         place = stage_result_path(directory, request.row, card_outcome)
         if place.exists() or place.is_symlink():
             raise FileExistsError(f"段の結果が既にあるので、何も実行しない: {place}")
+        ledger_root = repo_root if ledger_root is None else ledger_root
         ledger = FileSystemExperimentStore(
             root=artifacts_root,
             experiment_name=manifest.experiment_name,
             experiment_version=manifest.experiment_version,
             identity_of=recompute_experiment_id,
-            repo_root=repo_root,
-            trial_ledger=trial_ledger_place(repo_root),
+            repo_root=ledger_root,
+            trial_ledger=trial_ledger_place(ledger_root),
         )
         program = ProgramDigests(code_digest(), lock_digest(repo_root), env_digest())
         refusal = _program_refusal(directory, request, manifest, outcome, program, ledger)

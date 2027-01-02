@@ -4,7 +4,8 @@
 `experiment run` はこれを読んで試行台帳の保存先を選ぶ（コマンドの引数は足さない。仮置き 63）。
 
 - `store: local`: 手元のファイル `<--repo-root>/research/trial_ledger.jsonl`（いまどおり。D09
-  §10.12.1）。`s3` は書かない（`null`）。
+  §10.12.1）。`s3` は書かない（`null`）。git のチェックアウトでは、正本を持つ実行用の worktree で
+  なければ、行を書く前に断る（`app.composition.trial_ledger_place`。D71 §7.6）。
 - `store: s3`: 台帳の保存先（S3。版の保持あり）の 1 つの物 `trial_ledger.jsonl`（D37 §4.3・§5.4）。
   `s3.bucket` に台帳の保存先のバケットの名前、`s3.profile` に名乗りのプロファイルの名前（`null`
   なら既定の名乗りの順。計算機の役割など）を書く。**この間、手元のファイルは読みも書きもしない**

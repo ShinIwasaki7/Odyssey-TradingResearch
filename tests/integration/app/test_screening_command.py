@@ -397,6 +397,25 @@ def test_nothing_runs_when_the_start_line_cannot_be_written(
         assert not (tmp_path / "out").exists()
 
 
+def test_a_ledger_that_is_not_the_original_is_refused_before_any_run(
+    setup: _Setup, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D71 §7.6: 宣言が手元で、実行用の worktree でないチェックアウトの台帳には書かない。"""
+    monkeypatch.setattr(
+        "odyssey_fx.app.screening._run_use_case", lambda *_, **__: pytest.fail("a run started")
+    )
+    checkout = setup.workspace.repo / ".git"
+    checkout.mkdir()
+    try:
+        with _ledger_copy(setup) as path:
+            before = path.read_bytes()
+            code, output = _screen(setup.workspace, setup.experiment, tmp_path / "out")
+            assert code == 2 and "正本でない" in output
+            assert path.read_bytes() == before and not (tmp_path / "out").exists()
+    finally:
+        checkout.rmdir()
+
+
 def test_a_missing_finish_line_fails_the_screening_and_a_retry_is_the_next_execution(
     setup: _Setup, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
