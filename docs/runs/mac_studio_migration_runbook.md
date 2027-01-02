@@ -109,7 +109,14 @@ uv run python -m tools.ops.ledger_return compare --s3-file ~/odyssey_ledger_retu
    ```
 
    終了コード 0 なら、3 へ進む。0 でなければ、merge せずに、下の「`recheck` が同じと出さないとき」へ進む。
-3. 試行台帳の宣言の PR を merge する。**戻した記録の残し方**（D71 の仮決定 85）: 3 つの台帳の行数・バイト数・SHA-256、書き込みを止めた時刻、最後の `recheck` の結果を、この PR の本文に書く【Claude】。merge の後に、D37 第5.4.5.1節の「切り替えの記録」に足す【Claude】。
+3. 次の 2 つを確かめてから、試行台帳の宣言の PR を merge する。1 つでも満たさなければ、merge せずに、人間に知らせる（D71 第3.2節の 2027-01-02 の注記の 5）。
+
+   - **台帳の検査の停止が出ていない**: `uv run python -m tools.ops.research_runner status --repo .` の出力の、「全体」の行にも、カードの行にも、`LEDGER_CHECK_FAILED` が無い（この出力に成績の値は出ない）。
+   - **S3 の写しとの食い違いの印が無い**【人間】: `cat runs/runner/state/cloud/ledger_mirror.json` を実行し、`broken` が `false` であることを見る（ファイルが無いときも、印は無い）。**Claude はこのファイルを開かない**（`runs/` の中のため）。この印を出すコマンドは無い。`status` に停止が出ていなくても、印だけが残ることがある。`ledger_return` の `compare`・`recheck` も、3 つの台帳を比べるだけで、この印は見ない。
+
+   `broken` が `true` のときは、ファイルを手で書き換えない。宣言が S3 の間なら、食い違いが無くなった後の Voyager Research Engine の 1 歩が S3 の台帳を写し直し、`false` に戻す（コードの読み）。宣言を切り替えた後は、戻す処理が動かない。
+
+   **戻した記録の残し方**（D71 の仮決定 85）: 3 つの台帳の行数・バイト数・SHA-256、書き込みを止めた時刻、最後の `recheck` の結果を、この PR の本文に書く【Claude】。merge の後に、D37 第5.4.5.1節の「切り替えの記録」に足す【Claude】。
 4. 順 2 の `bring_home check` をもう一度実行し、合格なら、計算の場所の PR を merge する。
 
 **`recheck` が同じと出さないとき**。どちらの場合も、**止めた書き込みは、止めたままにする**（元に戻す命令を実行しない）。
@@ -131,6 +138,15 @@ uv run python -m tools.ops.ledger_return compare --s3-file ~/odyssey_ledger_retu
 
      終了コード 0 なら、上の 3 へ進む。書き込みを止めた後なので、ふつうは 1 回で収まる。また「変わっている」と出たら、書き込みが止まっていない。■ 3 の命令で確かめ直し、人間に知らせる。
 - **S3 は変わっておらず、main か実行用の worktree だけが違うとき**: 順 3 の表のとおりに直し（`--s3-file` は 2 回目のファイル）、同じ `recheck` の命令をもう一度実行する。下ろし直しは要らない。
+
+### 試行台帳の宣言を切り替えた後、直しが main に入るまで
+
+順 4 の 3 の後は、Mac Studio に移って再開した後も、直しの PR が main に入るまで、次を守る。コードは止めないので、人間と Claude が守る。守らないと、試行台帳の行が正本（実行用の worktree の台帳）に届かない（D71 第3.2節の 2027-01-02 の注記）。
+
+- `uv run python -m tools.ops.screening_backfill run` を使わない。
+- `run-stage`・`experiment run`・`experiment screen` を、実行用の worktree（`.claude/worktrees/runner-exec`）の外で、手で実行しない。順 8 の 3 の `experiment run` は、台帳に書かない単一実行の設定なので、実行してよい。
+- 最初の本物の段を手で実行する前に（D45 第20.6.3節）、段の比較の直しを main に入れる。
+- `configs/runner/stages.yaml` は、切り替えで変えない（`enabled: true` のまま）。`false` にすると、その間に決まった段は「出せない」になり、`true` に戻しても自動では実行されない。`true` のままなら、段は起動せずに待つだけで、失われない。
 
 ### 順 5b: 封印のイメージを作り、写して、照合する【人間】
 
@@ -414,7 +430,7 @@ launchd に登録するのは、最後に実行した検査が全部合格した
 
 ## 順 10: 再開する【人間】
 
-Voyager Research Engine の停止の issue に「続ける」と答える。
+Voyager Research Engine の停止の issue に「続ける」と答える。再開の後も、「試行台帳の宣言を切り替えた後、直しが main に入るまで」（順 4 の後の節）の注意は続く。
 
 再開の後の片づけ（D71 第3.11節）: AWS の資源は、Mac Studio で最初のカードが終わりの段に着いた後に、人間が消す。
 
