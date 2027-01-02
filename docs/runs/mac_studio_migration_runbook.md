@@ -25,6 +25,7 @@
 3. 探索の実行が、今の Mac にも AWS にも 0 本。
 4. AWS の計算機が 0 台（【人間】が AWS の画面で見る）。
 5. 実行記録の PR（ブランチ `runner/exec` から main への PR）が 0 件（【人間】が GitHub で見る。D37 第5.4.5.1節の、D71 の仮決定 83）。
+6. 行が正本に届かない所の直しが main に入っている（順 4 の 3 の 1 つ目と同じ。順 4 の途中で止まらないように、ここでも見る。個別に問う項目 107）。
 
 **順 1〜4 の途中では再開しない**: 始めたら、順 4 の 4（計算の場所の PR の merge）まで続けて行い、その途中では、Voyager Research Engine を再開しない。とくに、順 4 の 3（試行台帳の宣言の PR）と 4（計算の場所の PR）は、続けて入れる。その間は、AWS に回ったカードの探索を起動できず、カードが止まるためである。途中で止める必要が出たら、どこまで進んだかを添えて人間に知らせる。戻り先は、設計書（D71 第5.1節）の表にある場面は表のとおりにし、表に無い場面だけ、司令塔がコードで確かめた案を添えて、人間が決める。
 
@@ -109,8 +110,9 @@ uv run python -m tools.ops.ledger_return compare --s3-file ~/odyssey_ledger_retu
    ```
 
    終了コード 0 なら、3 へ進む。0 でなければ、merge せずに、下の「`recheck` が同じと出さないとき」へ進む。
-3. 次の 2 つを確かめてから、試行台帳の宣言の PR を merge する。1 つでも満たさなければ、merge せずに、人間に知らせる（D71 第3.2節の 2027-01-02 の注記の 5）。
+3. 次の 3 つを確かめてから、試行台帳の宣言の PR を merge する。1 つでも満たさなければ、merge せずに、人間に知らせる（D71 第3.2節の 2027-01-02 の注記）。
 
+   - **行が正本に届かない所の直し（同じ注記の 1・3・4）が main に入っている**。入っていなければ merge しない（個別に問う項目 107。人間が「先に切り替える」と決めたら、この行と、順 1〜4 を始める前の 6 を改める）。
    - **台帳の検査の停止が出ていない**: `uv run python -m tools.ops.research_runner status --repo .` の出力の、「全体」の行にも、カードの行にも、`LEDGER_CHECK_FAILED` が無い（この出力に成績の値は出ない）。
    - **S3 の写しとの食い違いの印が無い**【人間】: `cat runs/runner/state/cloud/ledger_mirror.json` を実行し、`broken` が `false` であることを見る（ファイルが無いときも、印は無い）。**Claude はこのファイルを開かない**（`runs/` の中のため）。この印を出すコマンドは無い。`status` に停止が出ていなくても、印だけが残ることがある。`ledger_return` の `compare`・`recheck` も、3 つの台帳を比べるだけで、この印は見ない。
 
@@ -145,6 +147,7 @@ uv run python -m tools.ops.ledger_return compare --s3-file ~/odyssey_ledger_retu
 
 - `uv run python -m tools.ops.screening_backfill run` を使わない。
 - `run-stage`・`experiment run`・`experiment screen` を、実行用の worktree（`.claude/worktrees/runner-exec`）の外で、手で実行しない。順 8 の 3 の `experiment run` は、台帳に書かない単一実行の設定なので、実行してよい。
+- 守らずに、行が正本でない台帳に書かれたと気づいたら、何も消さず・写さずに止めて、人間に知らせる。その行を捨てるか正本へ写すかは、そのときに人間が決める。
 - 最初の本物の段を手で実行する前に（D45 第20.6.3節）、段の比較の直しを main に入れる。
 - `configs/runner/stages.yaml` は、切り替えで変えない（`enabled: true` のまま）。`false` にすると、その間に決まった段は「出せない」になり、`true` に戻しても自動では実行されない。`true` のままなら、段は起動せずに待つだけで、失われない。
 
