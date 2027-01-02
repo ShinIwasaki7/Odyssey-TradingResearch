@@ -355,10 +355,6 @@ tests/unit/tools/test_cloud_compute_agent_reflect.py	0.020
 tests/unit/tools/test_cloud_compute_agent_store.py	1.237
 tests/unit/tools/test_cloud_compute_agent_system.py	0.006
 tests/unit/tools/test_cloud_compute_agent_upload.py	0.080
-tests/unit/tools/test_cloud_migration_classify.py	0.061
-tests/unit/tools/test_cloud_migration_cli.py	0.157
-tests/unit/tools/test_cloud_migration_inventory.py	0.151
-tests/unit/tools/test_cloud_migration_transfer.py	0.894
 tests/unit/tools/test_cloud_one_job.py	1.093
 tests/unit/tools/test_component_requests.py	12.813
 tests/unit/tools/test_d43_bill.py	15.671
@@ -443,7 +439,6 @@ tests/unit/tools/test_research_runner_workers.py	6.361
 tests/unit/tools/test_runner_ci_cli.py	0.903
 tests/unit/tools/test_runner_ci_ledgers.py	0.849
 tests/unit/tools/test_runner_ci_routine.py	6.450
-tests/unit/tools/test_s3_conditional_write_check.py	0.467
 tests/unit/tools/test_screening_backfill.py	18.335
 tests/unit/tools/test_screening_synthetic.py	7.870
 tests/unit/tools/test_swap_discrepancy_check.py	0.836

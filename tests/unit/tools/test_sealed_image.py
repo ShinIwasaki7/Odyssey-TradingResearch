@@ -476,96 +476,20 @@ def test_the_settings_of_main_are_fetched_from_origin(
         settings_at_main(repo)
 
 
-# --- (d) S3 との照合 --------------------------------------------------------------------------
+# --- (d) 元の場所に無い物 ---------------------------------------------------------------------
 
 
-def _s3(world: _World, tmp_path: Path, names: list[str], *, hashed: list[str]) -> list[str]:
-    listing = tmp_path / "listing.json"
-    contents = []
-    entries = []
-    for name in names:
-        path = world.repo / name
-        size, digest = file_sha256(path) if path.exists() else (5, "0" * 64)
-        contents.append({"Key": f"sealed/{name}", "Size": size})
-        if name in hashed:
-            entries.append({"key": f"sealed/{name}", "sha256": digest})
-    listing.write_text(json.dumps({"Contents": contents}), encoding="utf-8")
-    inventory = tmp_path / "inventory.json"
-    inventory.write_text(json.dumps({"entries": entries}), encoding="utf-8")
-    return ["compare-s3", "--listing", str(listing), "--inventory", str(inventory)]
-
-
-def test_s3_is_complete_only_when_every_hash_matches(
-    world: _World, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    names = ["data/raw/oanda/USDJPY/one.csv", MARKET]
-    assert world.run(*_s3(world, tmp_path, names, hashed=names)) == 0
-    # SHA-256 の記録が無い物は、大きさが同じでも合格と数えない。
-    assert world.run(*_s3(world, tmp_path, names, hashed=names[:1])) == 1
-    # 中身が違う（大きさは同じ）。
-    argv = _s3(world, tmp_path, names, hashed=names)
-    text = (world.repo / MARKET).read_text(encoding="utf-8")
-    (world.repo / MARKET).write_text(text.upper(), encoding="utf-8")
-    capsys.readouterr()
-    assert world.run(*argv) == 1
-    assert "違う物: 1 件" in capsys.readouterr().out
-
-
-def test_an_object_only_on_s3_is_downloaded_into_the_image_by_the_human(
-    world: _World, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_a_file_put_only_into_the_image_is_added_to_the_record(world: _World) -> None:
+    """S3 から下ろした物のように、元の場所に無く、イメージの中にだけある物も一覧に足す。"""
     assert world.run("copy") == 0
     only = "data/raw/oanda_mt5_sealed/2029-01-01/USDJPY/only.csv.gz"
-    argv = _s3(world, tmp_path, [MARKET, only], hashed=[MARKET, only])
-    capsys.readouterr()
-    assert world.run(*argv) == 1
-    printed = capsys.readouterr().out
-    assert "S3 にしか無い物: 1 件" in printed
-    assert f"aws s3 cp s3://odyssey-research-bucket/sealed/{only} {world.mount / only}" in printed
-    # 人間が下ろした後: 一覧に足され、手元として見つかる。
     body = _put(world.mount, only)
-    inventory = tmp_path / "inventory.json"
-    size, digest = file_sha256(body)
-    inventory.write_text(
-        json.dumps({"entries": [{"key": f"sealed/{only}", "sha256": digest}]}), encoding="utf-8"
-    )
-    listing = tmp_path / "listing.json"
-    listing.write_text(
-        json.dumps({"Contents": [{"Key": f"sealed/{only}", "Size": size}]}), encoding="utf-8"
-    )
     assert world.run("copy") == 0
     record = load_record(world.mount)
-    assert record is not None and only in {item.name for item in record.files}
+    assert record is not None
+    assert {item.name: item.sha256 for item in record.files}[only] == file_sha256(body)[1]
     assert {unit.name for unit in record.units} == set(EXPECTED)
-    assert world.run(*argv) == 0
-
-
-@pytest.mark.parametrize(
-    "payload",
-    [
-        "not json",
-        "[]",
-        "{}",
-        '{"Contents": [{"Key": "data/x/y", "Size": 1}]}',
-        '{"Contents": [{"Key": "sealed/data/../x", "Size": 1}]}',
-        '{"Contents": [{"Key": "sealed/data/x/y", "Size": 1}], "NextToken": "more"}',
-    ],
-)
-def test_a_listing_that_cannot_be_trusted_is_an_error(
-    world: _World, tmp_path: Path, payload: str
-) -> None:
-    listing = tmp_path / "listing.json"
-    listing.write_text(payload, encoding="utf-8")
-    assert world.run("compare-s3", "--listing", str(listing)) == 2
-
-
-def test_the_s3_command_is_only_printed(
-    world: _World, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    assert world.run("s3-commands", "--out", str(tmp_path / "out.json")) == 0
-    printed = capsys.readouterr().out
-    assert "aws s3api list-objects-v2" in printed and "--prefix sealed/" in printed
-    assert not (tmp_path / "out.json").exists()
+    assert world.run("verify") == 0
 
 
 # --- (e) リンク ------------------------------------------------------------------------------
@@ -1000,6 +924,11 @@ def test_what_the_tool_puts_into_the_image_is_what_claude_cannot_read(
             )
         ),
         "/Users/sanchez/odyssey_d50_spread/any/x.txt",
+        # S3 から下ろした退避の写し（人間が消すまで残る。D71 第3.3節の 2・第3.11.3節）。
+        *(
+            f"/Users/sanchez/odyssey_s3_return/bucket/data/spread_tables/{SPREAD}/{name}"
+            for name in ("table.csv", "correction.json", "sealed/USDJPY/x.csv")
+        ),
     ],
 )
 def test_claude_is_denied_the_sealed_places(path: str) -> None:

@@ -161,7 +161,8 @@ def finished_verdict(data: bytes | None, experiment_id: str, execution: int) -> 
 def executed_versions(data: bytes) -> tuple[set[tuple[str, int]], int]:
     """試行台帳に行がある、実験の名前と版の組と、読めない行の数。
 
-    研究の保存先からの持ち帰り（D71 §3.3）が、実行した版のディレクトリの欠けを見つけるために使う。
+    研究の保存先からの持ち帰り（D71 §3.3）が、実行した版のディレクトリの欠けを見つけるために使った。
+    持ち帰りのツールは消したので、今は使う所が無い（D71 §7.9 の 161）。
     読むのは実験の名前と版だけ（結果は読まない）。空の行は数えない。
     """
     found: set[tuple[str, int]] = set()

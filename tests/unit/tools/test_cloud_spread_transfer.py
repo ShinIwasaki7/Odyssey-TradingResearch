@@ -1,6 +1,6 @@
 """幅の表の版を AWS に渡す仕組み（D37 §6.5）。人工の表と偽物の保存先だけで試す。
 
-**2024 年以降の部分を持つ後継の版は、写すツール・計算機の係・手で 1 本出すツールのどれでも扱えない**
+**2024 年以降の部分を持つ後継の版は、計算機の係・手で 1 本出すツールのどちらでも扱えない**
 ことを確かめる（Voyager Research Engine の道は `test_research_runner_spread_tables.py`）。
 """
 
@@ -9,9 +9,7 @@ from __future__ import annotations
 import dataclasses
 import io
 import json
-import shutil
 import subprocess
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -19,30 +17,12 @@ import pytest
 
 from odyssey_fx.marketdata.adapters.spread_table_store import load_spread_table
 from odyssey_fx.marketdata.domain import spread_table as sp
-from tests.fixtures.cloud_migration import FakeS3
 from tests.fixtures.spread_table import write_spread_successor, write_spread_version
 from tests.unit.tools.test_cloud_compute_agent_flow import JOB, Setup
 from tools.cloud import one_job, spread_transfer
 from tools.cloud.compute_agent import agent as agents
 from tools.cloud.compute_agent import job as jobs
-from tools.cloud.migration.classify import (
-    RESEARCH,
-    SPREAD_CORRECTION_RULE,
-    ClassifyError,
-    RouteFacts,
-    classify,
-    local_facts,
-)
-from tools.cloud.migration.inventory import (
-    Inventory,
-    InventoryError,
-    build_inventory,
-    check_local,
-)
-from tools.cloud.migration.store import MigrationStore
-from tools.cloud.migration.transfer import upload, verify
 
-NOW = datetime(2026, 12, 29, tzinfo=UTC)
 BOTH = {"manifest.json", "table.csv"}
 
 
@@ -64,39 +44,13 @@ class Tables:
     def file(self, ref: sp.SpreadTableRef, name: str) -> Path:
         return self.directory / ref.version_id / name
 
-    def pin(self, *refs: sp.SpreadTableRef) -> None:
-        """研究ポリシーのファイル（要る欄だけの人工の物）に版を固定させる。"""
-        policies = self.root / "configs" / "policies" / "research"
-        policies.mkdir(parents=True, exist_ok=True)
-        for number, ref in enumerate(refs, start=7):
-            (policies / f"research_policy_v{number}.yaml").write_text(
-                json.dumps(
-                    {
-                        "evaluation_standard": {
-                            "comparison_basis": {
-                                "symbols": {"USDJPY": {"spread_table": dataclasses.asdict(ref)}}
-                            }
-                        }
-                    }
-                ),
-                encoding="utf-8",
-            )
-
-    def plan(self, *sources: str) -> Inventory:
-        return build_inventory(
-            self.root, sources, tracked=frozenset(), facts=local_facts(self.root), now=NOW
-        )
-
 
 @pytest.fixture
 def tables(tmp_path: Path) -> Tables:
     root = tmp_path / "main"
     directory = root / "data" / "spread_tables"
     research = write_spread_version(directory)
-    (directory / research.version_id / "correction.json").write_text("{}", encoding="utf-8")
-    made = Tables(root, research, write_spread_successor(directory, research))
-    made.pin(research)
-    return made
+    return Tables(root, research, write_spread_successor(directory, research))
 
 
 def _edit_manifest(path: Path, **changes: object) -> None:
@@ -142,105 +96,6 @@ def test_an_unreadable_spread_table_in_a_config_is_not_read_as_absent(written: o
     assert spread_transfer.experiment_spread_tables({"id": "x"}) == ()
     with pytest.raises(spread_transfer.SpreadTransferRefused):
         spread_transfer.experiment_spread_tables({"spread_table": written})
-
-
-# --- 写すツール ----------------------------------------------------------------------------------
-
-
-def test_the_migration_tool_sends_only_the_record_and_the_values(tables: Tables) -> None:
-    inventory = tables.plan(tables.source(tables.research))
-    prefix = tables.source(tables.research) + "/"
-    assert [entry.key for entry in inventory.entries] == [
-        prefix + "table.csv",
-        prefix + "manifest.json",  # 完成の印は最後
-    ]
-    assert {entry.area for entry in inventory.entries} == {RESEARCH}
-    assert all(entry.keep_on_mac for entry in inventory.entries)
-    assert [item.rule for item in inventory.skipped] == [SPREAD_CORRECTION_RULE]
-    s3 = FakeS3()
-    store = MigrationStore(bucket=s3.bucket, client=s3)
-    facts = local_facts(tables.root)
-    assert upload(inventory, tables.root, store, facts=facts, out=io.StringIO()).complete
-    sent = {key for key in s3.objects if key.startswith(("data/", "sealed/"))}
-    assert sent == {prefix + name for name in BOTH}
-    assert verify(inventory, tables.root, store, out=io.StringIO()).complete
-
-
-@pytest.mark.parametrize("whole", [False, True])
-def test_the_migration_tool_refuses_the_successor(tables: Tables, whole: bool) -> None:
-    """後継の版は、研究ポリシーが固定していても、保存先ごと指定しても、一覧に入らない
-    （`sealed/` にも送らない）。"""
-    tables.pin(tables.research, tables.successor)
-    source = "data/spread_tables" if whole else tables.source(tables.successor)
-    with pytest.raises(InventoryError, match="扱わない"):
-        tables.plan(source)
-
-
-def test_the_migration_tool_refuses_a_successor_without_its_sealed_folder(tables: Tables) -> None:
-    tables.pin(tables.research, tables.successor)
-    shutil.rmtree(tables.file(tables.successor, "sealed"))
-    with pytest.raises(InventoryError, match="2024 年以降"):
-        tables.plan(tables.source(tables.successor))
-
-
-@pytest.mark.parametrize(
-    ("change", "message"),
-    [
-        ("unpinned", "固定する研究ポリシー"),
-        ("values", "SHA-256"),
-        ("no-values", "table.csv が無い"),
-        ("extra", "1 件"),
-        ("link", "リンク"),
-        ("staging", "渡してよい版の形でない"),
-    ],
-)
-def test_the_migration_tool_stops_on_anything_unexpected(
-    tables: Tables, change: str, message: str
-) -> None:
-    source = tables.source(tables.research)
-    values = tables.file(tables.research, "table.csv")
-    if change == "unpinned":
-        shutil.rmtree(tables.root / "configs")
-    elif change == "values":
-        values.write_text("changed", encoding="utf-8")
-    elif change == "no-values":
-        values.unlink()
-    elif change == "extra":
-        values.with_name("20240101T0000Z.csv").write_text("x", encoding="utf-8")
-    elif change == "link":
-        tables.file(tables.research, "correction.json").unlink()
-        tables.file(tables.research, "correction.json").symlink_to(values)
-    else:
-        source = "data/spread_tables/.staging-x"
-        (tables.root / source).mkdir()
-        (tables.root / source / "table.csv").write_text("x", encoding="utf-8")
-    with pytest.raises(InventoryError, match=message) as caught:
-        tables.plan(source)
-    assert "20240101" not in str(caught.value)
-
-
-def test_a_version_that_changed_after_the_plan_is_not_sent(tables: Tables) -> None:
-    inventory = tables.plan(tables.source(tables.research))
-    tables.file(tables.research, "sealed").mkdir()
-    s3 = FakeS3()
-    store = MigrationStore(bucket=s3.bucket, client=s3)
-    with pytest.raises(InventoryError):
-        upload(inventory, tables.root, store, facts=local_facts(tables.root), out=io.StringIO())
-    assert s3.objects == {}
-
-
-def test_the_correction_exception_covers_only_that_file(tables: Tables) -> None:
-    inventory = tables.plan(tables.source(tables.research))
-    check_local(inventory, tables.root)
-    tables.file(tables.research, "other.json").write_text("{}", encoding="utf-8")
-    with pytest.raises(InventoryError, match="一覧と違う"):
-        check_local(inventory, tables.root)
-
-
-def test_facts_without_the_check_refuse_spread_tables(tables: Tables) -> None:
-    facts = RouteFacts(swap_table=lambda _v: True, final_run=lambda _r: False)
-    with pytest.raises(ClassifyError):
-        classify(tables.source(tables.research) + "/table.csv", facts=facts)
 
 
 # --- 仕事の書式（版 3） ------------------------------------------------------------------------

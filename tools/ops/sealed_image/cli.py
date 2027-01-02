@@ -9,8 +9,6 @@
 - `copy`: 開いたイメージへ写し、SHA-256 で照合する。元は消さない。止める物か、Claude に読ませない
   設定（手元と main の両方）に無い物が 1 つでもあれば、何も写さずに止まる。
 - `verify`: イメージの中の全部のファイルを読み直し、イメージの中の一覧と比べる。
-- `s3-commands`: S3 の `sealed/` の一覧を保存する命令を出す（ツールは AWS を呼ばない）。
-- `compare-s3`: 保存した一覧と移行の一覧を、手元と比べ、S3 にしか無い物を出す。
 - `removal-commands`: 新しく受け入れて写した物の元と写しを、その場で比べ直し、人間が自分で実行する、
   消す命令の文を出す。**ツールは元を消さない**。初回に写した物には出さない。
 - `link`: 元の場所に何も無い所にだけ、イメージの中を指すリンクを張る。引っ越し先で全部張り終えると、
@@ -32,7 +30,6 @@ from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 from shlex import quote
-from typing import Final
 
 from odyssey_fx.app.config.loader import ConfigError
 from odyssey_fx.app.config.sealed_image import SEALED_IMAGE_PATH, load_sealed_mount
@@ -72,17 +69,8 @@ from tools.ops.sealed_image.places import (
     scan,
     tracked_files,
 )
-from tools.ops.sealed_image.s3 import (
-    compare,
-    download_commands,
-    listing_command,
-    read_listing,
-)
 
 __all__ = ["main"]
-
-#: 研究の保存先（S3）のバケット（D37）。
-_BUCKET: Final = "odyssey-research-bucket"
 
 
 def _size(count: int) -> str:
@@ -217,43 +205,6 @@ def _verify(args: argparse.Namespace, reader: ImageReader) -> int:
     return 0
 
 
-def _s3_commands(args: argparse.Namespace) -> int:
-    print("# 人間が、読むだけの権限のプロファイルで実行する（ツールは AWS を呼ばない）")
-    print(listing_command(args.bucket, args.out))
-    return 0
-
-
-def _compare_s3(args: argparse.Namespace, reader: ImageReader) -> int:
-    mount = load_sealed_mount(args.repo_root)
-    opened = None
-    if mount is not None and mount.is_dir():
-        opened = require_open(mount, reader)
-    else:
-        print("イメージは開いていない（元の場所だけを手元として見る）")
-    result = compare(
-        read_listing(args.listing),
-        args.inventory,
-        repo=args.repo_root,
-        home=args.home,
-        mount=opened,
-    )
-    print(f"手元と SHA-256 まで同じ: {len(result.same)} 件")
-    for title, keys in (
-        ("S3 にしか無い物", result.only_on_s3),
-        ("大きさか SHA-256 が違う物", result.different),
-        ("移行の一覧に SHA-256 が無く、確かめられない物", result.unconfirmed),
-    ):
-        print(f"{title}: {len(keys)} 件")
-        for key in keys:
-            print(f"  {key}")
-    if result.only_on_s3 and mount is not None:
-        print("# S3 にしか無い物を、開いたイメージの中へ下ろす命令（人間が実行する）。")
-        print("# 下ろした後に、copy（一覧に足す）と compare-s3 をもう一度実行する。")
-        for line in download_commands(result.only_on_s3, bucket=args.bucket, mount=mount):
-            print(line)
-    return 0 if result.complete else 1
-
-
 def _link(args: argparse.Namespace, reader: ImageReader) -> int:
     mount = require_open(load_sealed_mount(args.repo_root), reader)
     record = load_record(mount)
@@ -364,15 +315,6 @@ def _parser() -> argparse.ArgumentParser:
     commands.add_argument("--image", type=Path, help="イメージのファイル（既定はホームの直下）")
     sub.add_parser("copy", help="開いたイメージへ写して照合する（元は消さない）")
     sub.add_parser("verify", help="イメージの中の物を、一覧と比べる")
-    s3 = sub.add_parser("s3-commands", help="S3 の sealed/ の一覧を保存する命令を出す")
-    s3.add_argument("--bucket", default=_BUCKET, help="研究の保存先の名前")
-    s3.add_argument("--out", type=Path, required=True, help="一覧を保存するファイル")
-    against = sub.add_parser("compare-s3", help="S3 の sealed/ の一覧を、手元と比べる")
-    against.add_argument("--listing", type=Path, required=True, help="保存した S3 の一覧")
-    against.add_argument(
-        "--inventory", type=Path, action="append", default=[], help="移行の一覧（何回でも書ける）"
-    )
-    against.add_argument("--bucket", default=_BUCKET, help="研究の保存先の名前")
     sub.add_parser("link", help="元の場所に何も無い物に、リンクを張る")
     removal = sub.add_parser(
         "removal-commands", help="元と写しを比べ直し、人間が消す命令の文を出す（何も消さない）"
@@ -402,10 +344,6 @@ def main(
                 return _copy(args, reader)
             case "verify":
                 return _verify(args, reader)
-            case "s3-commands":
-                return _s3_commands(args)
-            case "compare-s3":
-                return _compare_s3(args, reader)
             case "link":
                 return _link(args, reader)
             case "removal-commands":

@@ -18,6 +18,8 @@
 
 ## 順 1〜5b: Mac Studio が届く前に、今の Mac で行うこと
 
+**【2027-01-02 注記】この節のコマンドのうち、次の物は、切り替え専用のツールを消す PR（D71 第6節の順 10）が main に入った後は、main に無い**: `tools.ops.bring_home`、`tools.ops.ledger_return`、`tools.ops.sealed_image` の `s3-commands`・`compare-s3`。その PR は、**順 5b が合格で終わった後に**、順 5d で入れる。先に入っていたら、順 1〜5b を始めずに、人間に知らせる。`tools.ops.sealed_image` のほかのコマンドは残る。順 5b をやり直すときは、順 5b の最後の「やり直すとき」に従う。
+
 **順 1〜4 を始める前に、次の全部を確かめる**（D71 第3.2節・第3.3節の 1。1 つでも違えば始めない）。
 
 1. Voyager Research Engine が全体の停止中（`uv run python -m tools.ops.research_runner status --repo .` に `HUMAN_PAUSE` が出る）。
