@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+import yaml
 
 from odyssey_fx.app import composition
 from odyssey_fx.app.config.loader import ConfigError
@@ -29,17 +30,8 @@ def _declare(root: Path, text: str) -> Path:
     return root
 
 
-def test_the_real_declaration_is_the_s3_ledger_place(monkeypatch: pytest.MonkeyPatch) -> None:
-    """実の宣言は台帳の保存先（S3）を指す（D37 §5.4.5 の手順 4、§5.4.5.1 の L1・L2）。
-
-    保存先の口を作るだけでは AWS を呼ばない（client は最初に使うときに作る）ことも確かめる。
-    """
-    declaration = load_trial_ledger_store(REPO_ROOT)
-    assert declaration == TrialLedgerStoreDeclaration(
-        kind=TrialLedgerStoreKind.S3,
-        s3=S3TrialLedgerDeclaration(bucket="odyssey-ledger-bucket", profile="odyssey-runner"),
-    )
-
+def _refuse_aws(monkeypatch: pytest.MonkeyPatch) -> list[str | None]:
+    """AWS の client を作る関数を、呼ばれたら失敗する偽物にする。返すのは呼ばれた記録。"""
     made: list[str | None] = []
 
     def no_aws_client(*, profile: str | None) -> object:
@@ -47,9 +39,26 @@ def test_the_real_declaration_is_the_s3_ledger_place(monkeypatch: pytest.MonkeyP
         raise AssertionError("置き場の口を作るだけで AWS の client を作った")
 
     monkeypatch.setattr(composition, "s3_client", no_aws_client)
-    place = composition.trial_ledger_place(REPO_ROOT)
-    assert isinstance(place, S3TrialLedger)
-    assert place.location == "s3://odyssey-ledger-bucket/trial_ledger.jsonl"
+    return made
+
+
+def test_the_real_declaration_is_the_local_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """実の宣言は手元のファイルを指す（人間の決定 D71-2 = A。D71 §3.2）。
+
+    宣言のファイルが無いときも `local` になるので、ファイルがあることと、書いてある値も見る。
+    """
+    shipped = (REPO_ROOT / TRIAL_LEDGER_STORE_PATH).read_text(encoding="utf-8")
+    assert yaml.safe_load(shipped) == {"schema_version": 1, "store": "local", "s3": None}
+    assert load_trial_ledger_store(REPO_ROOT) == TrialLedgerStoreDeclaration(
+        kind=TrialLedgerStoreKind.LOCAL, s3=None
+    )
+
+    # 保存先の口は、git のチェックアウトでない場所に写して確かめる（リポジトリそのものでは、
+    # テストを実行するブランチによって断られる。D71 §7.6）。
+    made = _refuse_aws(monkeypatch)
+    assert composition.trial_ledger_place(_declare(tmp_path, shipped)) is None
     assert made == []
 
 
@@ -58,7 +67,10 @@ def test_a_missing_declaration_is_the_local_file(tmp_path: Path) -> None:
     assert composition.trial_ledger_place(tmp_path) is None
 
 
-def test_an_s3_declaration_names_the_bucket_and_the_profile(tmp_path: Path) -> None:
+def test_an_s3_declaration_names_the_bucket_and_the_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """保存先の口を作るだけでは AWS を呼ばない（client は最初に使うときに作る）ことも確かめる。"""
     root = _declare(
         tmp_path,
         "schema_version: 1\nstore: s3\ns3:\n  bucket: odyssey-ledger-test\n"
@@ -68,9 +80,11 @@ def test_an_s3_declaration_names_the_bucket_and_the_profile(tmp_path: Path) -> N
         kind=TrialLedgerStoreKind.S3,
         s3=S3TrialLedgerDeclaration(bucket="odyssey-ledger-test", profile="odyssey-runner"),
     )
+    made = _refuse_aws(monkeypatch)
     place = composition.trial_ledger_place(root)
     assert isinstance(place, S3TrialLedger)
     assert place.location == "s3://odyssey-ledger-test/trial_ledger.jsonl"
+    assert made == []
 
 
 def test_an_s3_declaration_without_a_profile_uses_the_default_chain(tmp_path: Path) -> None:
