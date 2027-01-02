@@ -445,33 +445,38 @@ launchd に登録するのは、最後に実行した検査が全部合格した
 - 順 4 の `bring_home check` と、順 5b の `compare-s3` が、合格で終わっている（結果の記録を見る）。
 - AWS の計算機が 0 台（AWS の画面で見る）。
 
-1. 消す資源と消す順番は、**D71 第3.11.2節の一覧と第3.11.4節のとおり**。命令の文は、ツールが出す（ツールも Claude も AWS を呼ばない）。今の Mac の、作業をするチェックアウトで行う。使うプロファイルは、型板のパラメータ `AdminPrincipalArn` の管理者の物（`odyssey-runner` や `odyssey-mt5-probe` は、ツールが断る）。
-   1. 数える命令を出し、出た命令を全部実行する。読むだけで、何も変えない。出力は、指定したフォルダに入る:
+1. 消す資源と消す順番は、**D71 第3.11.2節の一覧と第3.11.4節のとおり**。命令の文は、ツールが出す（ツールも Claude も AWS を呼ばない）。ツールは今の Mac の、作業をするチェックアウトで実行する。**出た AWS の命令は、管理者（型板のパラメータ `AdminPrincipalArn` の者）でサインインした AWS CloudShell で実行する。管理者の鍵を Mac に置かない。**
+   1. 数える命令を出す（今の Mac）:
 
       ```
-      uv run python -m tools.ops.aws_removal count-commands --profile <管理者のプロファイル> --folder ~/odyssey_aws_removal/before
+      uv run python -m tools.ops.aws_removal count-commands --folder ~/odyssey_aws_removal/before
       ```
 
+      出力の ■ 1 を CloudShell で全部実行する（読むだけで、何も変えない）。■ 2 のパスを、CloudShell の「アクション」→「ファイルのダウンロード」に入れて持ち帰る。■ 3 を今の Mac で実行して展開する。ブラウザーが自動で展開していたら、中のフォルダ `before` を `~/odyssey_aws_removal/` へ移す。
    2. 消す物の一覧と、始める条件を見る。**この時点では、消す命令は出ない**:
 
       ```
-      uv run python -m tools.ops.aws_removal commands --profile <管理者のプロファイル> --folder ~/odyssey_aws_removal/before
+      uv run python -m tools.ops.aws_removal commands --folder ~/odyssey_aws_removal/before
       ```
 
-      「止めた」と出たら、出た理由を先に片づける。「確かめられない」は、1 の命令の失敗を直し、新しいフォルダに数え直す。「一覧に無い物」は、AWS の画面で何かを確かめ、**消さずに残すと決めた物だけ**、`--seen '<種類:名前>'` を 1 つずつ付ける。管理者自身の利用者や、AWS が自分で作るロールも、ここに出る見込み。
+      「止めた」と出たら、出た理由を先に片づける。「確かめられない」は、数える命令の失敗を直し、新しいフォルダに数え直す。「一覧に無い物」は、AWS の画面で何かを確かめ、**消さずに残すと決めた物だけ**、`--seen '<種類:名前>'` を 1 つずつ付ける。管理者自身の利用者や、AWS が自分で作るロールも、ここに出る見込み。
    3. 下の 2 を決め、一覧と条件を全部確かめたら、同じ命令に `--human-checked` を付けて実行する。消す命令が、計算機の 0 台の確認 →（残っていれば）ディスク → 鍵 → バケット → スタック → 利用者の順に出る。
-   4. **上から 1 段ずつ**実行する。失敗したら、次の段へ進まない。新しいフォルダ（`before_2` など）に数え直して、2 からやり直すと、残った物の分だけが出る。
+   4. CloudShell で、**上から 1 段ずつ**実行する。失敗したら、次の段へ進まない。新しいフォルダ（`before_2` など）に数え直して、2 からやり直すと、残った物の分だけが出る。スタックを消した後の数え直しでは、`--before ~/odyssey_aws_removal/before` も付ける。**最初のフォルダ `before` は、6 まで消さない。**
+   5. 「状態 DELETE_FAILED」と出たら、スタックの削除が失敗している。出た命令（読むだけ）で、失敗した物の名前と理由を見て、人間が AWS の画面で決める。
 2. 予算 `odyssey-monthly` も消えるので、AWS の費用の知らせが無くなる見込みである。封印の取得用に、費用の予算を作るかを、先に決める（D71 第3.11.3節）。
 3. **封印の取得用（名前に `odyssey-mt5-probe` が入る物）は消さない**。
-4. 終わったら残りを数え、一覧の全部が 0 であることを見る。1 の 1 と同じ命令を、新しいフォルダで出して実行し、判定する（1 で付けた `--seen` は、ここでも付ける）。「合格」と出たら終わり。スタック・利用者・バケットを名前で読む命令は、もう無いので失敗してよい。
+4. 終わったら残りを数え、一覧の全部が 0 であることを見る。1 の 1 と同じ手順で、新しいフォルダに数えて持ち帰り、判定する（1 で付けた `--seen` は、ここでも付ける）。「合格」と出たら終わり。スタックと利用者を名前で読む命令は、もう無いので失敗してよい。
 
    ```
-   uv run python -m tools.ops.aws_removal count-commands --profile <管理者のプロファイル> --folder ~/odyssey_aws_removal/after
-   uv run python -m tools.ops.aws_removal remaining --folder ~/odyssey_aws_removal/after
+   uv run python -m tools.ops.aws_removal count-commands --folder ~/odyssey_aws_removal/after
+   uv run python -m tools.ops.aws_removal remaining --folder ~/odyssey_aws_removal/after --before ~/odyssey_aws_removal/before
    ```
 
-   数えられない物は、0 と読まない。残りがある間は、順 10 へ進まない。一覧に無い物が見つかったら、消さずに、何かを確かめてから決める。
+   数えられない物は、0 と読まない。残りがある間は、順 10 へ進まない。一覧に無い物が見つかったら、消さずに、何かを確かめてから決める。`S3GatewayEndpoint` が残っていると出たら、研究用かを確かめる: CloudFormation の画面で「削除済み」の `odyssey-foundation` の「リソース」を開き、`S3GatewayEndpoint` の物理 ID と、残っている `vpce-…` を比べる。違えば研究用でないので、`--before` に消す前のフォルダを渡し、`--seen` で残す。
 5. 今の Mac の `~/.aws/` から、プロファイル `odyssey-runner`・`odyssey-migrator`・`odyssey-migrator-user` の行を消す。`odyssey-mt5-probe` は残す。
+6. 「合格」の後に、結果を残して、数えた出力を消す（D71 の仮決定 159）。
+   - 【Claude】日付・コマンド・終了コード・結果の 1 行（合格）を、順 8 の結果と同じ D71 の追補に記録し、PR で main に入れる。鍵の識別子・口座の番号・ARN は書かない。
+   - 【人間】記録が main に入った後に、数えた出力を消す（鍵の識別子と、口座の番号が入っている）。今の Mac の `~/odyssey_aws_removal/` と、`~/Downloads/` の `odyssey_aws_removal_*.tar.gz`、CloudShell の `~/odyssey_aws_removal/` と `~/odyssey_aws_removal_*.tar.gz`。
 
 ## 順 8c: 残っている、AWS のコードと設計文書を消す PR を入れる
 

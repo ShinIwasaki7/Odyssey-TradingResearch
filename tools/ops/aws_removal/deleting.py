@@ -6,11 +6,7 @@
 
 from __future__ import annotations
 
-import json
-import shlex
-from collections.abc import Sequence
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Final
 
 from tools.ops.aws_removal.counting import Counted
@@ -27,10 +23,10 @@ from tools.ops.aws_removal.resources import (
     STACK,
 )
 
-__all__ = ["Step", "delete_steps", "orphans", "version_batches"]
+__all__ = ["Step", "delete_steps", "failed_resources_command", "orphans"]
 
-#: 1 回の `delete-objects` に渡せる数の上限（AWS の決まり）。
-BATCH: Final = 1000
+#: 1 回の `delete-objects` に渡す数（AWS の上限は 1000。引数の長さの上限に届かない数にした）。
+BATCH: Final = 500
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,19 +53,38 @@ def orphans(counted: Counted) -> tuple[str, ...]:
     )
 
 
-def version_batches(counted: Counted) -> tuple[str, ...]:
-    """台帳の保存先の過去の版と削除の印を消す、`delete-objects` の入力（JSON）。"""
-    return tuple(
-        json.dumps({"Objects": list(counted.versions[start : start + BATCH]), "Quiet": True})
-        for start in range(0, len(counted.versions), BATCH)
+def failed_resources_command() -> str:
+    """削除に失敗した物の名前と理由を見る、読むだけの命令。"""
+    query = (
+        'StackResources[?ResourceStatus==`"DELETE_FAILED"`]'
+        ".{Name:LogicalResourceId,Type:ResourceType,Reason:ResourceStatusReason}"
+    )
+    return (
+        f"aws cloudformation describe-stack-resources --stack-name {STACK}"
+        f" --query '{query}' --output json --region {REGION}"
     )
 
 
-def delete_steps(counted: Counted, profile: str, batch_files: Sequence[Path]) -> list[Step]:
-    """消す順番: 鍵 → バケット → スタック → 利用者。"""
+def _delete_versions() -> str:
+    """台帳の保存先の、過去の版と削除の印を全部消す命令（`jq` は CloudShell に入っている）。
+
+    消し残しがあっても、続く `delete-bucket` が、空でないバケットを断る。
+    """
+    return (
+        f"aws s3api list-object-versions --bucket {LEDGER_BUCKET}"
+        " --query '[Versions,DeleteMarkers][].{Key:Key,VersionId:VersionId}' --output json"
+        f" --region {REGION}"
+        f" | jq -c 'range(0;length;{BATCH}) as $i | {{Objects:.[$i:$i+{BATCH}],Quiet:true}}'"
+        f" | while IFS= read -r batch; do aws s3api delete-objects --bucket {LEDGER_BUCKET}"
+        f' --delete "$batch" --region {REGION} < /dev/null || exit 1; done'
+    )
+
+
+def delete_steps(counted: Counted) -> list[Step]:
+    """消す順番: 鍵 → バケット → スタック → 利用者。管理者の AWS CloudShell で実行する形。"""
 
     def aws(command: str) -> str:
-        return f"aws {command} --profile {shlex.quote(profile)} --region {REGION}"
+        return f"aws {command} --region {REGION}"
 
     steps = [
         Step(
@@ -117,20 +132,15 @@ def delete_steps(counted: Counted, profile: str, batch_files: Sequence[Path]) ->
             aws(f"s3api delete-bucket --bucket {RESEARCH_BUCKET}"),
         ]
     if counted.of("bucket", LEDGER_BUCKET):
-        buckets += [
-            aws(
-                f"s3api delete-objects --bucket {LEDGER_BUCKET}"
-                f" --delete {shlex.quote(f'file://{file}')}"
-            )
-            for file in batch_files
-        ]
+        buckets.append(_delete_versions())
         buckets.append(aws(f"s3api delete-bucket --bucket {LEDGER_BUCKET}"))
     if buckets:
         steps.append(
             Step(
                 "バケットを、中身ごと消す（戻せない）",
                 tuple(buckets),
-                "途中で切れたら、スタックへ進まずに、数え直す。",
+                "CloudShell は、操作が無いまま時間がたつと切れる。途中で切れたら、"
+                "スタックへ進まずに、数え直す。",
             )
         )
     if counted.of("stack", STACK):

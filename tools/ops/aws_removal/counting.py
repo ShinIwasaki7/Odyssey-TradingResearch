@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import re
 import shlex
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -17,7 +17,6 @@ from typing import Any, Final
 
 from tools.ops.aws_removal.resources import (
     INSIDE,
-    LEDGER_BUCKET,
     LISTED,
     MIGRATOR_USER,
     PROBE_OPERATOR,
@@ -28,12 +27,14 @@ from tools.ops.aws_removal.resources import (
     Found,
 )
 
-__all__ = ["Counted", "count_commands", "load"]
+__all__ = ["CLOUDSHELL_ROOT", "Counted", "count_commands", "load"]
+
+#: 管理者の AWS CloudShell の中で、出力を保存するフォルダ。
+CLOUDSHELL_ROOT: Final = "~/odyssey_aws_removal"
 
 _CALLER: Final = "caller"
 _KEYS: Final = {RUNNER_USER: "keys_runner", MIGRATOR_USER: "keys_migrator"}
 _STACK_RESOURCES: Final = "stack_resources"
-_VERSIONS: Final = "ledger_versions"
 _PROJECT: Final = 'Project:Tags[?Key==`"Project"`]|[0].Value'
 
 #: 種類 → (保存するファイルの名前, `aws` の命令, `--query`)。口座にある物を、絞らずに全部出す。
@@ -48,7 +49,7 @@ _LISTS: Final[dict[str, tuple[str, str, str]]] = {
     "stack": (
         "stacks",
         "cloudformation describe-stacks",
-        "Stacks[].{Name:StackName,"
+        "Stacks[].{Name:StackName,Status:StackStatus,"
         'Admin:Parameters[?ParameterKey==`"AdminPrincipalArn"`]|[0].ParameterValue}',
     ),
     "role": ("roles", "iam list-roles", "Roles[].RoleName"),
@@ -97,48 +98,44 @@ class _Unreadable(Exception):
     """出力が無い・空・形が違う。"""
 
 
-def _save(command: str, query: str, profile: str, file: Path) -> str:
+def _save(command: str, query: str, file: str) -> str:
     return (
-        f"aws {command} --query {shlex.quote(query)} --output json"
-        f" --profile {shlex.quote(profile)} --region {REGION} > {shlex.quote(str(file))}"
+        f"aws {command} --query {shlex.quote(query)} --output json --region {REGION}"
+        f" > {CLOUDSHELL_ROOT}/{file}.json"
     )
 
 
-def count_commands(profile: str, folder: Path) -> str:
-    """数える命令の文。1 つが失敗しても続け、失敗した物は、読むときに「確かめられない」とする。"""
+def count_commands(name: str) -> str:
+    """管理者の AWS CloudShell で数える命令の文。最後に、出力を 1 つのファイルにまとめる。
+
+    1 つが失敗しても続け、失敗した物は、読むときに「確かめられない」とする。
+    """
     account = (
         " --account-id $(aws sts get-caller-identity --query Account --output text"
-        f" --profile {shlex.quote(profile)} --region {REGION})"
+        f" --region {REGION})"
     )
     lines = [
-        f"mkdir -p {shlex.quote(str(folder))}",
-        _save("sts get-caller-identity", "Arn", profile, folder / f"{_CALLER}.json"),
+        f"mkdir -p {CLOUDSHELL_ROOT}/{name}",
+        _save("sts get-caller-identity", "Arn", f"{name}/{_CALLER}"),
     ]
-    for name, command, query in _LISTS.values():
+    for file, command, query in _LISTS.values():
         text = command + account if command.startswith("budgets ") else command
-        lines.append(_save(text, query, profile, folder / f"{name}.json"))
+        lines.append(_save(text, query, f"{name}/{file}"))
     lines += [
         _save(
             f"iam list-access-keys --user-name {user}",
             "AccessKeyMetadata[].AccessKeyId",
-            profile,
-            folder / f"{name}.json",
+            f"{name}/{file}",
         )
-        for user, name in _KEYS.items()
+        for user, file in _KEYS.items()
     ]
     lines += [
         _save(
             f"cloudformation describe-stack-resources --stack-name {STACK}",
             'StackResources[].{Name:LogicalResourceId,Id:PhysicalResourceId||`""`}',
-            profile,
-            folder / f"{_STACK_RESOURCES}.json",
+            f"{name}/{_STACK_RESOURCES}",
         ),
-        _save(
-            f"s3api list-object-versions --bucket {LEDGER_BUCKET}",
-            "[Versions,DeleteMarkers][].{Key:Key,VersionId:VersionId}",
-            profile,
-            folder / f"{_VERSIONS}.json",
-        ),
+        f"tar -czf {CLOUDSHELL_ROOT}_{name}.tar.gz -C {CLOUDSHELL_ROOT} {name}",
     ]
     return "\n".join(lines)
 
@@ -186,13 +183,27 @@ def _tagged(kind: str, item: Any) -> list[Found]:
     return [Found(kind, item["Project"] or "", _ident(item["Id"]))]
 
 
-def _endpoint(kind: str, item: Any) -> list[Found]:
+def _endpoint(known: str | None, kind: str, item: Any) -> list[Found]:
+    """スタックの中の識別子が分かれば、それだけを一覧の物とする。分からなければ、厳しい側に読む。"""
     ident = _ident(item["Id"])
     ours = (item["Type"], item["Service"]) == ("Gateway", f"com.amazonaws.{REGION}.s3")
-    return [Found(kind, S3_ENDPOINT if ours else ident, ident)]
+    return [Found(kind, S3_ENDPOINT if ours and known in (None, ident) else ident, ident)]
+
+
+def _known_endpoint(folders: Sequence[Path]) -> str | None:
+    """スタックがあった時の出力から、スタックの中の VPC エンドポイントの識別子を読む。"""
+    for folder in folders:
+        try:
+            for item in _items(folder, _STACK_RESOURCES):
+                if item["Name"] == S3_ENDPOINT:
+                    return _ident(item["Id"])
+        except (_Unreadable, KeyError, TypeError):
+            continue
+    return None
 
 
 def _stack(kind: str, item: Any) -> list[Found]:
+    _text(item["Status"])
     return [Found(kind, name := _text(item["Name"]), name)]
 
 
@@ -215,7 +226,6 @@ def _plain(kind: str, item: Any) -> list[Found]:
 _READERS: Final[dict[str, Callable[[str, Any], list[Found]]]] = {
     "instance": _tagged,
     "volume": _tagged,
-    "endpoint": _endpoint,
     "stack": _stack,
     "user": _user,
 }
@@ -228,10 +238,12 @@ class Counted:
     found: tuple[Found, ...]
     #: 確かめられない種類 → 理由。
     unreadable: dict[str, str]
-    #: 台帳の保存先の、過去の版と削除の印（`Key`・`VersionId`）。
-    versions: tuple[dict[str, str], ...]
     #: 管理者の名乗りでない・正しい口座と確かめられない、などの理由。
     wrong_caller: tuple[str, ...]
+    #: スタックの前の削除が失敗したまま残っているか。
+    stack_failed: bool
+    #: S3 のゲートウェイ型の VPC エンドポイントを、スタックの中の識別子で見分けたか。
+    endpoint_known: bool
 
     def of(self, kind: str, name: str) -> tuple[Found, ...]:
         """一覧の名前 1 つに当たる物。"""
@@ -278,11 +290,15 @@ def _wrong_caller(folder: Path, found: list[Found], *, users: bool, stacks: bool
     return wrong
 
 
-def load(folder: Path) -> Counted:
-    """保存した出力を全部読む。読めない種類は `unreadable` に入れ、0 と数えない。"""
+def load(folder: Path, before: Path | None = None) -> Counted:
+    """保存した出力を全部読む。読めない種類は `unreadable` に入れ、0 と数えない。
+
+    `before` は、スタックを消す前に数えたフォルダ。VPC エンドポイントの識別子だけを読む。
+    """
+    known = _known_endpoint([folder] if before is None else [folder, before])
+    readers = _READERS | {"endpoint": partial(_endpoint, known)}
     found: list[Found] = []
     unreadable: dict[str, str] = {}
-    versions: list[dict[str, str]] = []
 
     def attempt(kind: str, read: Callable[[], list[Found]]) -> None:
         try:
@@ -293,7 +309,7 @@ def load(folder: Path) -> Counted:
             unreadable[kind] = "出力の形が想定と違う"
 
     def listing(kind: str, name: str) -> list[Found]:
-        reader = _READERS.get(kind, _plain)
+        reader = readers.get(kind, _plain)
         return [one for item in _items(folder, name) for one in reader(kind, item)]
 
     for kind, (name, _, _) in _LISTS.items():
@@ -327,20 +343,15 @@ def load(folder: Path) -> Counted:
             for item in items
         ]
 
-    def ledger_versions() -> list[Found]:
-        if has("bucket", LEDGER_BUCKET):
-            versions.extend(
-                {"Key": _text(item["Key"]), "VersionId": _text(item["VersionId"])}
-                for item in _items(folder, _VERSIONS)
-            )
-        return []
-
     attempt("access-key", keys)
     attempt("stack-resource", stack_resources)
-    attempt("bucket", ledger_versions)
     if "user" in unreadable:
         unreadable["user-permission"] = unreadable["user"]
     wrong = _wrong_caller(
         folder, found, users="user" not in unreadable, stacks="stack" not in unreadable
     )
-    return Counted(tuple(found), unreadable, tuple(versions), tuple(wrong))
+    failed = has("stack", STACK) and any(
+        item["Name"] == STACK and item["Status"] == "DELETE_FAILED"
+        for item in _items(folder, _LISTS["stack"][0])
+    )
+    return Counted(tuple(found), unreadable, tuple(wrong), failed, known is not None)
