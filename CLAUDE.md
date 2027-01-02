@@ -48,7 +48,7 @@ FX 戦略研究基盤（Python 3.12、import 名 `odyssey_fx`）。
 
 ## Compact Instructions
 
-コンテキストを圧縮して要約を書くとき（自動の圧縮と `/compact`）の決まり。**取り直せない物は原文のまま残し、取り直せる物は場所だけ残す**。
+コンテキストを圧縮して要約を書くとき（自動の圧縮と `/compact`）の決まり。**取り直せない物は原文のまま残し、取り直せる物は場所だけ残す**（人間の決定 2027-01-02。決定記録 `docs/decisions/0053-compaction-keeps-what-cannot-be-refetched.md`）。
 
 残す物（上ほど優先。入り切らないときは下から削る）:
 
