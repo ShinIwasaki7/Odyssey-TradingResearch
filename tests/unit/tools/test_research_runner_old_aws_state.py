@@ -88,8 +88,22 @@ CLOUD_FILES: dict[str, Any] = {
     "result_mirror_notices.json": {"issue": 901, "noticed": [SWITCHED], "reproduce_waits": []},
     "ledger_mirror.json": {"etag": None, "broken": True},
     "intake_hold.json": {"reason": "mac_full", "since": AT},
-    f"final_copy/{AWS}.json": {"schema_version": 1, "card_id": AWS, "ready": True},
+    f"final_copy/{AWS}.json": {
+        "schema_version": 1,
+        "card_id": AWS,
+        "version_prefix": "runs/experiments/c_aws_done/v1",
+        "work_root": "/nonexistent/odyssey-workcopy",
+        "roots": ["/nonexistent/odyssey-workcopy/private/h-20270101-aws-done--final"],
+        "baseline": None,
+        "sealed": {"data/snapshots/x/FORWARD_HOLDOUT/bars.parquet": 10},
+        "sealed_dirs": ["data/snapshots/x/FORWARD_HOLDOUT"],
+        "ready": True,
+        "sealed_removed": False,
+        "reflected": False,
+        "kept": ["final/run-1/attempts/1"],
+    },
     f"reflect/{AWS}--attempt-1.json": {"schema_version": 1, "steps": []},
+    f"reflect/{AWS}--screening.json": {"schema_version": 1, "steps": []},
 }
 #: 出来事の記録の、今は書かない種類。
 OLD_EVENTS: tuple[dict[str, Any], ...] = (
@@ -255,6 +269,27 @@ def test_steps_go_on_with_the_old_state(rig: Rig, broken: bool) -> None:
         assert rig.card(card_id)["phase"] == "C14" and not rig.card(card_id)["reasons"]
     assert set(rig.card(AWS)["procs"]) == {"review", "reproduce", "report-v1"}
     assert all((rig.paths.cloud_dir / name).is_file() for name in CLOUD_FILES)
+
+
+def test_the_weekly_summary_reads_the_old_events(rig: Rig) -> None:
+    """前の週の出来事の記録に AWS の出来事が残っていても、週の要約を書ける（`_put_old_state` は
+    週の要約が済んだ形なので、ここでは、まだ書いていない週にして、出来事を前の週に置く）。"""
+    _put_old_state(rig)
+    store = StateStore(rig.paths.state_dir)
+    state = store.load_global()
+    assert state is not None
+    state.weekly_last_week = "2026-11-09"
+    store.save_global(state)
+    rig.paths.events_path.write_text(
+        "".join(json.dumps({"at": "2026-11-18T00:00:00Z", **item}) + "\n" for item in OLD_EVENTS)
+    )
+    notes = rig.step()
+    assert not [note for note in notes if "ツールの失敗" in note], notes
+    assert rig.state()["weekly_last_week"] == "2026-11-16"
+    summary = [issue for issue in rig.world.issues.values() if issue.label == "runner-weekly"]
+    assert len(summary) == 1 and len(summary[0].comments) == 1
+    assert summary[0].comments[0].body.startswith("週: 2026-11-16〜2026-11-22\n")
+    assert "AWS" not in summary[0].comments[0].body
 
 
 def test_a_retired_stop_whose_issue_cannot_be_closed_does_not_stop_the_steps(
