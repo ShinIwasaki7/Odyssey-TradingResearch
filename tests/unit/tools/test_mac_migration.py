@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from odyssey_fx.app.config.sealed_image import SEALED_IMAGE_PATH, load_sealed_mount
 from tools.ops.claude_api import design_audit, evaluator
 from tools.ops.mac_migration import checks, listing
 from tools.ops.mac_migration.cli import main
@@ -200,7 +201,6 @@ def world(tmp_path: Path) -> World:
         ".gitignore": b"/data/raw/\n/data/*/*/*\n!/data/*/*/manifest.json\n.DS_Store\nruns/\n"
         b".claude/worktrees/\n",
         ".python-version": b"3.12.13\n",
-        checks.MOUNT_CONFIG: f"mount_point: {tmp_path / 'Volumes' / 'sealed'}\n".encode(),
         ".claude/settings.json": json.dumps({"permissions": {"deny": deny}}).encode(),
         "research/trial_ledger.jsonl": LEDGER,
         "research/adoption_reviews.jsonl": b"",
@@ -686,7 +686,7 @@ class Moved:
         assert code == 0, text
         return path
 
-    def post(self) -> dict[str, checks.Check]:
+    def post(self, read_mount: checks.MountReader | None = None) -> dict[str, checks.Check]:
         after = self.hashed(f"after{len(list(self.before.parent.iterdir()))}.json")
         before, payload = listing.load(self.before, listing.BEFORE)
         results = checks.postcheck(
@@ -695,7 +695,7 @@ class Moved:
             before=before,
             payload=payload,
             after=listing.load(after, listing.AFTER)[0],
-            volumes=self.volumes,
+            read_mount=read_mount or (lambda _: self.volumes / "sealed"),
         )
         return {item.name: item for item in results}
 
@@ -805,13 +805,21 @@ def test_postcheck_fails_when_research_data_needs_the_image(moved: Moved) -> Non
 
 def test_postcheck_needs_the_configured_mount_point(moved: Moved) -> None:
     name = "封印のリンクの先がイメージの中にある（イメージを開いて実行する）"
-    config = moved.world.repo / checks.MOUNT_CONFIG
-    other = moved.volumes / "another"
-    for text in (f"mount_point: {other}", "mount_point: null", "mount_point: /tmp/x", "[", "- x"):
-        config.write_text(text, encoding="utf-8")
-        assert not moved.post()[name].ok
+    assert not moved.post(lambda _: moved.volumes / "another")[name].ok
+    # main の設定の読み方（`load_sealed_mount`）で、無い・空・形の違う設定はどれも不合格。
+    config = moved.world.repo / SEALED_IMAGE_PATH
+    for text in (
+        "schema_version: 1\nmount_point: null\n",
+        "schema_version: 1\nmount_point: /tmp/x\n",
+        "schema_version: 1\nmount_point: /Volumes/not-this-image\n",
+        "schema_version: 1\n",
+        "[",
+        "- x",
+    ):
+        _write(config, text.encode())
+        assert not moved.post(load_sealed_mount)[name].ok
     config.unlink()
-    assert "決まっていない" in moved.post()[name].problems[0]
+    assert "決まっていない" in moved.post(load_sealed_mount)[name].problems[0]
 
 
 def test_postcheck_looks_at_remote_login(moved: Moved) -> None:
