@@ -24,7 +24,7 @@
 6. 空き（スロット）を、起動待ち（C3）→ 段の比較（CT。D45 §22）→ 審査の予約 → 最終検証の予約 →
    再現の予約 の順に渡す
    （起動の前の検査。D25 §4.4・§4.5）。再現だけは、元の計算と同じコミットの別の worktree
-   （AWS では仕事のコミット）で実行する（D56）。使い終わった worktree は 1 歩ごとに片づける。
+   で実行する（D56）。使い終わった worktree は 1 歩ごとに片づける。
 7. 取り出し（D25 §3.6）、発想役（§3.7）、週の要約（§7）。取り出しと発想役の起動は、口ごとの
    上限（`configs/runner/intake.yaml`。人間の決定 256、D27 §4.6。`intake`）に従う。
 8. 図の書き手（D41 §4.5・§4.8、仮置き 25〜27）: 作成中の図の書き手の終わりは、カードの段より
@@ -49,9 +49,9 @@ import re
 import shutil
 import signal
 import stat
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Final, NamedTuple
@@ -59,32 +59,7 @@ from zoneinfo import ZoneInfo
 
 import yaml
 
-from tools.cloud.compute_agent.job import (
-    DONE_FILE,
-    JOB_FILE,
-    REFLECT_PLAN_FILE,
-    STARTED_FILE,
-    BaselineSpec,
-    JobSpec,
-    VersionDirSpec,
-    job_key,
-    job_payload,
-    listing_digest,
-    shared_baseline_prefix,
-    validate_spec,
-)
-from tools.cloud.compute_agent.upload import RUN_MANIFEST
-from tools.cloud.spread_transfer import MANIFEST_FILE as SPREAD_MANIFEST_FILE
-from tools.cloud.spread_transfer import (
-    SPREAD_TABLES_PREFIX,
-    SpreadTransferRefused,
-    experiment_spread_tables,
-    local_table_problem,
-    transferable_table_sha256,
-)
-from tools.ops.baselines import delivery as baseline_delivery
 from tools.ops.baselines import prereg as baseline_prereg
-from tools.ops.baselines import share as baseline_share
 from tools.ops.hypothesis_cards.card import Card, CardFormatError, parse_card
 from tools.ops.hypothesis_cards.emit import dump_document
 from tools.ops.hypothesis_cards.generate import (
@@ -110,12 +85,10 @@ from tools.ops.hypothesis_cards.queue import (
 from tools.ops.hypothesis_cards.repo import HYPOTHESES_DIR, LOOPS_DIR, RepoView, ToolFailure
 from tools.ops.hypothesis_cards.screening import (
     CARD_PREREG_REJECTED,
-    GRID_TRIALS,
     check_change,
     screen_card,
     verify_preregistration,
 )
-from tools.ops.research_runner import final_copy
 from tools.ops.research_runner.baseline_state import (
     BASELINE_DONE,
     BASELINE_MOUTH,
@@ -129,56 +102,14 @@ from tools.ops.research_runner.boot import is_new_boot
 from tools.ops.research_runner.bundle import FIGURE_ROLE
 from tools.ops.research_runner.bundle import REVIEW_LEDGER as REVIEW_LEDGER
 from tools.ops.research_runner.bundle import TRIAL_LEDGER as TRIAL_LEDGER
-from tools.ops.research_runner.cloud import (
-    DONE_STATUS_OK,
-    DONE_STATUS_UNKNOWN,
-    LAUNCH_RETRY_LIMIT,
-    LOST_GRACE,
-    UNREACHABLE_LIMIT,
-    CloudUnavailable,
-    DoneMarks,
-    Effect,
-    JobEvent,
-    JobRecord,
-    JobState,
-    JobStore,
-    LaunchRefused,
-    LaunchRequest,
-    LedgerSource,
-    Machines,
-    UnreachableClock,
-    find_strays,
-    job_id_for,
-    marks_of,
-    month_of,
-    month_spend,
-    parse_done,
-    plan_launch,
-    transition,
-    window_cost,
-    window_seconds,
-)
-from tools.ops.research_runner.cloud_tidy import (
-    INDEX_DIR,
-    StrayLog,
-    deletion_order,
-    index_dirs,
-    is_repro_copy,
-    is_trial_units_record,
-    listing_line,
-    repro_prefix,
-    run_prefix,
-)
 from tools.ops.research_runner.commands import (
     run_stage_command,
     stage_table_command,
     unlisted_command,
 )
 from tools.ops.research_runner.compute import (
-    PLACE_AUTO,
     PLACE_AWS,
     PLACE_MAC,
-    AwsSettings,
     PlaceStore,
     compute_from_view,
 )
@@ -228,20 +159,6 @@ from tools.ops.research_runner.figure_store import (
     order_candidates,
     valid_card_id,
 )
-from tools.ops.research_runner.final_copy import (
-    Downloader,
-    NotEnoughSpace,
-    SealedFailure,
-    StoreDownloader,
-    WorkcopyOnOtherDisk,
-    close_copy,
-    diagnosis_of,
-    discard_copy,
-    open_copy,
-    remove_sealed,
-    sealed_places,
-    session_name,
-)
 from tools.ops.research_runner.finished import recorded_in, settled, tidy_target
 from tools.ops.research_runner.github_rows import comments_after
 from tools.ops.research_runner.ideas import (
@@ -269,7 +186,6 @@ from tools.ops.research_runner.ledger_rows import (
     review_row_count,
     screening_experiments,
     stage_experiments,
-    start_row_count,
 )
 from tools.ops.research_runner.main_ci import (
     LONG_WAIT,
@@ -280,15 +196,6 @@ from tools.ops.research_runner.main_ci import (
     record_of,
 )
 from tools.ops.research_runner.pending import pending_problems
-from tools.ops.research_runner.placement import (
-    REASON_AWS_LANE_BUSY,
-    REASON_FIXED,
-    REASON_MAC_FULL,
-    REASON_MAC_LANE_BUSY,
-    REASON_UNREACHABLE,
-    PlacementInputs,
-    decide_place,
-)
 from tools.ops.research_runner.ports import (
     BundleOutOfScope,
     ChangeOutput,
@@ -322,9 +229,6 @@ from tools.ops.research_runner.ports import (
 )
 from tools.ops.research_runner.reasons import (
     BOUNDARY_QUESTION,
-    HELD_OUTPUT,
-    HELD_OUTPUT_QUESTION,
-    REPRO_CONFLICT,
     REPRO_ENV,
     REPRO_REDO,
     REPRO_STOPS,
@@ -338,38 +242,24 @@ from tools.ops.research_runner.reasons import (
     reason,
     stall_variant,
 )
-from tools.ops.research_runner.reflect import (
-    NEVER_REFLECTED,
-    PlanProgress,
-    VersionDirConflict,
-    agent_plan,
-    plan_progress,
-    reflect_files,
-)
 from tools.ops.research_runner.repro import (
     MANIFEST_FILE,
     OLD_MISMATCH_DETAIL,
     OUTCOME_FILE,
-    REPRO_JOB_FLOOR,
     SEARCH_DIR,
     WORKTREE_PREFIX,
     EndKind,
     Origin,
     ReproEnd,
     classify_end,
-    job_out,
     latest_out,
     next_out,
     parse_verdict,
     read_origin,
-    snapshot_missing,
-    spread_table_missing,
-    swap_table_missing,
 )
 from tools.ops.research_runner.resources import (
     DISK_FLOOR_BYTES,
     MAX_SLOTS,
-    PARALLEL,
     SERIAL,
     estimate_seconds,
     plan_slots,
@@ -394,6 +284,11 @@ from tools.ops.research_runner.screening import (
     read_measure,
     read_outcome,
     settings_at,
+)
+from tools.ops.research_runner.spread_tables import (
+    SpreadTableInvalid,
+    experiment_spread_tables,
+    local_table_problem,
 )
 from tools.ops.research_runner.stage_runs import (
     LEDGER_SWITCHES,
@@ -433,6 +328,7 @@ from tools.ops.research_runner.state import (
     MAIN_CI_HALT,
     MAIN_CI_PASS,
     MAIN_CI_WAIT,
+    RETIRED_REASONS,
     CardPhase,
     CardState,
     GlobalState,
@@ -451,11 +347,7 @@ from tools.ops.research_runner.storage import (
 )
 from tools.ops.research_runner.store import (
     LocalStore,
-    ObjectInfo,
-    ObjectStore,
-    StoreUnavailable,
     VersionDir,
-    VersionStores,
     version_prefix,
 )
 from tools.ops.research_runner.texts import (
@@ -467,7 +359,6 @@ from tools.ops.research_runner.texts import (
     LAUNCH_GIT_NOTICE_TITLE,
     MAIN_CI_FAILED_TITLE,
     MAIN_CI_WAIT_TITLE,
-    MIRROR_TITLE,
     NOTICE_LABEL,
     NOTICE_TITLE,
     PLACE_NOTICE_INTRO,
@@ -493,7 +384,6 @@ from tools.ops.research_runner.texts import (
     STORAGE_CONFIG_NOTICE_TITLE,
     STORAGE_NOTICE_INTRO,
     STORAGE_NOTICE_TITLE,
-    STRAY_TITLE,
     WEEKLY_LABEL,
     WEEKLY_TITLE,
     PullText,
@@ -514,8 +404,6 @@ from tools.ops.research_runner.texts import (
     main_ci_resumed,
     main_ci_wait_body,
     main_ci_wait_failed,
-    mirror_body,
-    mirror_line,
     missing_component_lines,
     notice_body,
     notice_line,
@@ -529,8 +417,6 @@ from tools.ops.research_runner.texts import (
     repro_notice_line,
     repro_redo_added,
     repro_redo_refused,
-    repro_take_added,
-    repro_take_refused,
     screening_notice_line,
     since_line,
     stage_notice_line,
@@ -538,25 +424,7 @@ from tools.ops.research_runner.texts import (
     stall_question,
     storage_notice_line,
     storage_timeout_line,
-    stray_body,
-    stray_line,
     weekly_body,
-)
-from tools.ops.research_runner.workcopy import (
-    EXPERIMENTS_PREFIX,
-    BindingConflict,
-    MirrorCard,
-    MirrorReport,
-    binding_tree,
-    compare_results,
-    deletable_dirs,
-    fetch_version_dir,
-    forget_results,
-    is_binding_record,
-    mirror_mac_results,
-    own_copies,
-    result_manifest,
-    sync_tree,
 )
 
 # バイト列のハッシュの補助は `tools/ops/runner_ci/model.py` の `sha256_hex` に寄せた
@@ -564,7 +432,7 @@ from tools.ops.research_runner.workcopy import (
 from tools.ops.runner_ci.model import GitError
 from tools.ops.runner_ci.model import sha256_hex as _sha
 
-__all__ = ["CloudPorts", "Paths", "Ports", "Runner", "StepOutcome"]
+__all__ = ["Paths", "Ports", "Runner", "StepOutcome"]
 
 # 試行の台帳と審査の台帳のパス `TRIAL_LEDGER`・`REVIEW_LEDGER` は `bundle` の定義を import する
 # （D35 の PR 3-1。`as` の同名は、このモジュールの名前として参照できることの印）。
@@ -672,17 +540,6 @@ _REBUILD_REPRO: Final = "実行し直した run の詳細（照合の報告は�
 _BASELINE_CARD_STOPS: Final = frozenset(
     {"LEDGER_CHECK_FAILED", "VERSION_DIR_CONFLICT", "RUN_ARTIFACT_CONFLICT"}
 )
-#: Mac のカードに AWS で実行した基準の実験の写しを渡す試みの回数（最初の 1 回を含む。D45 第18節の
-#: 仮置き A3a-20 の残り = B・仮置き A3a-21）。写しの大きさを数えられない・取ってこられないときは、
-#: その 1 歩では起動せず次の 1 歩で取り直し、この回数目も失敗したら理由のファイルだけの写しの
-#: ルートディレクトリを渡して起動する。人間は確認のページで「例 3 歩」を見て選んだ。
-#: Voyager Research Engine の 1 歩の間隔の既定は 300 秒（`cli.py` の `plist_text`）なので、
-#: およそ 10〜15 分で短い接続の切れを越えられる。
-BASELINE_COPY_TRIES: Final = 3
-#: 写しの試みの回数を数えるカードの `checks` の項目（`{"version": 版, "count": 失敗の回数}`）。
-_BASELINE_COPY_TRIES_CHECK: Final = "baseline_copy_tries"
-
-
 #: 換算が原因で失敗した期間を調べる版（カードの `checks` の鍵。実行記録が main に入った時に書き、
 #: 調べ終えたら消す。D25 §4.6 の `CONVERSION_STALE`）。
 _CONVERSION_CHECK: Final = "conversion_check"
@@ -763,17 +620,6 @@ class Paths:
     def proc_dir(self, card: str, name: str, attempt: int) -> Path:
         return self.state_dir / "procs" / card / name / str(attempt)
 
-    def screening_dir(self, card: str) -> Path:
-        """Voyager Research Engine の保存先の事前スクリーニングの保存先（D46 実装 PR 4 の保存先）。
-
-        版のディレクトリが手元に無いカード（AWS のカード。版のディレクトリの正本は研究の保存先
-        （S3））の試みごとの保存先 `attempts/<試みの番号>/` だけが、ここを使う（事前スクリーニングの
-        プロセスは Mac で実行される。正常に終わった試みの成果物は研究の保存先の版の保存先へ。決定
-        D46-M1 = A）。手元に同じ名前の版のディレクトリを作ると、束縛の記録の読み方
-        （`workcopy.binding_tree`）が手元の側を見て S3 の束縛の記録を落とすため。Mac のカードは
-        版の保存先（`version_screening_dir`）。"""
-        return self.runner_dir / "screening" / card
-
     def version_screening_dir(self, experiment: str) -> Path:
         """版の保存先の事前スクリーニングの保存先 `runs/experiments/<実験>/v1/screening/`
         （決定 D46-P17・D46-L2。事前スクリーニングは版 1 だけ。決定 D46-P10）。"""
@@ -784,8 +630,9 @@ class Paths:
 
     @property
     def cloud_dir(self) -> Path:
-        """外の保存先の記録（反映の計画・束縛の記録の写しの記録）。カードの状態のファイルとは
-        別の保存先（D37 仮置き 62）。"""
+        """カードの場所の記録（`places/`）の保存先。カードの状態のファイルとは別の保存先（D37
+        仮置き 62）。AWS を使っていた頃の記録（外の仕事・写し・計画など）のファイルも残っている
+        ことがあるが、読まない（D71 §7.13）。"""
         return self.state_dir / "cloud"
 
     def repro_out(self, experiment: str, version: int) -> Path:
@@ -803,20 +650,6 @@ class Paths:
 
 
 @dataclass(frozen=True, slots=True)
-class CloudPorts:
-    """AWS のカードの口（D37 §5.1・§5.8。実装 PR 6）。研究の保存先は `Ports.stores.remote`。"""
-
-    settings: AwsSettings
-    machines: Machines
-    #: 最終検証の作業用の写し（D37 §5.3.4、実装 PR 8）。研究の保存先から候補の run の詳細を取って
-    #: くる口（`None` なら保存先の口 `Ports.stores.remote` で読む）と、最終検証の読み手の役割の
-    #: 一時の名乗りで封印のデータを取ってくる口を作る関数（名乗りの名前 → 口。`None` なら AWS の
-    #: カードの最終検証はツールの失敗）。
-    research_reader: Downloader | None = None
-    final_reader: Callable[[str], Downloader] | None = None
-
-
-@dataclass(frozen=True, slots=True)
 class Ports:
     clock: Clock
     git: Git
@@ -829,40 +662,12 @@ class Ports:
     gate: GateCheck
     #: `odyssey-fx` を実行するコマンドの頭（既定 `uv run --frozen odyssey-fx`）。
     odyssey: tuple[str, ...] = ("uv", "run", "--frozen", "odyssey-fx")
-    #: 版のディレクトリの保存先の選び方（保存先の口。D37 §5.3、実装 PR 5）。`None` は手元の
-    #: ディレクトリだけ（リポジトリのルートディレクトリ。いまと同じ）。
-    stores: VersionStores | None = None
-    #: AWS の計算機の口（`configs/runner/compute.yaml` に研究の保存先があるときだけ。D37 §5.1）。
-    #: `None` なら AWS のカードは実行できない（いまの動き: すべて Mac）。
-    cloud: CloudPorts | None = None
-    #: 試行台帳の保存先（S3）の正本を読む口（台帳の宣言が S3 のときだけ。D37 §5.4.3）。
-    ledger: LedgerSource | None = None
 
 
 @dataclass(frozen=True, slots=True)
 class StepOutcome:
     ran: bool
     notes: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True, slots=True)
-class _BaselineCopy:
-    """Mac のカードに渡す AWS の基準の実験の使い捨ての写しの計画（取ってくる前に研究の保存先の
-    一覧から数えた大きさ（バイト）と経路の区間の run の識別子。D45 第18節の仮置き A3a-10）。"""
-
-    experiment: str
-    runs: tuple[str, ...]
-    size: int
-
-
-@dataclass(frozen=True, slots=True)
-class _BaselineCopyFailed:
-    """渡すはずの基準の実験は分かっているが、写しの大きさを研究の保存先の一覧で数えられなかった
-    （D45 第18節の仮置き A3a-20 = B とその残り = B。起動の段で取り直すか、理由のファイルだけの
-    写しのルートディレクトリを渡す）。"""
-
-    experiment: str
-    detail: str
 
 
 class _LaunchGitFailed(ToolFailure):
@@ -916,20 +721,6 @@ class _Context:
     #: この 1 歩で出来事の歴史（閉じられたことがあるか）を読めなかった PR（頼めない。止まりの
     #: 時計は進める。後片付けの PR。D33 §3.9 の v1.0 の注記）。
     history_unread: set[int] = field(default_factory=set)
-    #: この 1 歩で S3・EC2 に届かなかった AWS のカード（6 時間の時計を消さない。D37 §5.3.5）。
-    cloud_failed: set[str] = field(default_factory=set)
-    #: この 1 歩で S3・EC2 に届いた（読み書き・起こす・状態を読むのどれかが成功した）。
-    cloud_ok: bool = False
-    #: この 1 歩で研究の保存先の手入れ（`_store_upkeep`）が届いた。`place: auto` の取り出しの
-    #: 「届くか」の印（D40 §3.1.2 の g・H5 (a)）。`cloud_ok` はほかの段でも立つので使わない。
-    store_ok: bool = False
-    #: 研究の保存先（S3）の版のディレクトリ → run の識別子（読めなければ `None`）。1 歩の中で 1 回
-    #: だけ作る。作れなかった（S3 に届かない）なら `s3_index_failed`（D37 の実装 PR 7）。
-    s3_run_index: dict[tuple[str, int], tuple[str, ...] | None] | None = None
-    s3_index_failed: bool = False
-    #: この 1 歩で「封印の写しを消せない」を数えたカード（1 歩で 2 回数えない。D37 第0.1節
-    #: 31 の E）。
-    sealed_left: set[str] = field(default_factory=set)
     #: この 1 歩で場所の記録を読めなかったカード（知らせの行は 1 歩に 1 回。D40 §8.7 の D2 a）。
     place_unread: set[str] = field(default_factory=set)
     #: 比較の基準の記録（基準の実験の識別子 → 記録。D45 §5.2 の表 2-B、実装 A-2）。B1 の記録の
@@ -945,12 +736,10 @@ class Runner:
         self.ports = ports
         self.store = StateStore(paths.state_dir)
         self.events = EventLog(paths.events_path)
-        #: 版のディレクトリの保存先（D37 §5.3.1）。研究の保存先（S3）が無ければすべて手元。
-        self.stores = ports.stores or VersionStores(local=LocalStore(paths.repo))
-        #: カードの実行の場所の固定（D37 §5.7、仮置き 34・62）と外の仕事の記録（§5.8）。
+        #: 版のディレクトリの読み口（リポジトリのルートディレクトリの下の `runs/`）。
+        self.local = LocalStore(paths.repo)
+        #: カードの実行の場所の固定（D37 §5.7、仮置き 34・62）。
         self.places = PlaceStore(paths.cloud_dir)
-        self.jobs = JobStore(paths.cloud_dir)
-        self.unreachable = UnreachableClock(paths.cloud_dir)
         #: 図の作成の記録と台本の保存先（D41 仮置き 10・27）。
         self.figures = FigureStore(paths.figures_dir)
         #: 比較の基準の記録（D45 §5.2 の表 2-B、実装 A-2）。
@@ -984,7 +773,6 @@ class Runner:
         restarted = is_new_boot(state.boot_id, boot)
         if boot:
             state.boot_id = boot
-        early = self._remove_sealed_offline(state, now)
         ports.git.fetch()
         ports.git.ensure_exec_worktree()
         ctx = _Context(
@@ -993,15 +781,14 @@ class Runner:
             now=now,
             origin=ports.git.origin_main(),
         )
-        ctx.notes.extend(early)
         self._load_baselines(ctx)
         if restarted:
             ctx.notes.append("起動し直した（G2 → 各カードに e17 を当てる）")
         self._close_orphan_issues(ctx)
+        self._drop_retired_reasons(ctx)
         self._watch_main_ci(ctx)
         self._preconditions(ctx)
         self._pause_request(ctx)
-        self._mark_repro_conflicts(ctx)
         self._mark_repro_redo(ctx)
         self._answers(ctx)
         self._auto_checks(ctx)
@@ -1010,14 +797,11 @@ class Runner:
             self._poll_figures(ctx)
         except ToolFailure as exc:
             ctx.notes.append(f"図の書き手の様子を読めない（次の 1 歩でやり直す）: {exc}")
-        self._sweep_final_copies(ctx)
         for card in self._active(ctx):
             self._advance(ctx, card)
         self._poll_finished_repro(ctx)
         for stage in (
             self._watch_ledger_lock,
-            self._store_upkeep,
-            self._ledger_mirror,
             self._exec_flow,
             self._cards_pr,
             self._merge_checks,
@@ -1025,9 +809,7 @@ class Runner:
             self._tidy,
             self._stage_upkeep,
             self._schedule,
-            self._cloud_strays,
             self._baseline_upkeep,
-            self._baseline_share,
             self._intake,
             self._ideator,
             self._figures,
@@ -1044,7 +826,6 @@ class Runner:
                 self._save_baselines(ctx)
                 self.store.save_global(ctx.state)
         self._place_notices(ctx)
-        self._settle_unreachable(ctx)
         state.last_step_at = format_time(now)
         self._prune_closed_seen(ctx)
         for card in ctx.cards.values():
@@ -1067,12 +848,6 @@ class Runner:
         waiting = ctx.state.main_ci.get("wait_issue")
         if waiting is not None:
             found.add(int(waiting))
-        stray = StrayLog(self.paths.cloud_dir).issue
-        if stray is not None:
-            found.add(stray)
-        mirror = self._mirror_notices()[0]
-        if mirror is not None:
-            found.add(mirror)
         for path in sorted(self.paths.notices_dir.glob("*.json")):
             issue = self._notice_record(path)[0]
             if issue is not None:
@@ -1130,7 +905,7 @@ class Runner:
 
     def _notice_once(self, *, name: str, title: str, intro: str, key: str, line: str) -> None:
         """答えを求めない知らせの issue（ラベル `NOTICE_LABEL`）に 1 行書く共通の口（D40 §8.7 の
-        E1N5。Mac の結果の写しの知らせ `_after_mirror` と同じ形）。
+        E1N5）。
 
         - `name`: 記録のファイルの名前（`runs/runner/state/notices/<name>.json`）。知らせの種類
           ごとに 1 つ。記録には issue の番号と、書き終えた出来事の鍵（`key`）だけを持つ。
@@ -1925,14 +1700,23 @@ class Runner:
         return True
 
     def _stopped(self, ctx: _Context) -> bool:
-        """全体の停止か（並びから範囲「AWS の起動」「定型 PR の merge」の理由を除いた残りが 1 つ
-        でもある。D40 §3.3.1 の作り方 3、D33 の決定 18）。"""
+        """全体の停止か（並びから、範囲「定型 PR の merge」「段の起動」の理由を除いた残りが 1 つ
+        でもある。D33 の決定 18、D45 §22）。"""
         return bool(ctx.state.stop_reasons())
 
-    def _aws_launch_stopped(self, ctx: _Context) -> bool:
-        """AWS の計算機を新しく起こしてはいけないか（全体の停止か、範囲「AWS の起動」の理由が
-        ある。D40 §3.3.1 の作り方 4）。"""
-        return self._stopped(ctx) or bool(ctx.state.aws_launch_reasons())
+    def _drop_retired_reasons(self, ctx: _Context) -> None:
+        """AWS をやめて無くなった止まりの理由（`state.RETIRED_REASONS`）が古い状態に残っていれば、
+        問いの issue を閉じて外す（D71 §7.13）。閉じられなければ残して、次の 1 歩でやり直す（残って
+        いる間も全体の停止に数えず、答えも読まない）。"""
+        for item in list(ctx.state.reasons):
+            if item.reason not in RETIRED_REASONS:
+                continue
+            try:
+                self._release_global(ctx, item.reason)
+            except ToolFailure as exc:
+                ctx.notes.append(f"無くなった止まり {item.reason} の issue を閉じられない: {exc}")
+            else:
+                ctx.notes.append(f"AWS をやめて無くなった止まりを外した: {item.reason}")
 
     # --- 前提 ------------------------------------------------------------------------
 
@@ -2253,6 +2037,8 @@ class Runner:
 
     def _answers(self, ctx: _Context) -> None:
         for item in list(ctx.state.reasons):
+            if item.reason in RETIRED_REASONS:
+                continue  # 無くなった止まり（`_drop_retired_reasons`）
             options = options_for(item.reason, variant=item.variant)
             if not options:
                 continue  # 答えを求めない理由（`MAIN_CI_FAILED`）: 知らせのコメントを読まない
@@ -2373,15 +2159,6 @@ class Runner:
             return True
         if action is Action.RERUN_SAME_VERSION:
             return self._rerun_same_version(ctx, card, identifier)
-        if action is Action.REFLECT_HELD:
-            # 残したエージェントの出力で反映し直す（D37 §5.3.6 の A）。段に戻ると `_restore_held` が
-            # 計画を作り直し、エージェントを起動せずに出力を反映する。
-            if not isinstance(card.checks.get("held_worker"), dict):
-                return False
-            self._release_card(ctx, card, identifier)
-            return True
-        if action is Action.TAKE_FIRST_REPRO:
-            return self._take_first_repro(ctx, card, item)
         if action is Action.REDO_REPRO:
             return self._redo_repro(ctx, card, item)
         if action is Action.REDO_STAGE:
@@ -2468,10 +2245,6 @@ class Runner:
             self._release_global(ctx, "DISK_LOW")
         if state.find_reason("QUEUE_EMPTY") is not None and queued_cards(self._view(ctx)):
             self._release_global(ctx, "QUEUE_EMPTY")
-        budget = state.find_reason("CLOUD_BUDGET")
-        if budget is not None and month_of(parse_time(budget.opened_at)) != month_of(ctx.now):
-            # 月の費用の数えは月ごと: 翌月の 1 日（UTC）に自動で外す（D37 §5.6）。
-            self._release_global(ctx, "CLOUD_BUDGET")
         if state.find_reason("LEDGER_CHECK_FAILED") is not None:
             pending = any(
                 card.find_reason("LEDGER_CHECK_FAILED") is not None for card in ctx.cards.values()
@@ -2483,7 +2256,6 @@ class Runner:
                 and state.exec_pr is None
                 and state.exec_sending is None
                 and self._ledger_quiet()
-                and not self._ledger_mirror_broken()
             ):
                 self._release_global(ctx, "LEDGER_CHECK_FAILED")
         self._read_stalled_orphans(ctx)
@@ -2718,14 +2490,17 @@ class Runner:
                 CardPhase.C14: self._c14_done,
             }
         try:
-            # AWS のカードの外の仕事（審査・再現・関門のレポート）の印を読み、終わった仕事の終了
-            # コードを処理の状態のディレクトリに書く（D37 §5.8。以後はいまの読み方のまま）。
-            self._cloud_poll_procs(ctx, card)
+            # AWS の計算機で実行していた処理の印が残るカード: 結果を手元に持ち帰っていなければ、
+            # 手元のファイルから終わりを読まずにツールの失敗にする（D71 §3.3 の 7）。「このカードを
+            # 終える」の途中なら、終わりを読まずに終える。
+            left = not _finished(card) and _left_jobs(card)
+            if left and card.ending is None:
+                self._require_home(card)
             told = True
-            if not _finished(card):
+            if not _finished(card) and not (left and self._place(ctx, card) != PLACE_MAC):
                 # 終わったカードは、終わりの PR が開いているか、別の理由で止まっていてこの段を
-                # 通っても、進行中の読み方をしない（D56 §5.7。Mac は `_poll_finished_repro`、AWS は
-                # 終わりを拾わない）。
+                # 通っても、進行中の読み方をしない（D56 §5.7。終わりは `_poll_finished_repro` が
+                # 拾う）。
                 told = self._poll_repro(ctx, card)
             # 前の 1 歩がコミットの後に送れなかった PR を先に送る（送れるまで段を進めない）。
             self._flush(ctx, card)
@@ -2743,22 +2518,10 @@ class Runner:
                 self._settle(ctx, card)
                 if card.phase == before:
                     break
-        except VersionDirConflict as exc:
-            # 版のディレクトリの正本が記録のままでも計画を済ませた姿でもない（書き手が 1 者の規則が
-            # 崩れた疑い）: 正本を変えずに止め、停止に残す（D37 §5.3.3・§5.6）。
-            self._stop_card(ctx, card, "VERSION_DIR_CONFLICT", str(exc))
-        except (StoreUnavailable, CloudUnavailable) as exc:
-            # S3・EC2 に届かない: AWS のカードは 6 時間まで「変化なし」で待ち、超えたらツールの失敗
-            # （D37 §5.3.5・§5.8 の e11、仮置き 19）。Mac のカードはいまのツールの失敗のまま。
-            # 場所の記録を読めないカードは、いまの Mac のカードと同じツールの失敗にする（この
-            # 受け手の中で失敗して 1 歩を落とさない。D40 §8.7 の D2 a）。
-            if self._place(ctx, card) == PLACE_AWS:
-                self._cloud_unreachable(ctx, card, str(exc))
-            else:
-                self._tool_failure(ctx, card, str(exc))
         except ToolFailure as exc:
             # git・gh・コマンドの一時の失敗: このカードのツールの失敗として数える（T4・
-            # D25 §4.6.1）。
+            # D25 §4.6.1）。手元に持ち帰っていない AWS のカード・場所の記録を読めないカードも
+            # ここに来る（`_require_home`）。
             self._tool_failure(ctx, card, str(exc))
         finally:
             # 外に作った PR・プロセスを状態に残す（次の 1 歩で同じものを作り直さない）。
@@ -3006,13 +2769,7 @@ class Runner:
         run = card.run or {}
         if not run.get("launching_at") or run.get("version") != card.version:
             return
-        if self._aws(card):
-            # 外の仕事: 起こした計算機の記録があれば引き取る（D37 §5.8 の e3。J0 のままなら
-            # 起動の順で照合して起こし直す）。
-            record = self._run_job(card)
-            if record is not None and record.state != JobState.J0.name:
-                self._adopt_run(card)
-            return
+        self._require_home(card)
         if read_run(self._run_dir(card)).launched:
             self._adopt_run(card)
 
@@ -3041,75 +2798,26 @@ class Runner:
         return settings.enabled
 
     def _screening_base(self, card: CardState) -> Path:
-        """事前スクリーニングの保存先（試みごとの保存先 `attempts/<試みの番号>/` の親）。
+        """事前スクリーニングの保存先（試みごとの保存先 `attempts/<試みの番号>/` の親）: 版の保存先
+        `runs/experiments/<実験>/v1/screening/`（決定 D46-P17・D46-L2）。正常に終わった試みの
+        成果物の写しもここに置く。"""
+        return self.paths.version_screening_dir(card.experiment)
 
-        版 1 の版のディレクトリが手元にあるカード（Mac のカード）は、版の保存先
-        `runs/experiments/<実験>/v1/screening/`（決定 D46-P17・D46-L2）で、正常に終わった試みの
-        成果物の写しもここに置く。手元に無いカード（AWS のカード。正本は研究の保存先）は、
-        事前スクリーニングのプロセスが Mac で実行されるので、試みごとの保存先を
-        Voyager Research Engine の保存先 `runs/runner/screening/<カード>/` に残す（成果物の写しは
-        研究の保存先の版の保存先。決定 D46-M1 = A）。カードの場所の記録が
-        読めなければ `ToolFailure`（呼び手の段はいまどおり、場所の読めないカードを起動しない）。"""
-        local = self.stores.version_dir(card.card_id, card.experiment, 1).local_path()
-        if local is None:
-            return self.paths.screening_dir(card.card_id)
-        return local / SCREENING_DIR
-
-    def _screening_reflect_plan(self, card: CardState) -> Path:
-        """AWS のカードの事前スクリーニングの成果物を研究の保存先に反映する計画の保存先
-        （D37 §5.3.3。Mac の Voyager Research Engine の反映の計画は `runs/runner/state/cloud/` の
-        中）。"""
-        return self.paths.cloud_dir / "reflect" / f"{card.card_id}--screening.json"
-
-    def _place_screening_result(self, card: CardState, attempt_dir: Path) -> None:
+    @staticmethod
+    def _place_screening_result(attempt_dir: Path) -> None:
         """es1 の試みの成果物 `screening.json`・`screening.md` を、版の保存先の `screening/` に置く
         （D46 §8.2 の「試みごとの置き場」の最後）。今の試みの保存先の物だけを写す（前の試みの
-        成果物が採用される道は無い）。
+        成果物が採用される道は無い）。写す先は、その試みの事前スクリーニングの保存先（試みごとの
+        保存先の親の親。起動の時に `_screening_base` で決めた所）。
 
-        - 版 1 の版のディレクトリが手元にあるカード（Mac のカード）: その試みの事前スクリーニングの
-          保存先（試みごとの保存先の親の親。起動の時に `_screening_base` で決めた所）に写す。
-        - 手元に無いカード（AWS のカード。決定 D46-M1 = A）: 研究の保存先（S3）の版の保存先に、
-          分析役の分析メモと同じ反映の規則（記録 → 計画 → 反映。D37 §5.3.3）で書く。書く前に、
-          同じ名前の物が別の中身で既にあれば、何も書かずに `VersionDirConflict`（カードを
-          `VERSION_DIR_CONFLICT` で止める。決定 D46-M2 = A）。届かなければ `StoreUnavailable`
-          （6 時間まで事前スクリーニング中のまま 1 歩ごとに書き直し、超えたらツールの失敗でカードを
-          止める。D37 §5.3.5。決定 D46-M2 = A）。どちらも状態を変える前に起きるので、
-          事前スクリーニングは実行し直さない（止まりの答えの後は事前スクリーニング中に戻り、
-          同じ試みの成果物を書き直す）。
-
-        手元のファイル（Mac のカードの写し・AWS のカードの計画）を書けなければ `OSError`。呼び手
-        （`_screening_done`）がツールの失敗にする（決定 D46-U1）。
+        手元のファイルを書けなければ `OSError`。呼び手（`_screening_done`）がツールの失敗にする
+        （決定 D46-U1）。
         """
-        target = self.stores.version_dir(card.card_id, card.experiment, 1)
-        if target.local_path() is not None:
-            base = attempt_dir.parent.parent
-            for name in (ARTIFACT_JSON, ARTIFACT_MD):
-                source = attempt_dir / name
-                if source.is_file():
-                    _copy_whole(source, base / name)
-            return
-        files: dict[str, bytes] = {}
+        base = attempt_dir.parent.parent
         for name in (ARTIFACT_JSON, ARTIFACT_MD):
             source = attempt_dir / name
             if source.is_file():
-                files[f"{SCREENING_DIR}/{name}"] = source.read_bytes()
-        differ: list[str] = []
-        for name, data in files.items():
-            found = target.info(name)
-            if found is None:
-                continue
-            digest = found.sha256
-            if digest is None:
-                stored = target.read(name)
-                digest = None if stored is None else _sha(stored)
-            if digest is not None and digest != _sha(data):
-                differ.append(name)
-        if differ:
-            raise VersionDirConflict(
-                differ,
-                "（事前スクリーニングの結果の保存先に、別の中身の物が既にある。何も書いていない）",
-            )
-        reflect_files(target, files, self._screening_reflect_plan(card))
+                _copy_whole(source, base / name)
 
     def _launch_screening(self, ctx: _Context, card: CardState) -> None:
         """事前スクリーニングを起動する（TS2: CS1 → CS2）。
@@ -3359,7 +3067,7 @@ class Runner:
             settings_at(self.ports.git.snapshot(str(record["commit"])), record)
         proc = card.procs.get("screening") or {}
         try:
-            self._place_screening_result(card, directory)
+            self._place_screening_result(directory)
         except OSError as exc:
             # 結果を手元に書けない（決定 D46-U1）: 1 回やり直し、2 回目でこのカードだけを止めて
             # 問う。段は事前スクリーニング中のままなので、答えの後は同じ試みの成果物を書き直す。
@@ -3495,15 +3203,7 @@ class Runner:
         if run is None:
             self._tool_failure(ctx, card, "実行中の run の記録が無い")
             return
-        if self._aws(card):
-            self._cloud_run_poll(ctx, card)
-            return
-        if self._attempt_plan(card).exists():
-            # ロックの拒否の再実行の退避（保存先の反映の計画）が途中で止まった: 包みのファイルを
-            # 読む前に同じ計画の続きを行う。元の場所の印がすべて消えた後に止まると「起動の印も終了
-            # コードも無い」と読まれ、プロセスが消えた run の失敗と取り違えるため（D37 §5.3.6）。
-            self._wait_locked(ctx, card)
-            return
+        self._require_home(card)
         files, alive = self._run_alive(ctx, card)
         if files.exit_code is not None:
             self._run_finished(ctx, card, files.exit_code)
@@ -3530,8 +3230,6 @@ class Runner:
 
     def _run_finished(self, ctx: _Context, card: CardState, code: int) -> None:
         run = card.run or {}
-        # Mac の run が終わった: 基準の実験の使い捨ての写しを消す（D45 第18節の仮置き A3a-10）。
-        self._drop_baseline_copy(card)
         locked = self.ports.wrapper.contract().locked_exit_code
         if locked is not None and code == locked:
             # 同じ版の実行中の印のロックが取れない拒否: run の失敗に数えず、待って
@@ -3541,7 +3239,7 @@ class Runner:
         if code != 0:
             self._run_failed(ctx, card, f"終了コード {code}")
             return
-        binding = self.ports.evaluation.binding(self._working_dir(self._run_dir(card)))
+        binding = self.ports.evaluation.binding(self._run_dir(card))
         hours = max(0, self._active_seconds(card, ctx.now)) / 3600
         run["finished"] = True
         self._run_event(ctx, card, "run_done", hours=hours)
@@ -3563,7 +3261,6 @@ class Runner:
     ) -> None:
         run = card.run or {}
         run["finished"] = True
-        self._drop_baseline_copy(card)  # 基準の実験の使い捨ての写し（D45 第18節の仮置き A3a-10）
         self._run_event(ctx, card, "run_failed")
         if _phase(card) is CardPhase.C5:
             item = card.find_reason("RUN_OVER_ESTIMATE")
@@ -3582,380 +3279,23 @@ class Runner:
         # （D25 §6.1 の 2。残すと起動の前の検査の 2 で他のカードも起動できない）。
         self._request_exec(ctx, card, "ledger")
 
-    # --- 保存先の口（D37 §5.3、実装 PR 5） ----------------------------------------------
+    # --- 版のディレクトリ ---------------------------------------------------------------
 
-    def _run_dir(self, card: CardState) -> VersionDir:
-        """実行中（実行済み）の run の版のディレクトリ（状態に残したパスから、カードの
-        保存先で）。"""
+    def _run_dir(self, card: CardState) -> Path:
+        """実行中（実行済み）の run の版のディレクトリ（状態に残したパス）。"""
         run = card.run or {}
-        return self.stores.at_path(card.card_id, Path(str(run["version_dir"])))
+        return Path(str(run["version_dir"]))
 
     def _version_store_dir(self, card: CardState, version: int) -> VersionDir:
         """版の版のディレクトリ（状態に run のパスがあればそれ。いまの読み方と同じ）。"""
         run = card.run or {}
         path = Path(str(run.get("version_dir") or self.paths.version_dir(card.experiment, version)))
-        return self.stores.at_path(card.card_id, path)
-
-    def _working_dir(self, version_dir: VersionDir) -> Path:
-        """評価のコマンドに渡す版のディレクトリのパス（D37 §5.3.4）。
-
-        手元のディレクトリ（Mac のカード）は正本のパスをそのまま返す（いまと同じ）。S3 などの
-        保存先は、作業用の写し（研究の保存先の写しのルートディレクトリの下。ETag が変わった物だけ
-        取ってくる）を新しくして、その中のパスを返す。
-        """
-        local = version_dir.local_path()
-        if local is not None:
-            return local
-        root = self._workcopy_root()
-        sync_tree(version_dir.store, version_dir.prefix, root, now=self.ports.clock.now)
-        return root / version_dir.prefix
-
-    def _private_copy(self, card: CardState, purpose: str, version_dir: VersionDir) -> Path:
-        """切り離して実行するコマンドに渡す版のディレクトリのパス（D37 §5.3.4）。
-
-        手元のディレクトリは正本のパスのまま（いまと同じ）。S3 などの保存先は、その起動だけの
-        作業用の写しを新しく取ってくる（1 歩ごとに新しくする共有の写しは、実行中に変わり
-        うるので渡さない）。写しは使い捨てで、次の同じ起動のときに作り直す。
-        """
-        local = version_dir.local_path()
-        if local is not None:
-            return local
-        base = self._workcopy_root() / "private" / f"{card.card_id}--{purpose}"
-        if base.exists():
-            shutil.rmtree(base)
-        dest = base / version_dir.prefix
-        fetch_version_dir(version_dir, dest)
-        return dest
-
-    def _workcopy_root(self) -> Path:
-        root = self.stores.workcopy_root
-        if root is None:
-            raise ToolFailure("研究の置き場の作業用の写しの根が決まっていない")
-        return root
-
-    def _ledger_out(self) -> Path:
-        """段 4 の台帳の検査（`experiment ledger`）の `--out`。研究の保存先が無ければメインの
-        worktree（いまと同じ）。あれば全部の版の束縛の記録だけの木（D37 §5.3.4、仮置き 43）。"""
-        remote = self.stores.remote
-        if remote is None:
-            return self.paths.repo
-        root = self._workcopy_root()
-        return binding_tree(
-            self.stores.local,
-            remote,
-            root / "bindings-cache",
-            root / "bindings",
-        )
-
-    def _store_upkeep(self, ctx: _Context) -> None:
-        """研究の保存先があるときの 1 歩ごとの手入れ（無ければ何もしない。いまと同じ）。
-
-        1. Mac の結果の写しの 1 つの仕組み（D40 §4.2.1、H15 (b)。`mirror_mac_results`）:
-           - 層 1: Mac のカードの束縛の記録の写しを S3 に置き続ける（仮置き 43。写しの項目・印に
-             依らない）。S3 に自分が写していない別の中身の物があれば何も書かずに全体の停止
-             `BINDING_MIRROR_CONFLICT`（D37 §5.3.6 の B）。
-           - 層 2: 写しの項目 `aws.mirror_mac_results` が真で、写しの対象の印のあるカードの版の
-             ディレクトリのほかの物を写す（D40 §4）。食い違いはそのカードの写しだけを止めて知らせる
-             （H9 (a)）。終わったカードは正本を S3 に切り替える（§4.2）。層 1 が全体を止めていても
-             続ける（D40 の仮置き 16）。
-        2. 研究の画面・読み戻しの作業用の写しを新しくする（ETag が変わった物だけ。仮置き 53）。
-           届かなければ写しは最後に取ってきたまま（画面は取ってきた時刻を出す）。
-        """
-        remote = self.stores.remote
-        if remote is None:
-            return
-        try:
-            report = mirror_mac_results(
-                self.stores.local,
-                remote,
-                self.paths.cloud_dir,
-                lambda: self._mirror_cards(ctx),
-            )
-            if report.binding_conflict is not None:
-                # S3 に自分が写していない別の中身の物がある: 何も書かずに全体を止める。食い違いが
-                # 無くなれば次の写しで自動で外れる（人間の決定 2026-12-07。D37 §5.3.6 の B）。
-                self._stop_global(ctx, "BINDING_MIRROR_CONFLICT", str(report.binding_conflict))
-            else:
-                if ctx.state.find_reason("BINDING_MIRROR_CONFLICT") is not None:
-                    self._release_global(ctx, "BINDING_MIRROR_CONFLICT")
-                written, removed = report.binding_written, report.binding_removed
-                if written or removed:
-                    ctx.notes.append(
-                        f"束縛の記録の写しを S3 に置いた（書いた {written}・消した {removed}）"
-                    )
-            self._after_mirror(ctx, report, remote)
-            if report.unreachable is not None:
-                # 層 1 の結果（全体の停止の立て・外し・知らせの行）を当てた後で、届かない扱い。
-                raise report.unreachable
-            sync_tree(remote, EXPERIMENTS_PREFIX, self._workcopy_root(), now=self.ports.clock.now)
-            ctx.cloud_ok = True
-            ctx.store_ok = True
-        except StoreUnavailable as exc:
-            # 届かない: 写しは最後に取ってきたまま（画面は取ってきた時刻を出す）。次の 1 歩で
-            # やり直す。6 時間を超えたときの止め方は外の仕事と一緒に実装 PR 6（D37 §5.3.5）。
-            ctx.notes.append(f"研究の保存先に届かない（次の 1 歩でやり直す）: {exc}")
-
-    # --- Mac の結果の写しの層 2 と正本の切り替え（D40 §4、実装 PR 4） --------------------------
-    #
-    # 層 2 の状態（D40 §4.5）の持ち方: M0 = 写しの対象の印が無い（または項目が偽）、M1 = 印があり
-    # 層 2 の記録（`mirrored_results/<カード>.json`）に食い違いが無い、MX = 記録に食い違いがある、
-    # M2 = 場所の記録に「結果の置き場: S3」。項目を偽にした間は層 2 が動かず（状態はそのまま）、
-    # 真に戻した次の 1 歩から記録の続きで写す（MX は MX のまま。本 PR の仮置き）。
-
-    @property
-    def _mirror_notices_path(self) -> Path:
-        return self.paths.cloud_dir / "result_mirror_notices.json"
-
-    def _mirror_notices(self) -> tuple[int | None, set[str]]:
-        issue, noticed, _ = self._mirror_notices_full()
-        return issue, noticed
-
-    def _mirror_notices_full(self) -> tuple[int | None, set[str], set[str]]:
-        """知らせの記録（issue の番号・知らせ済みの MX のカード・再現を待つと知らせたカード）。"""
-        try:
-            data = json.loads(self._mirror_notices_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            data = {}
-        if not isinstance(data, dict):
-            data = {}
-        issue = data.get("issue")
-        noticed = data.get("noticed")
-        waits = data.get("reproduce_waits")
-        return (
-            issue if isinstance(issue, int) and not isinstance(issue, bool) else None,
-            {str(item) for item in noticed} if isinstance(noticed, list) else set(),
-            {str(item) for item in waits} if isinstance(waits, list) else set(),
-        )
-
-    def _mirror_cards(self, ctx: _Context) -> list[MirrorCard] | None:
-        """層 2 の入口: 写しの項目を `origin/main` の設定から読み、写すカードを返す（偽は `None`）。
-
-        設定を読めない 1 歩は、層 2 だけをその 1 歩「項目が偽」と同じに扱う（知らせの行。層 1 は
-        先に終わっている。D40 §4.2.1）。写すのは、写しの対象の印があり、まだ正本を切り替えて
-        いない（M2 でない）カードの全版（D40 §4.5）。写す候補のカードが 1 枚も無い 1 歩は、設定を
-        読まない（層 2 にすることが無い。設定が壊れた 1 歩の知らせの行も出さない）。
-        """
-        cards: list[MirrorCard] = []
-        broken: list[str] = []
-        for card in self._ordered(ctx):
-            if not _EXPERIMENT_NAME.fullmatch(card.experiment or "") or card.version < 1:
-                continue
-            try:
-                if not self.places.mirror_target(card.card_id):
-                    continue
-                if self.places.results_on_s3(card.card_id):
-                    continue
-            except ToolFailure as exc:
-                broken.append(f"{card.card_id}: 場所の記録を読めないので写さない: {exc}")
-                continue
-            prefixes = tuple(
-                version_prefix(card.experiment, version) for version in range(1, card.version + 1)
-            )
-            cards.append(MirrorCard(card.card_id, prefixes))
-        if not cards and not broken:
-            return None
-        try:
-            enabled = compute_from_view(self._view(ctx)).mirror_mac_results
-        except ToolFailure as exc:
-            ctx.notes.append(
-                "計算の場所の設定を読めないので、この 1 歩は Mac の結果の写し（束縛の記録の"
-                f"ほか）をしない（束縛の記録は写した）: {exc}"
-            )
-            return None
-        if not enabled:
-            return None
-        ctx.notes.extend(broken)
-        return cards
-
-    def _switch_ready(self, ctx: _Context, card: CardState) -> bool:
-        """正本を S3 に切り替えてよい段か（D40 §4.2、仮置き 9）。
-
-        終わりの段（C14）に入っていること。片づけの対象のカード（候補でないカードの全部。D70 §3.1。
-        カードが C14 に入った後は変わらない条件だけで見る）は、全版の 2 種類の保存先の片づけ済みの
-        記録がそろうまで待つ（切り替えの後は、人間が手元の版のディレクトリを消してよくなり、消す
-        run を見つけられなくなるため）。対象外のカード（候補のカードと、一巡の記録が main に
-        無いまま、待つ PR も止まりも無いカード）は片づけが起きないので待たない。
-        """
-        if card.phase != CardPhase.C14.name:
-            return False
-        if self._reproduce_pending(card):
-            return False
-        if all(place_done(card.checks, place) for place in places_of(card.version)):
-            return True
-        target = self._tidy_target(card)
-        if target is False:
-            return True
-        if target is None or not self._settled(card):
-            return False  # 審査台帳が読めた後・報告の PR の merge や止まりの解除の後に片づける
-        return self._recorded_on_main(ctx, card) is False
+        return self.local.at_path(path)
 
     @staticmethod
     def _reproduce_pending(card: CardState) -> bool:
-        """再現の起動の予約があるか、再現が実行中（終わりを拾っていない）か（人間の決定
-        D4 a: そのカードは正本を S3 に切り替えずに待つ。再現は手元のパスの版のディレクトリを読む
-        ため）。"""
+        """再現の起動の予約があるか、再現が実行中（終わりを拾っていない）か。"""
         return "reproduce" in card.reservations or "reproduce" in card.procs
-
-    def _switch_results(
-        self, ctx: _Context, card: CardState, remote: ObjectStore
-    ) -> tuple[str, ...]:
-        """写しが手元とすべて一致すれば正本を S3 に切り替える（D40 §4.2）。食い違いの物を返す。
-
-        一致は、写す物すべて（束縛の記録を含む）の名前と SHA-256 で見る。自分が写したはずの物が
-        S3 に無ければ記録から外して次の 1 歩で書き直す。S3 の中身が自分が書いた中身（記録の
-        `objects` か書く途中の `pending`）のままで、手元が写した後に変わっただけなら、写しを止めず
-        次の 1 歩で書き直す・消す（D40 §8.2 の「実装の注意」(1)）。それ以外で中身が違う・S3 に
-        だけある物（束縛の記録のほか）は MX にする（H9 (a)、人間の決定 Q3 a）。束縛の記録が手元と
-        合わないとき（S3 にだけある・中身が違う・S3 に無い）も、切り替えず、そのカードの写し
-        （層 2）を止めて知らせる（人間の決定 D1 a）。束縛の記録そのものは層 1 が写し続け、層 1 の
-        全体の停止 `BINDING_MIRROR_CONFLICT` の条件は変えない。合うようになれば層 2 は続く。
-        """
-        prefixes = tuple(
-            version_prefix(card.experiment, version) for version in range(1, card.version + 1)
-        )
-        mismatch = compare_results(self.stores.local, remote, prefixes)
-        if mismatch.matched:
-            # 一覧を切り替えの記録より先に書く（書いた後に止まっても、次の 1 歩の切り替えで
-            # 書き直す。切り替えた後に一覧が無いままにならない）。
-            try:
-                self._write_deletable(ctx, card, prefixes)
-            except OSError as exc:
-                ctx.notes.append(
-                    f"{card.card_id}: 消してよいものの一覧を書けないので、まだ正本を切り替えない"
-                    f"（次の 1 歩でやり直す）: {type(exc).__name__}"
-                )
-                return ()
-            self.places.switch_results(card.card_id, format_time(ctx.now))
-            self.events.add(ctx.now, "results_switched", card=card.card_id)
-            ctx.notes.append(
-                f"{card.card_id}: 版のディレクトリの正本を研究の保存先（S3）に切り替えた"
-                "（手元の写しは消さない）"
-            )
-            return ()
-        manifest = result_manifest(self.paths.cloud_dir, card.card_id)
-        own = own_copies(manifest)
-        changed = [key for key in (*mismatch.differ, *mismatch.extra) if not is_binding_record(key)]
-        # 自分が書いた中身のまま: 手元の読み直しとの差だけ（自分の写しを食い違いと見ない）。
-        reread = [key for key in changed if mismatch.remote.get(key) in own.get(key, set())]
-        others = [key for key in changed if key not in reread]
-        absent = [key for key in mismatch.missing if not is_binding_record(key)]
-        if others:
-            forget_results(manifest, (*others, *absent), conflict=others)
-            return tuple(sorted(others))
-        if absent:
-            forget_results(manifest, absent)
-        bindings = sorted(
-            key
-            for key in (*mismatch.missing, *mismatch.differ, *mismatch.extra)
-            if is_binding_record(key)
-        )
-        if bindings:
-            # 人間の決定 D1 a: 束縛の記録だけが合わないときも、すぐそのカードの写しを止める。
-            forget_results(manifest, (), conflict=bindings)
-            return tuple(bindings)
-        ctx.notes.append(
-            f"{card.card_id}: 手元と研究の保存先が一致しないので、まだ正本を切り替えない（S3 に"
-            f"無い物 {len(absent)}・写した後に手元が変わった物 {len(reread)}。次の 1 歩で続ける）"
-        )
-        return ()
-
-    def _deletable_path(self, card_id: str) -> Path:
-        """切り替えたカードの「消してよいものの一覧」（`runs/runner/switched/<カード>.json`）。"""
-        return self.paths.runner_dir / "switched" / f"{card_id}.json"
-
-    def _write_deletable(self, ctx: _Context, card: CardState, prefixes: Sequence[str]) -> None:
-        """正本を S3 に切り替えるときの「消してよいものの一覧」を書く（D40 §4.4・仮置き 10。人間の
-        決定 2026-12-13 の Q1 (a)）。版のディレクトリごとの名前・大きさ・SHA-256（S3 と一致を
-        確かめた物）だけで、成績の値は書かない。消すのは人間（Voyager Research Engine は消さない）。
-        切り替えのときに書く（書いた後・切り替えの記録の前に止まったときは、次の 1 歩の
-        切り替えでもう 1 回書く）。切り替えた後は書き直さない（その後に手元が変わっても）。
-        保存先と形は人間の確認待ち。"""
-        rows = deletable_dirs(self.stores.local, prefixes)
-        keep = [row for row in rows if int(row["final_attempts"])]
-        write_json(
-            self._deletable_path(card.card_id),
-            {
-                "card_id": card.card_id,
-                "switched_at": format_time(ctx.now),
-                "note": (
-                    "正本を研究の保存先（S3）に切り替えた Mac のカードの、手元の版のディレクトリの"
-                    "一覧（D40 §4.4）。matched_on_s3 の物は、切り替えの時点で S3 と名前と"
-                    "SHA-256 が一致した。消すのは人間で、Voyager Research Engine は消さない。"
-                    "消すときは版のディレクトリごと（name の単位で）消す。束縛の記録（"
-                    "search/ledger_execution.json・search.<n>/ledger_execution.json）だけを"
-                    "消してはいけない（S3 の写しも消え、ただ 1 つの写しが失われる。D40 §4.3・"
-                    "§9.1）。一部のファイルだけを消さない。"
-                    "not_on_s3 の物（console.log など）は S3 に写さない決まりの物で、版の"
-                    "ディレクトリごと消すと失われる。keep_version_dirs の版は消さない: 最終検証の"
-                    "前の試みの記録（final/<実行>/attempts/）があり、これは S3 に写さない決まり"
-                    "（D40 §4.1「Mac に残す」）なので、消すと最終検証を何回試したかの記録が"
-                    "失われる（人間の決定 D3 a）。この一覧は切り替えの時点のもので、その後に手元が"
-                    "変わっても書き直さない"
-                ),
-                "version_dirs": [row for row in rows if row not in keep],
-                "keep_version_dirs": keep,
-            },
-        )
-
-    def _after_mirror(self, ctx: _Context, report: MirrorReport, remote: ObjectStore) -> None:
-        """層 2 の結果の後始末: 知らせの行、終わったカードの正本の切り替え、MX の知らせの issue。"""
-        if report.cards is None:
-            return
-        stopped: dict[str, tuple[str, ...]] = {}
-        reproduce_waits: set[str] = set()
-        for result in report.cards:
-            if result.conflict:
-                stopped[result.card_id] = result.conflict
-                continue
-            if result.written or result.removed:
-                ctx.notes.append(
-                    f"{result.card_id}: Mac の結果の写しを S3 に置いた（書いた {result.written}・"
-                    f"消した {result.removed}）"
-                )
-            card = ctx.cards.get(result.card_id)
-            if card is None:
-                continue
-            waiting = card.phase == CardPhase.C14.name and self._reproduce_pending(card)
-            if waiting:
-                reproduce_waits.add(card.card_id)
-            elif self._switch_ready(ctx, card):
-                conflict = self._switch_results(ctx, card, remote)
-                if conflict:
-                    stopped[result.card_id] = conflict
-        issue, noticed, waits = self._mirror_notices_full()
-        for card_id in sorted(reproduce_waits - waits):
-            ctx.notes.append(
-                f"{card_id}: 再現の計算の予約か実行中の再現があるので、終わるまで版の"
-                "ディレクトリの正本を S3 に切り替えない（写しは続ける。人間の決定 D4 a）"
-            )
-        seen = {result.card_id for result in report.cards}
-        new = {card_id: keys for card_id, keys in stopped.items() if card_id not in noticed}
-        for card_id in sorted(stopped):
-            ctx.notes.append(
-                f"{card_id}: S3 の物が手元と合わない（自分が写していない別の中身の物か、束縛の"
-                "記録の違い）ので、このカードの写しを止めている（束縛の記録の写しは続ける。"
-                "カードは進む）"
-            )
-        remaining = (noticed - seen) | set(stopped)
-        if new:
-            lines = [
-                mirror_line(card=card_id, count=len(keys), at=format_time(ctx.now))
-                for card_id, keys in sorted(new.items())
-            ]
-            if issue is not None and issue in self.ports.github.open_issues(MIRROR_TITLE):
-                self.ports.github.comment(issue, "\n".join(lines))
-            else:
-                issue = self._create_issue(
-                    title=MIRROR_TITLE, body=mirror_body(lines), label=NOTICE_LABEL
-                )
-            for card_id, keys in sorted(new.items()):
-                self.events.add(ctx.now, "results_mirror_stopped", card=card_id, objects=len(keys))
-        still = (waits - seen) | reproduce_waits
-        if new or remaining != noticed or still != waits:
-            write_json(
-                self._mirror_notices_path,
-                {"issue": issue, "noticed": sorted(remaining), "reproduce_waits": sorted(still)},
-            )
 
     def _wait_locked(self, ctx: _Context, card: CardState) -> None:
         """ロックの拒否の run を退避し、待ってから実行し直す（仮置き 36）。"""
@@ -3964,15 +3304,10 @@ class Runner:
         run["retry_after"] = format_time(ctx.now + LOCKED_WAIT)
         card.phase = CardPhase.C3.name
 
-    def _attempt_plan(self, card: CardState) -> Path:
-        """再実行の退避の反映の計画（保存先の退避だけが書く。反映し終えたら消える）。"""
-        attempt = int((card.run or {}).get("attempt", 1))
-        return self.paths.cloud_dir / "reflect" / f"{card.card_id}--attempt-{attempt}.json"
-
     def _move_attempt(self, card: CardState) -> None:
         run = card.run or {}
         attempt = int(run.get("attempt", 1))
-        move_attempt(self._run_dir(card), attempt, self._attempt_plan(card))
+        move_attempt(self._run_dir(card), attempt)
         run.update(
             {
                 "attempt": attempt + 1,
@@ -3997,12 +3332,15 @@ class Runner:
                 "（場所の記録を直してから、もう一度答える）"
             )
             return False
-        if run.get("version_dir") and place == PLACE_AWS:
-            if self._cloud_busy(card):
-                return False  # 計算機が残っている（消えるのを待つ）
-            if run.get("launched_at") or run.get("launching_at"):
-                self._move_attempt(card)
-        elif run.get("version_dir"):
+        if place == PLACE_AWS:
+            # 手元に持ち帰っていない AWS のカード: 実行し直せない（答えは読んだものとし、issue は
+            # 開いたまま）。
+            ctx.notes.append(
+                f"{card.card_id}: 答え（同じ版の再実行）を当てない（{_NOT_HOME}。持ち帰ってから、"
+                "もう一度答える）"
+            )
+            return False
+        if run.get("version_dir"):
             files = read_run(self._run_dir(card))
             pids = [pid for pid in (files.run_pid, files.launcher_pid) if pid is not None]
             if any(self.ports.procs.alive(pid) for pid in pids):
@@ -4329,10 +3667,9 @@ class Runner:
             self._stage_wait(ctx, card, "場所の記録を読めない")
             return
         if self.places.place_of(card.card_id) == PLACE_AWS:
-            # 環境のハッシュ値に OS と CPU が入るので、Mac で実行しても最初の版と比べられない。版の
-            # 記録は研究の保存先にあり、Mac では表も作れない（AWS で起動する PR が入るまで）。手元に
-            # 持ち帰ったカードも、最初の版を AWS で実行したことは変わらないので、実行した場所で見る
-            # （D71 §3.3 の 6、仮決定 46）。
+            # 環境のハッシュ値に OS と CPU が入るので、Mac で実行しても最初の版と比べられない。
+            # 手元に持ち帰ったカードも、最初の版を AWS で実行したことは変わらないので、実行した
+            # 場所で見る（D71 §3.3 の 6、仮決定 46）。
             record.table = TABLE_DROPPED
             self._drop_stages(ctx, card, record, "PROGRAM_DIFFERS")
             return
@@ -4342,7 +3679,7 @@ class Runner:
             self._stage_wait(ctx, card, "段の起動の設定を読めない")
         if record.all_settled:
             return
-        origin = read_origin(self._cloud_version_dir(card, 1).read(OUTCOME_FILE))
+        origin = read_origin(self.local.version_dir(card.experiment, 1).read(OUTCOME_FILE))
         if (problem := self._stage_commit_problem(ctx, origin, record.commit)) is not None:
             ctx.notes.append(f"{card.card_id}: 段を実行できない: {problem}")
             self._drop_stages(ctx, card, record, "PROGRAM_UNAVAILABLE")
@@ -4438,7 +3775,7 @@ class Runner:
         try:
             if not self._reads_ledger(ctx, origin.commit):
                 return "最初の版のコミットが、今の試行台帳を読める段のコマンドを含まない"
-            if self.ports.ledger is None and not takes_ledger_root(git.snapshot(origin.commit)):
+            if not takes_ledger_root(git.snapshot(origin.commit)):
                 return "最初の版のコミットの段のコマンドが、台帳の場所を渡す引数を知らない"
         except CommitMissing:
             return "最初の版のコミットが手元の履歴に無い"
@@ -4457,18 +3794,17 @@ class Runner:
         """段の行を台帳に書いてよいか（よければ `None`）。1 つでも違うか、調べられなければ理由を返す
         （起動せずに待つ）。
 
-        1. 送っていない台帳の行が無い。台帳の保存先が S3 なら、S3 の正本・実行用の worktree・main が
-           同じ（段のコマンドが書いた行は 1 歩ごとに写す）。手元なら、正本は実行用の worktree の
-           台帳なので、それと main が同じで、実行用の worktree の宣言も main と同じ手元（段の
-           コマンドは、実行用の worktree の宣言と台帳を読み書きする。D71 §7.6）。
+        1. 送っていない台帳の行が無い。正本は実行用の worktree の台帳なので、それと main が同じで、
+           実行用の worktree の宣言も main と同じ手元（段のコマンドは、実行用の worktree の宣言と
+           台帳を読み書きする。D71 §7.6）。
         2. main の台帳に、段の終わりの行がもうある（最初の本物の段は手で実行する。D45 §20.6.3。
            カードの行の実行し直しの行と、始めの行だけの段は数えない）。
         3. 実行用の worktree と main が、台帳の版を切り替えたコミットの全部（`_reads_ledger`）を
            含む。段の worktree は `_stage_commit_problem` が確かめた。
-        4. 実行中の計算（Mac と AWS の全部）のコミットが、どれも同じ物を含む。
+        4. 実行中の計算のコミットが、どれも同じ物を含む。
         """
         try:
-            if self.ports.ledger is None and not self._local_ledger_declared(ctx):
+            if not self._local_ledger_declared(ctx):
                 return "実行用の worktree の試行台帳の宣言が、main と同じ手元でない"
             unsent = self._unsent_ledger(ctx, card)
             if unsent is not None:
@@ -4510,7 +3846,7 @@ class Runner:
 
     def _unsent_ledger(self, ctx: _Context, card: CardState) -> str | None:
         """main に入っていない台帳の行があるか（無ければ `None`）。送る PR が無ければ頼む。"""
-        state, source = ctx.state, self.ports.ledger
+        state = ctx.state
         if not self._ledger_quiet():
             return "試行台帳に書いている処理がある"
         if state.exec_pr is not None or state.exec_sending is not None or state.exec_queue:
@@ -4518,13 +3854,6 @@ class Runner:
         if TRIAL_LEDGER in self.ports.git.exec_dirty_paths():
             self._request_exec(ctx, card, "ledger")
             return "送っていない台帳の行がある"
-        if source is not None:
-            try:
-                mark = json.loads(self._mirror_path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                mark = {}
-            if mark.get("broken") or not mark.get("etag") or source.etag() != mark["etag"]:
-                return "S3 の台帳に、まだ手元に写していない行がある"
         if self._exec_file(TRIAL_LEDGER) != self._view(ctx).read(TRIAL_LEDGER):
             return "手元の台帳が main の台帳と違う"
         return None
@@ -4532,9 +3861,7 @@ class Runner:
     def _running_commits(self, ctx: _Context) -> list[tuple[str, str | None]]:
         """実行中の計算の名前とコミット（分からないコミットは `None`）。エージェントは台帳を自分で
         読まないので数えない。"""
-        found: list[tuple[str, str | None]] = [
-            (f"外の仕事 {job.job_id}", job.commit) for job in self.jobs.all() if job.active
-        ]
+        found: list[tuple[str, str | None]] = []
         for card in ctx.cards.values():
             run = card.run or {}
             if not run.get("job_id") and (
@@ -4622,7 +3949,7 @@ class Runner:
             ctx.notes.append(f"{card.card_id}: 段 {number} の worktree を用意できない: {exc}")
             return
         # 台帳の保存先が手元なら、段の worktree でなく、正本（実行用の worktree）の台帳に書かせる。
-        ledger_root = str(self.paths.exec_worktree) if self.ports.ledger is None else None
+        ledger_root = str(self.paths.exec_worktree)
         command = run_stage_command(
             card.card_id,
             number,
@@ -4744,8 +4071,6 @@ class Runner:
             # （終われば `_sweep_workers` が外す）。同じカードで 2 つ目を起動しない（D25 §4.4・
             # 仮置き 15）。
             return None
-        if card is not None and not isinstance(proc, dict):
-            proc = self._restore_held(ctx, card, role)
         if not isinstance(proc, dict) or proc.get("role") != role:
             if self._stopped(ctx) or self._worker_busy(ctx, card):
                 # エージェントのセッションは同時に 1 つまで（D25 §4.4・仮置き 15）。待つ側は何も
@@ -4824,16 +4149,7 @@ class Runner:
             version=card.version if card is not None else None,
             extra=dict(proc.get("extra") or {}),
         )
-        try:
-            poll = self.ports.workers.poll(request)
-        except VersionDirConflict as exc:
-            if card is None:
-                raise
-            # エージェントは終わっていて、出力の反映の前に版のディレクトリの正本が変わっていた
-            # : 起動の印を外し（同じ反映を繰り返さない。ほかのエージェントを待たせない）、
-            # 出力を残して、正本を変えずに止める（D37 §5.3.6 の A）。
-            self._worker_conflict(ctx, card, key, exc, hold=True)
-            return None
+        poll = self.ports.workers.poll(request)
         if poll.status is WorkerStatus.RUNNING:
             return None
         if card is not None:
@@ -4856,73 +4172,6 @@ class Runner:
             self._stop_boundary(ctx, card, role, poll.reason or "")
             return None
         return poll
-
-    def _worker_conflict(
-        self,
-        ctx: _Context,
-        card: CardState,
-        key: str,
-        exc: VersionDirConflict,
-        *,
-        hold: bool = False,
-    ) -> None:
-        """終わったエージェントの出力を正本に反映できない（`VERSION_DIR_CONFLICT`。
-        D37 §5.3.3・§5.6）。
-
-        起動の印を外す（印を残すと、終わりを見るたびに同じ反映を繰り返して止まり、ほかのカードの
-        エージェントと発想役が待ち続け、「このカードを終える」も印が外れるのを待つ）。
-        正本は変えない。
-
-        `hold`（役の段が自分で終わりを見たとき）: 出力を捨てずに残す（人間の決定 2026-12-07。D37
-        §5.3.6 の A）。起動の印をカードの `checks["held_worker"]` に移し（エージェント入力用
-        ディレクトリと状態の保存先はそのまま残る）、答えに「残した出力で反映し直す」を足して問う。
-        止めが外れて段がもう一度当たったときは、エージェントを起動し直さず、計画を作り直して残した
-        出力を反映する（`_restore_held`）。段の外で終わりを見たエージェント（結果を使わないもの）
-        は、いまどおり捨てる。
-        """
-        proc = card.procs.pop(key, None)
-        if hold and isinstance(proc, dict):
-            card.checks["held_worker"] = proc
-            ctx.notes.append(f"{card.card_id}: エージェントの出力を反映できない（出力は残した）")
-            self._stop_card(
-                ctx,
-                card,
-                "VERSION_DIR_CONFLICT",
-                str(exc),
-                question=HELD_OUTPUT_QUESTION,
-                variant=HELD_OUTPUT,
-            )
-            return
-        ctx.notes.append(f"{card.card_id}: エージェントの出力を反映できない（結果を捨てた）")
-        self._stop_card(ctx, card, "VERSION_DIR_CONFLICT", str(exc))
-
-    def _restore_held(self, ctx: _Context, card: CardState, role: str) -> dict[str, Any] | None:
-        """残したエージェントの出力（`_worker_conflict` の `hold`）を、起動の印に戻す
-        （D37 §5.3.6 の A）。
-
-        同じ役なら、前の試みの反映の計画を捨て（いまの正本を記録し直して計画を作り直すため。残すと
-        古い記録で同じ食い違いになる）、印を戻して返す（呼び手はエージェントを起動せず、終わりを見て
-        反映する。使用量を二重に使わない）。別の役の段に移っていれば、残した出力は使わずに外す。
-        """
-        held = card.checks.get("held_worker")
-        if not isinstance(held, dict):
-            return None
-        if held.get("role") != role:
-            card.checks.pop("held_worker", None)
-            ctx.notes.append(
-                f"{card.card_id}: 残したエージェント {held.get('role')} の出力は使わない（段が"
-                "移った）"
-            )
-            return None
-        # 計画を捨てられなければ（ツールの失敗）印を残したまま次の 1 歩でやり直す。
-        self.ports.workers.discard_reflect_plan(self._worker_request(card, held))
-        card.checks.pop("held_worker", None)
-        card.procs["worker"] = held
-        self.store.save_card(card)
-        ctx.notes.append(
-            f"{card.card_id}: 残したエージェント {role} の出力を、計画を作り直して反映する"
-        )
-        return held
 
     def _worker_request(self, card: CardState, proc: Mapping[str, Any]) -> WorkerRequest:
         return WorkerRequest(
@@ -4959,10 +4208,6 @@ class Runner:
                 continue  # 役の段が自分で終わりを見る
             try:
                 poll = self.ports.workers.poll(self._worker_request(card, proc))
-            except VersionDirConflict as exc:
-                self._worker_conflict(ctx, card, "worker", exc)
-                self.store.save_card(card)
-                continue
             except ToolFailure as exc:
                 ctx.notes.append(
                     f"{card.card_id}: エージェントの様子を読めない（次の 1 歩）: {exc}"
@@ -5224,23 +4469,22 @@ class Runner:
         読まない）。問いに書くのは、理由の種類と期間の数だけ。調べるのは版ごとに 1 回だけで、
         答え「別の変更を選ぶ」の後は止めない。理由の種類の無い記録（前のプログラムで実行した run）
         は、換算が原因かもしれない期間として数える（円以外のペアだけ）。記録が無い・読めないときは
-        ツールの失敗（1 回やり直し、だめなら止めて問う）。研究の保存先に届かなければ 6 時間まで
-        待つ。
+        ツールの失敗（1 回やり直し、だめなら止めて問う）。
         """
         if card.checks.get(_CONVERSION_CHECK) != card.version:
             return False
         if card.symbol.endswith(_ACCOUNT_CURRENCY):  # 決済通貨が口座の通貨なら換算は要らない
             card.checks.pop(_CONVERSION_CHECK)
             return False
-        version_dir = self.stores.version_dir(card.card_id, card.experiment, card.version)
+        version_dir = self.paths.version_dir(card.experiment, card.version)
         try:
-            failed = self.ports.evaluation.failed_periods(self._working_dir(version_dir))
+            failed = self.ports.evaluation.failed_periods(version_dir)
         except RunIdsUnreadable as exc:
             self._tool_failure(ctx, card, f"期間ごとの状態の記録を読めない: {exc}")
             return True
         periods: dict[str, set[str]] = {}
         for item in failed:
-            kind = self._failure_kind(card, item.run_id)
+            kind = self._failure_kind(item.run_id)
             if kind is None:
                 self._tool_failure(ctx, card, "失敗したバックテストの記録票を読めない")
                 return True
@@ -5253,12 +4497,12 @@ class Runner:
         card.checks.pop(_CONVERSION_CHECK)
         return bool(periods)
 
-    def _failure_kind(self, card: CardState, run_id: str) -> str | None:
+    def _failure_kind(self, run_id: str) -> str | None:
         """失敗した run の記録票の理由の種類（`CONVERSION_…`・`OTHER`・記録なし）。記録票が無い・
         読めなければ `None`。"""
         if not is_run_id(run_id):
             return None
-        raw = self.stores.for_card(card.card_id).read(f"{run_prefix(run_id)}/manifest.json")
+        raw = self.local.read(f"runs/{run_id}/manifest.json")
         try:
             item = json.loads(raw or b"")
             kind = item.get("reason_kind", _NO_REASON_KIND)
@@ -5465,13 +4709,7 @@ class Runner:
         if "gate" not in card.checks:
             if card.repro is None:
                 return  # 元の実験の再現を待つ（関門の機械の項目の 4）
-            report_codes: dict[str, int] | None = None
-            if self._aws(card):
-                # 項目 3（レポートの作り直し）は外の計算機の軽い仕事（D37 の仮置き 25）。全版の
-                # 仕事が終わるまで待つ。
-                report_codes = self._cloud_reports(ctx, card)
-                if report_codes is None:
-                    return
+            self._require_home(card)
             inputs = GateInputs(
                 card_id=card.card_id,
                 experiment=card.experiment,
@@ -5479,7 +4717,6 @@ class Runner:
                 prereg_commits=dict(card.prereg_commits),
                 executions={key: dict(value) for key, value in card.executions.items()},
                 repro=card.repro,
-                report_codes=report_codes,
             )
             try:
                 result = self.ports.gate.check(inputs)
@@ -5490,8 +4727,6 @@ class Runner:
                 self._tool_failure(ctx, card, str(exc))
                 return
             card.checks["gate"] = [[item, ok] for item, ok in result.items]
-            for name in [name for name in card.procs if name.startswith(_REPORT_PROC)]:
-                card.procs.pop(name, None)
         # 結果は状態に残してから当てる（棄却の PR のコミットが作れずにやり直すとき、関門の不合格を
         # 忘れて確かめ役へ進まない）。
         if not all(ok for _, ok in card.checks["gate"]):
@@ -5681,14 +4916,8 @@ class Runner:
         if proc is None:
             if self._stopped(ctx):
                 return
-            # 固定は版のディレクトリに書かない: AWS のカードは、この起動だけの作業用の写し（審査の
-            # 数値の記録 `review/<nonce>/` を含む）を渡す。Mac のカードは正本のパスのまま（D37
-            # §5.3.4）。
-            version_dir = self._private_copy(
-                card,
-                "fix",
-                self.stores.version_dir(card.card_id, card.experiment, card.version),
-            )
+            # 固定は版のディレクトリに書かない。
+            version_dir = self.paths.version_dir(card.experiment, card.version)
             command = [
                 *self.ports.odyssey,
                 "experiment",
@@ -5851,10 +5080,6 @@ class Runner:
         code = self._proc_exit(ctx, proc)
         if code is None and self._proc_alive(ctx, proc):
             return
-        if not self._final_copy_closed(ctx, card):
-            # AWS のカード: 封印の写しは消した。`final/` の正本への反映を待つ（届かない・
-            # 食い違い）。
-            return
         if code is None:
             if has_candidate_row(self._main_final_ledger(), eid, execution):
                 code = 0
@@ -5894,279 +5119,6 @@ class Runner:
         )
         self._queue_pr(ctx, card, files, text, record={"kind": "final", "version": card.version})
         card.checks.pop("final_recovered", None)
-
-    # AWS のカードの最終検証の作業用の写し（D37 §5.3.4・§12 の順 8、決定 14、実装 PR 8）
-
-    def _final_copy_record(self, card_id: str) -> Path:
-        """取ってきた写しの記録（カードの状態のファイルとは別の保存先。D37 の仮置き 62）。"""
-        return self.paths.cloud_dir / "final_copy" / f"{card_id}.json"
-
-    def _final_work_parent(self) -> Path:
-        """作業用の写しの保存先（リポジトリの外。起動ごとの写しと同じ `private/` の下）。"""
-        return self._workcopy_root() / "private"
-
-    def _final_copy_in_use(self, ctx: _Context, card: CardState) -> bool:
-        """最終検証を起動すると封印の写しを共有しうるか（同時に 1 本。決定済み（D37 第0.1節 31））。
-
-        ほかのカードの写しの記録がある、または（このカードが AWS のカードなら）ほかのカードの
-        最終検証が実行中。
-        """
-        folder = self.paths.cloud_dir / "final_copy"
-        if folder.is_dir() and any(path.stem != card.card_id for path in folder.glob("*.json")):
-            return True
-        if not self._aws(card):
-            return False
-        return any(
-            other.card_id != card.card_id and other.procs.get("final") is not None
-            for other in ctx.cards.values()
-        )
-
-    def _final_plan_path(self, card_id: str) -> Path:
-        return self.paths.cloud_dir / "reflect" / f"{card_id}--final.json"
-
-    def _open_final_copy(self, ctx: _Context, card: CardState) -> Path | None:
-        """候補の版のディレクトリ・run の詳細・封印のデータを取ってきて、最終検証のコマンドに渡す
-        版のディレクトリのパスを返す。取ってこられなければ、写しを残さずに `None`。
-
-        - 届かない: 6 時間まで変化なしで待つ（D37 の仮置き 19）。
-        - 空きが足りない: 実行中の重い処理があれば待つ。無ければカードのツールの失敗で止めて問う
-          （決定済み（D37 第0.1節 31））。
-        - 権限・設定の誤り・候補の run の詳細が無い: ツールの失敗（1 回やり直し → 止めて問う）。
-
-        失敗の文（カードの理由・止まりの問いに渡す）は封印の物の件数だけ。名前・大きさは診断として
-        Mac の中の 1 歩のログにだけ書く（D37 第0.1節 31 の B）。
-
-        いちばん先に、作業用の写しの保存先がメインの worktree と同じディスクかを確かめる。違えば何も
-        動かさずに、設定の誤りとしてカードを止めて問う（やり直しても直らないので、1 回やり直しは
-        しない。問いの文に直し方を載せる。D37 第0.1節 31 の D）。
-        """
-        try:
-            final_copy.check_same_disk(self._final_work_parent(), self.paths.repo)
-        except WorkcopyOnOtherDisk as exc:
-            self._note_diagnosis(ctx, card, exc)
-            self._stop_card(ctx, card, "TOOL_FAILURE", str(exc), appendix=(str(exc),))
-            return None
-        except ToolFailure as exc:
-            self._tool_failure(ctx, card, f"最終検証の作業用の写し: {exc}")
-            return None
-        except OSError as exc:
-            self._tool_failure(ctx, card, f"作業用の写しの保存先のディスクを確かめられない: {exc}")
-            return None
-        record = self._final_copy_record(card.card_id)
-        if record.exists() and not self._final_copy_closed(ctx, card):
-            return None  # 前の写しの後始末が済むまで起動しない
-        try:
-            cloud = self._cloud()
-            remote = self._remote()
-        except ToolFailure as exc:
-            self._tool_failure(ctx, card, f"最終検証の作業用の写し: {exc}")
-            return None
-        reader = cloud.final_reader
-        if reader is None:
-            self._tool_failure(ctx, card, "最終検証の読み手の口が無い（AWS の口の組み立て）")
-            return None
-        name = session_name(card.card_id)
-
-        def space_ok(total: int) -> bool:
-            free = self._free_disk()
-            return free >= self._disk_need(ctx, card, "final", free) + total
-
-        def run_ids(path: Path) -> tuple[str, ...]:
-            try:
-                return self.ports.evaluation.run_ids(path)
-            except RunIdsUnreadable as exc:
-                raise ToolFailure(f"候補の版の run の識別子を読めない: {exc}") from exc
-
-        try:
-            opened = open_copy(
-                record,
-                card_id=card.card_id,
-                version_dir=VersionDir(remote, version_prefix(card.experiment, card.version)),
-                work_root=self._final_work_parent() / f"{card.card_id}--final",
-                run_ids_of=run_ids,
-                runs=cloud.research_reader or StoreDownloader(remote),
-                sealed=lambda: reader(name),
-                places=sealed_places(self.paths.snapshots, self.paths.repo),
-                space_ok=space_ok,
-            )
-        except ToolFailure as exc:
-            self._note_diagnosis(ctx, card, exc)
-            self._final_copy_failed(ctx, card, exc)
-            return None
-        ctx.cloud_ok = True
-        ctx.notes.append(f"{card.card_id}: 最終検証の作業用の写しを取ってきた")
-        return opened
-
-    def _note_diagnosis(self, ctx: _Context, card: CardState, exc: BaseException) -> None:
-        """封印の物の名前・大きさを含む診断を、Mac の中の 1 歩のログにだけ書く（カードの理由・
-        止まりの問いには写さない。D37 第0.1節 31 の B）。"""
-        found = diagnosis_of(exc)
-        if found:
-            ctx.notes.append(
-                f"{card.card_id}: 最終検証の作業用の写しの診断（Mac の中だけ）: {found}"
-            )
-
-    def _final_copy_failed(self, ctx: _Context, card: CardState, exc: ToolFailure) -> None:
-        """作業用の写しを取ってこられなかったときの扱い（文は `str(exc)`。件数だけ）。"""
-        if isinstance(exc, NotEnoughSpace):
-            if self._used(ctx)[1]:
-                ctx.notes.append(f"{card.card_id}: {exc}（実行中の処理を待つ）")
-            else:
-                self._stop_card(ctx, card, "TOOL_FAILURE", str(exc))
-        elif isinstance(exc, StoreUnavailable | CloudUnavailable):
-            self._cloud_unreachable(ctx, card, f"最終検証の作業用の写し: {exc}")
-        else:
-            self._tool_failure(ctx, card, f"最終検証の作業用の写し: {exc}")
-
-    def _final_copy_closed(self, ctx: _Context, card: CardState) -> bool:
-        """最終検証が終わった後の後始末（記録が無ければ `True`。Mac のカードは記録を作らない）。
-
-        封印の写しを消す（手元だけ。必ず先）→ 前の試みの run の詳細をメインの worktree へ移して残す
-        （手元だけ。D37 第0.1節 31 の A）→ `final/` を正本に反映する（前の試みの run の詳細は除く）→
-        作業用の写しを消す。届かなければ 6 時間まで待ち、食い違いは `VERSION_DIR_CONFLICT`（正本は
-        変えず、作業用の写しは残す。D37 §5.6）。どちらも `False`（最終検証の処理の印を残し、
-        次の 1 歩でやり直す）。
-        """
-        record = self._final_copy_record(card.card_id)
-        if not record.exists():
-            return True
-        if card.card_id in ctx.sealed_left:
-            return False  # この 1 歩の片づけで封印の写しを消せなかった（数え済み。E）
-        try:
-            result = close_copy(
-                record,
-                store=self._remote(),
-                plan_path=self._final_plan_path(card.card_id),
-                work_parent=self._final_work_parent(),
-                # 前の試みの run の詳細はメインの worktree に残す（D37 第0.1節 31 の A）
-                keep_root=self.paths.repo,
-            )
-        except (StoreUnavailable, CloudUnavailable) as exc:
-            self._cloud_unreachable(ctx, card, f"最終検証の記録の反映: {exc}")
-            return False
-        except VersionDirConflict as exc:
-            self._stop_card(ctx, card, "VERSION_DIR_CONFLICT", f"最終検証の記録の反映: {exc}")
-            return False
-        except SealedFailure as exc:
-            self._note_diagnosis(ctx, card, exc)
-            self._sealed_left(ctx, card, exc)
-            return False
-        except ToolFailure as exc:
-            self._note_diagnosis(ctx, card, exc)
-            self._tool_failure(ctx, card, f"最終検証の作業用の写しの後始末: {exc}")
-            return False
-        ctx.cloud_ok = True
-        written = 0 if result is None else result.written
-        ctx.notes.append(
-            f"{card.card_id}: 最終検証の作業用の写しを消した（final/ の反映 {written} 件）"
-        )
-        return True
-
-    def _sweep_final_copies(self, ctx: _Context) -> None:
-        """最終検証の処理が実行中でない写しを片づける（Voyager Research Engine が途中で止まった・
-        処理の印が答えで外れた・起動の前に止まった）。
-
-        封印の写しは、処理が終わっていれば（印が残っていても）すぐ消す（手元だけ）。処理の印が無い
-        写しは、`final/` の反映と作業用の写しの削除まで行う。実行中の処理の写しには触れない。
-
-        封印の写しを消せなければ、写しの持ち主のカードを「1 回やり直し → 止めて問う」（D37 第0.1節
-        31 の E）。処理の印があって C12 の段にいるカードは、C12 の段の後始末が同じ扱いをする（同じ
-        1 歩で 2 回数えない）。持ち主のカードが無い写しは、1 歩のログに書き、人間が片づけるまで
-        待つ（その間はどの最終検証も起動しない。第5.3.7節の 14）。
-        """
-        idle, failed = self._remove_finished_sealed(ctx)
-        for path, exc in failed:
-            card = ctx.cards.get(path.stem)
-            if card is None:
-                ctx.notes.append(
-                    f"{path.stem}: カードの無い最終検証の封印の写しを消せない（人間が片づけるまで"
-                    "待つ）"
-                )
-            elif card.procs.get("final") is None or _phase(card) is not CardPhase.C12:
-                self._sealed_left(ctx, card, exc)
-        for path in idle:
-            card = ctx.cards.get(path.stem)
-            if card is None:
-                ctx.notes.append(f"{path.stem}: カードの無い最終検証の写しの記録が残っている")
-                continue
-            if card.procs.get("final") is None:
-                self._final_copy_closed(ctx, card)
-            # 処理の印が残っていれば、反映は C12 の段が行う
-
-    def _sealed_left(self, ctx: _Context, card: CardState, exc: ToolFailure) -> None:
-        """封印の写しを消せない: 1 回目は次の 1 歩でやり直し、2 回目でカードをツールの失敗で止めて
-        問う（D37 第0.1節 31 の E）。問いには、封印の写しが Mac に残っていることと、件数と失敗の
-        種類だけを出す（名前・パス・大きさは Mac の中の 1 歩のログだけ。B）。止まっている間も、
-        答えの後も、1 歩ごとに消すのを試し、消せるまで最終検証の先へ進まない。"""
-        if card.card_id in ctx.sealed_left:
-            return  # この 1 歩では数え済み（片づけと起動の前の後始末の両方で失敗した）
-        ctx.sealed_left.add(card.card_id)
-        if isinstance(exc, SealedFailure):
-            text = str(exc)  # 件数と失敗の種類だけ（`final_copy` が作る文）
-        else:
-            # 記録が読めない・書けないなど: 文にパスが入りうるので、問いには固定の文だけを出す。
-            text = (
-                f"封印の写しの記録を扱えない（{type(exc).__name__}。詳細は Mac の 1 歩のログに"
-                "だけ書いた）"
-            )
-            ctx.notes.append(f"{card.card_id}: 封印の写しの診断（Mac の中だけ）: {exc}")
-        if card.retries.get("TOOL_FAILURE", 0) == 0:
-            card.retries["TOOL_FAILURE"] = 1
-            ctx.notes.append(f"{card.card_id}: 封印の写しを消せない（次の 1 歩でやり直す）: {text}")
-            return
-        self._stop_card(
-            ctx,
-            card,
-            "TOOL_FAILURE",
-            f"封印の写しを消せない: {text}",
-            appendix=(f"最終検証のために取ってきた封印のデータの写しが Mac に残っている: {text}",),
-        )
-
-    def _remove_finished_sealed(
-        self, ctx: _Context
-    ) -> tuple[list[Path], list[tuple[Path, ToolFailure]]]:
-        """実行中でない最終検証の封印の写しを消す（手元の操作だけ。通信の前にも呼ぶ。Codex
-        1 巡目）。消せた（または無かった）写しの記録のパスと、消せなかった写しの記録のパスと
-        失敗を返す。"""
-        folder = self.paths.cloud_dir / "final_copy"
-        if not folder.is_dir():
-            return [], []
-        idle: list[Path] = []
-        failed: list[tuple[Path, ToolFailure]] = []
-        for path in sorted(folder.glob("*.json")):
-            card = ctx.cards.get(path.stem)
-            proc = None if card is None else card.procs.get("final")
-            if (
-                proc is not None
-                and self._proc_exit(ctx, proc) is None
-                and self._proc_alive(ctx, proc)
-            ):
-                continue
-            try:
-                removed = remove_sealed(path)
-            except ToolFailure as exc:
-                ctx.notes.append(f"{path.stem}: 封印の写しを消せない（次の 1 歩）: {exc}")
-                if diagnosis_of(exc):
-                    ctx.notes.append(f"{path.stem}: 診断（Mac の中だけ）: {diagnosis_of(exc)}")
-                failed.append((path, exc))
-                continue
-            if removed:
-                ctx.notes.append(f"{path.stem}: 最終検証の封印の写しを消した（{removed} 件）")
-            idle.append(path)
-        return idle, failed
-
-    def _remove_sealed_offline(self, state: GlobalState, now: datetime) -> tuple[str, ...]:
-        """1 歩の最初（取得などの通信の前）に、終わった最終検証の封印の写しを消す。通信が
-        失敗して 1 歩が途中で終わっても、封印の写しは手元に残らない（Codex 1 巡目）。"""
-        if not (self.paths.cloud_dir / "final_copy").is_dir():
-            return ()
-        try:
-            cards = {card_id: self.store.load_card(card_id) for card_id in state.cards}
-            ctx = _Context(state=state, cards=cards, now=now, origin="")
-            self._remove_finished_sealed(ctx)
-        except Exception as exc:  # noqa: BLE001 - 1 歩の残りで同じ片づけをもう一度行う
-            return (f"封印の写しの先の片づけに失敗（1 歩の中でやり直す）: {exc}",)
-        return tuple(ctx.notes)
 
     # C14 終わり
 
@@ -6214,7 +5166,7 @@ class Runner:
             # 失わない。答えは読んだものとし、issue は開いたまま）。
             return False
         if self._place(ctx, card) is None:
-            # 場所の記録を読めない: 止めるプロセス・計算機の場所を決められないので、終わりを
+            # 場所の記録を読めない: 止めるプロセスの場所を決められないので、終わりを
             # 当てない（上と同じく、答えは読んだものとし、issue は開いたまま。D40 §8.7 の D2 a）。
             ctx.notes.append(
                 f"{card.card_id}: 場所の記録を読めないので、答え（終える）を当てない（場所の記録を"
@@ -6241,7 +5193,7 @@ class Runner:
     def _groups(self, card: CardState) -> list[int]:
         groups: list[int] = []
         run = card.run or {}
-        if run.get("version_dir") and not self._aws(card):
+        if run.get("version_dir") and self._working_place(card.card_id) != PLACE_AWS:
             files = read_run(self._run_dir(card))
             if files.run_pid is not None:
                 groups.append(files.run_pid)
@@ -6264,13 +5216,6 @@ class Runner:
             if self.ports.procs.alive(group) or group in left:
                 self.ports.procs.signal_group(group, signal.SIGTERM)
                 self.ports.procs.signal_group(group, signal.SIGCONT)
-        if self._aws(card):
-            # AWS のカード: 実行中の計算機を直接消す（D37 の仮置き 48、§5.8 の e10）。届かなければ
-            # 終わりの処理（`_finish_end`）が次の 1 歩でやり直す。
-            try:
-                self._cloud_end(card)
-            except ToolFailure:
-                pass
 
     def _finish_end(self, ctx: _Context, card: CardState, *, told: bool) -> None:
         """「このカードを終える」の終わりの処理。`told` は `_poll_repro` の戻り値（進行中のカードの
@@ -6279,8 +5224,6 @@ class Runner:
             return  # 終わったことを確かめられるまで C13 のまま
         if self._stage_groups_left(card):
             return  # 段の比較の処理の子が残っている間も待つ（枠を返さない）
-        if self._aws(card) and not self._cloud_end(card):
-            return  # 計算機を消し終えるまで（e10。届かなければ次の 1 歩でやり直す）
         if isinstance(card.procs.get("worker"), dict):
             # エージェントが終わるまで待つ（印を消すと次のエージェントが同時に起動しうる。
             # `_sweep_workers`）
@@ -6294,7 +5237,6 @@ class Runner:
         ended_before = card.outcome is not None and _finished(card)
         causes = [int(item) for item in card.checks.get("ci_failed_prs", [])]
         self._resend_failed_exec(ctx, card)
-        self._drop_baseline_copy(card)  # 基準の実験の使い捨ての写し（D45 第18節の仮置き A3a-10）
         self._stage_card_ended(ctx, card)
         card.procs = {}
         if card.run is not None:
@@ -6394,7 +5336,7 @@ class Runner:
 
     def _poll_repro(self, ctx: _Context, card: CardState) -> bool:
         """進行中のカードの再現の終わりを拾う（読み方の正本は D56 §5.7 の表）。報告を読み終える
-        まで「実行中」の印を消さない（研究の保存先に届かなければ、いまの決まりで待つ）。止まりの
+        まで「実行中」の印を消さない。止まりの
         問いの issue を書けないときも印を残し、次の 1 歩で同じ終わりを読み直して止める（先に印を
         消すと、答えの前に再現を起動し直してしまう。PR #608 の Codex 5 巡目の指摘）。
 
@@ -6408,13 +5350,13 @@ class Runner:
         if code is None:
             if self._proc_alive(ctx, proc):
                 return True
-            how = self._repro_gone_text(proc)
+            how = "終了コードを書かずに消えた"
         else:
             if self._repro_locked(ctx, card, code):
                 card.procs.pop("reproduce", None)
                 return True
             how = f"終了コード {code}"
-        end = self._repro_end(card, proc, code, how)
+        end = self._repro_end(card, code, how)
         again = False
         try:
             if end.kind is not EndKind.NO_RESULT:
@@ -6434,31 +5376,9 @@ class Runner:
             card.reservations.append("reproduce")
         return True
 
-    def _repro_gone_text(self, proc: Mapping[str, Any]) -> str:
-        """終了コードを書かずに終わった再現の終わり方の文（計算機の係の失敗なら、その文）。"""
-        job_id = proc.get("job_id")
-        record = self.jobs.load(str(job_id)) if job_id else None
-        if record is not None and record.failed and _conflict_of(record) is None:
-            return _cloud_failed_text(record)
-        return "終了コードを書かずに消えた"
-
-    def _repro_end(
-        self, card: CardState, proc: Mapping[str, Any], code: int | None, how: str
-    ) -> ReproEnd:
+    def _repro_end(self, card: CardState, code: int | None, how: str) -> ReproEnd:
         """再現の終わり方（D56 §5.7）。読む報告は、その起動で使ったフォルダの物だけ（§6.2 の
         5）。"""
-        job_id = proc.get("job_id")
-        if job_id:
-            if code == EXIT_TIMED_OUT:
-                # 時間の上限で消した仕事は、報告を読まずに不一致（決定 10。D37 §5.8.1）。
-                return ReproEnd(
-                    EndKind.MISMATCH, f"時間の上限で消した（{how}）。報告は読んでいない"
-                )
-            record = self.jobs.load(str(job_id))
-            if code is None and record is not None and _conflict_of(record) is not None:
-                # 置き先の食い違いの止まりは今のまま。報告は読まない（行 14）。
-                return ReproEnd(EndKind.NO_RESULT, how)
-            return self._cloud_repro_end(record, code, how)
         base = self.paths.repro_out(card.experiment, 1)
         report, raw = base / REPRO_KEEP, None
         try:
@@ -6467,15 +5387,6 @@ class Runner:
         except OSError:
             pass  # 報告が無い・読めない
         shown = report.relative_to(self.paths.repo).as_posix()
-        return classify_end(code, parse_verdict(raw), how=how, report=shown)
-
-    def _cloud_repro_end(self, record: JobRecord | None, code: int | None, how: str) -> ReproEnd:
-        """AWS の再現の仕事の終わり方（研究の保存先の報告の判定だけを読む。届かなければ
-        `StoreUnavailable`）。"""
-        out = None if record is None else job_out(record.argv)
-        key = None if out is None else f"{out}/{REPRO_KEEP}"
-        raw = None if key is None or code == 0 else self._remote().read(key)
-        shown = "不明（仕事の記録が無い）" if key is None else f"研究の保存先の {key}"
         return classify_end(code, parse_verdict(raw), how=how, report=shown)
 
     def _record_repro(self, ctx: _Context, card: CardState, end: ReproEnd) -> None:
@@ -6504,15 +5415,9 @@ class Runner:
         """元の計算のコミット（版 1 の結末の記録から読み、起動の前の検査に通ったもの）。
         実行できなければ止まり・知らせ・やり直しを済ませて `None`（D56 §4.1、§5.7 の行 12・13）。
         止まりの問いの issue を書けなければ予約を残し、次の 1 歩で確かめ直す。"""
-        aws = self._aws(card)
         try:
-            origin = read_origin(self._cloud_version_dir(card, 1).read(OUTCOME_FILE))
-            problems = self._repro_problems(ctx, origin, aws=aws)
-        except (StoreUnavailable, CloudUnavailable) as exc:
-            if aws:
-                raise  # 研究の保存先に届かない: いまの決まりで 6 時間まで待つ
-            self._repro_not_ready(ctx, card, str(exc))
-            return None
+            origin = read_origin(self.local.version_dir(card.experiment, 1).read(OUTCOME_FILE))
+            problems = self._repro_problems(ctx, origin)
         except ToolFailure as exc:
             self._repro_not_ready(ctx, card, str(exc))
             return None
@@ -6530,7 +5435,7 @@ class Runner:
         card.reservations.remove("reproduce")
         return None
 
-    def _repro_problems(self, ctx: _Context, origin: Origin, *, aws: bool) -> list[str]:
+    def _repro_problems(self, ctx: _Context, origin: Origin) -> list[str]:
         """起動の前の検査に落ちた点（空なら実行してよい）。"""
         git = self.ports.git
         problems: list[str] = []
@@ -6540,11 +5445,6 @@ class Runner:
             return [*problems, "元の計算の記録のコミットが 40 桁の識別子でない"]
         if not git.is_ancestor(origin.commit, ctx.origin):
             return [*problems, f"元のコミット {origin.commit} が main の履歴に無い"]
-        if aws and not git.is_ancestor(REPRO_JOB_FLOOR, origin.commit):
-            problems.append(
-                f"元のコミット {origin.commit} が、AWS の再現の仕事が版のフォルダを書き戻さなく"
-                "なった変更（PR #405）より前"
-            )
         digests = git.source_digests(origin.commit)
         if digests.code != origin.code_digest:
             problems.append("元のコミットのプログラムの要約値が、記録と違う")
@@ -6670,35 +5570,6 @@ class Runner:
             card.reservations.append("reproduce")
         return True
 
-    def _mark_repro_conflicts(self, ctx: _Context) -> None:
-        """印の無いまま立っている再現の仕事の食い違いの止まり（この直しの前に立った止まり。
-        issue #386 の形）に印を付け、問いの issue に答え 3 を足したと書く（D37 §5.3.8 の確認 4）。
-
-        見分けは止まりの細部の文「外の仕事 <カード>-reproduce-v1-a<n>（reproduce）」だけ。issue に
-        書けたときだけ印を付ける（書けなければ印を付けず、次の 1 歩でやり直す）。印の付いた止まりは
-        対象にならないので、2 歩目に重ねて書かない。
-
-        書き足しより前に issue にあった「3」だけの書き込みは、答えとして読まない（D37 §5.3.8 (9) の
-        仮置き 12 の人間の決定。書き足しの後の「3」は読む）。書き足す直前の書き込みの一覧から
-        「3」だけの書き込みの識別子を記録し（`card.checks` の `REPRO_SKIP_KEY`）、`_answers` が読み
-        飛ばす。「1」「2」の書き込みは記録しないので、今までどおり読む。一覧を読めなければ、
-        この 1 歩では書き足さない。
-        """
-        for card in ctx.cards.values():
-            for item in card.reasons:
-                if item.reason != "VERSION_DIR_CONFLICT" or item.variant is not None:
-                    continue
-                job = _repro_conflict_job(card.card_id, item.detail)
-                if job is None:
-                    continue
-                options = options_for(item.reason, version=card.version, variant=REPRO_CONFLICT)
-                text = repro_take_added(job=job, options=options)
-                if self._add_third_answer(ctx, card, item, variant=REPRO_CONFLICT, text=text):
-                    ctx.notes.append(
-                        f"{card.card_id}: 再現の仕事の食い違いの止まり（issue #{item.issue}）に"
-                        "答え 3「1 回目の再現の結果を採って続ける」を足した"
-                    )
-
     def _add_third_answer(
         self, ctx: _Context, card: CardState, item: OpenReason, *, variant: str, text: str
     ) -> bool:
@@ -6752,7 +5623,7 @@ class Runner:
         2. `REPRO_MISMATCH` で、印が無く、その回の報告の判定が環境違い（環境違いを不一致と分ける
            前に立った物。理由は付け替えない）。
 
-        書き足し方は `_mark_repro_conflicts` と同じ（`_add_third_answer`）。印の変わった止まりは
+        書き足し方は `_add_third_answer`。印の変わった止まりは
         対象にならないので、2 歩目に重ねて書かない。
         """
         for card in ctx.cards.values():
@@ -6779,23 +5650,11 @@ class Runner:
         ):
             return False
         try:
-            if not self._aws(card):
-                return self._repro_end(card, {}, None, item.detail).kind is EndKind.ENVIRONMENT
-            # 実行した再現の仕事のうち一番新しい物（起こさずに終えた仕事は結果を持たない）。時間の
-            # 上限で消した仕事は、報告が残っていても不一致のまま（決定 10）。
-            ran = [
-                record
-                for record in self.jobs.of_card(card.card_id)
-                if record.kind == "reproduce" and record.launched_at is not None
-            ]
-            record = max(ran, key=lambda one: one.attempt, default=None)
-            if record is None or record.timed_out:
-                return False
-            end = self._cloud_repro_end(record, record.exit_code, item.detail)
+            self._require_home(card)
+            return self._repro_end(card, None, item.detail).kind is EndKind.ENVIRONMENT
         except ToolFailure as exc:
             ctx.notes.append(f"{card.card_id}: 再現の報告の判定を読めない（次の 1 歩）: {exc}")
             return False
-        return end.kind is EndKind.ENVIRONMENT
 
     def _redo_repro(self, ctx: _Context, card: CardState, item: OpenReason) -> bool:
         """答え 3「元のプログラムで再現をやり直す」（D56 §5.3 の「答え 3 で戻す値」、§6.1）。
@@ -6846,9 +5705,9 @@ class Runner:
         検査を当てる（`_repro_problems`）。確かめられないときも、足りない点に数える。"""
         problems: list[str] = []
         try:
-            aws = self._aws(card)
-            version_dir = self._cloud_version_dir(card, 1)
-            names = {info.key for info in version_dir.list()}
+            self._require_home(card)
+            version_dir = self.local.version_dir(card.experiment, 1)
+            names = set(version_dir.list())
             searched = any(name.startswith(f"{SEARCH_DIR}/") for name in names)
             problems += [
                 f"元の計算の記録（{name}）が無い"
@@ -6859,139 +5718,13 @@ class Runner:
                 problems.append(f"元の計算の探索の記録（{SEARCH_DIR}/）が無い")
             if OUTCOME_FILE in names:
                 origin = read_origin(version_dir.read(OUTCOME_FILE))
-                problems += self._repro_problems(ctx, origin, aws=aws)
+                problems += self._repro_problems(ctx, origin)
             inputs = self._experiment_inputs(ctx, card, 1)
-            if aws:
-                runs = self._cloud_runs(card, 1) if searched else ()
-                problems += self._store_inputs_missing(inputs, runs)
-            else:
-                missing = _local_data_missing(self.paths.snapshots, inputs)
-                problems += [f"{name} が無い" for name in missing]
+            missing = _local_data_missing(self.paths.snapshots, inputs)
+            problems += [f"{name} が無い" for name in missing]
         except (ToolFailure, OSError) as exc:
             problems.append(f"確かめられない: {exc}")
         return problems
-
-    def _store_inputs_missing(self, inputs: _Inputs, runs: Sequence[str]) -> list[str]:
-        """研究の保存先に無い、再現の仕事の入力（計算機の係が取ってくる物。D56 §6.1）。"""
-        remote = self._remote()
-
-        def names(prefix: str) -> list[str]:
-            return [info.key.removeprefix(f"{prefix}/") for info in remote.list(prefix)]
-
-        problems = [
-            f"研究の置き場に snapshot {name}（研究期間の区分を含む）が無い"
-            for name in inputs.snapshots
-            if snapshot_missing(names(f"data/snapshots/{name}"))
-        ]
-        problems += [
-            f"研究の置き場にスワップの値の版 {name} が無い"
-            for name in inputs.swaps
-            if swap_table_missing(names(f"data/swap_tables/{name}"))
-        ]
-        problems += self._store_spread_missing(inputs)
-        gone = [run for run in runs if remote.info(f"runs/{run}/{RUN_MANIFEST}") is None]
-        if gone:
-            shown = f"{len(gone)} 件。{gone[0]} など"
-            problems.append(f"研究の置き場に元の計算の詳細が無い（{shown}）")
-        return problems
-
-    def _store_spread_missing(self, inputs: _Inputs) -> list[str]:
-        """研究の保存先に無い幅の表の版（名前だけを見る。D37 §6.5.3）。"""
-        remote = self._remote()
-        return [
-            f"研究の置き場に幅の表の版 {name} が無い"
-            for name in inputs.spreads
-            if spread_table_missing(
-                info.key.removeprefix(f"{SPREAD_TABLES_PREFIX}{name}/")
-                for info in remote.list(f"{SPREAD_TABLES_PREFIX}{name}")
-            )
-        ]
-
-    def _require_cloud_spread_tables(self, ctx: _Context, card: CardState, version: int) -> None:
-        """AWS の仕事を作る前の、幅の表の検査（D37 §6.5.1・§6.5.3）。
-
-        origin/main の版の記録が渡してよい版（研究期間だけ・承認済み）の物で、研究の保存先に
-        2 つのファイルがあること。外れたら `ToolFailure`（仕事の記録も書式も作らず、計算機を
-        起こさない。そのカードのツールの失敗で、run の失敗の連続に数えない）。
-        """
-        inputs = self._experiment_inputs(ctx, card, version)
-        for name in inputs.spreads:
-            path = f"{SPREAD_TABLES_PREFIX}{name}/{SPREAD_MANIFEST_FILE}"
-            manifest = self._view(ctx).read(path)
-            if manifest is None:
-                raise ToolFailure(f"幅の表の版 {name} の記録が origin/main に無い")
-            try:
-                transferable_table_sha256(name, manifest)
-            except SpreadTransferRefused as exc:
-                raise ToolFailure(str(exc)) from exc
-        missing = self._store_spread_missing(inputs)
-        if missing:
-            raise ToolFailure(f"計算機を起こさない（{'、'.join(missing)}）")
-
-    def _take_first_repro(self, ctx: _Context, card: CardState, item: OpenReason) -> bool:
-        """答え 3「1 回目の再現の結果を採って続ける」（D37 §5.3.8 の決定 2・4、確認 5・6）。
-
-        止まりの細部の文の仕事の識別子で 1 回目の再現の仕事の記録を読み、検査に合うときだけ
-        結果を採る。合わなければ当てず（止まりは残す）、理由を 1 歩の知らせと止まりの issue に書く
-        （この答え 1 つにつき 1 回）。食い違った物の名前は読まない（決定 4。人間が確かめる）。
-
-        採るとき: 止まりを外し、待っている 2 回目の再現の仕事を計算機を起こさずに終え（e10）、
-        再現の印・予約・`repro_wanted` を消す。結果はふつうの再現と同じ読み方（D56 §5.7。決定 12）:
-        0 は一致、環境違いは `REPRO_ENV_MISMATCH`、ほかの判定と判定を読めない 6 は
-        `REPRO_MISMATCH`。
-        ほかの終了の値で報告に判定が無ければ、採れる結果が無いので当てない。`reproduce_lost` は
-        戻さない。
-        """
-        job = _repro_conflict_job(card.card_id, item.detail)
-        record = self.jobs.load(job) if job is not None else None
-        problems = _first_repro_problems(
-            record, card.card_id, self.ports.wrapper.contract().locked_exit_code
-        )
-        others = [
-            other
-            for other in self.jobs.of_card(card.card_id)
-            if other.kind == "reproduce" and other.job_id != job and other.state != JobState.J5.name
-        ]
-        if any(
-            other.state in {JobState.J1.name, JobState.J2.name}
-            or (other.state == JobState.J0.name and other.note == _LAUNCHING)
-            for other in others
-        ):
-            # 止まりのある間は計算機を起こさない（`_cloud_fire`）ので起きない見込みの組。計算機を
-            # 消すことになるので当てない（D37 §5.3.8 (9) の仮置き 7 の人間の決定）。
-            problems.append("2 回目の再現の仕事の計算機が起こされている（起こさずに終えられない）")
-        end: ReproEnd | None = None
-        if record is not None and not problems:
-            try:
-                end = self._cloud_repro_end(
-                    record, record.exit_code, f"終了コード {record.exit_code}"
-                )
-            except ToolFailure as exc:
-                problems.append(f"研究の保存先の報告を読めない: {exc}")
-            else:
-                if end.kind is EndKind.NO_RESULT:
-                    problems.append(f"コマンドの失敗で、採れる結果が無い（{end.detail}）")
-        if record is None or end is None or problems:
-            text = repro_take_refused(job=job or item.detail, problems=problems)
-            ctx.notes.append(f"{card.card_id}: {text}")
-            self._comment_stall(ctx, item, text)
-            return False
-        # 止まりの issue を先に閉じる（閉じられなければ何も変えない。`_release_card`）。
-        self._release_card(ctx, card, item.reason)
-        for other in others:
-            other.note = "1 回目の再現の結果を採ったので起こさずに終えた"
-            self._apply_job(ctx, other, JobEvent.E10)
-        card.procs.pop("reproduce", None)
-        card.reservations[:] = [name for name in card.reservations if name != "reproduce"]
-        card.checks.pop("repro_wanted", None)
-        card.checks.pop("repro_retry_after", None)
-        card.checks.pop(REPRO_SKIP_KEY, None)
-        ctx.notes.append(
-            f"{card.card_id}: 1 回目の再現の仕事 {record.job_id} の結果を採った"
-            f"（終了コード {record.exit_code}。2 回目の仕事 {len(others)} 件は起こさずに終えた）"
-        )
-        self._record_repro(ctx, card, end)
-        return True
 
     def _poll_finished_repro(self, ctx: _Context) -> None:
         """終わったカード（`_finished`）の再現の終わりを拾う（D40 §8.7 の PR4-27、人間の決定
@@ -7000,8 +5733,8 @@ class Runner:
         終わったカードの再現は、終わりの PR が開いているか別の理由で止まっていて、1 歩のカードの段
         （`_advance`）を通るときも、`_poll_repro` ではなくここで読む（D56 §5.7 の「終わった・Mac」の
         列。止まっているカードの理由・問い・段・戻り先は変えない）。見るのは
-        Mac で実行した再現（外の仕事の識別子の無い処理）だけ。AWS のカードの外の仕事の終わりは
-        拾わない（§5.7 の表の下の文。`_cloud_poll_procs` も拾わずに残す）。
+        Mac で実行した再現だけ。過去に AWS の計算機で実行した再現の印（`job_id`）が残っていても、
+        終わりを拾わない（§5.7 の表の下の文）。
 
         - 終了コード 0（一致）: 印を消し、結果を「一致」と記録する（進行中のカードと同じ）。
         - 元の版のロックの拒否: 印を消して予約に戻し、待って起動し直す（進行中のカードと同じ）。
@@ -7015,8 +5748,7 @@ class Runner:
         「このカードを終える」と重なったときも同じ読み方で、印を消す前に拾う（`_finish_end`）。
         実行中に「終える」が止めた再現は、終わりとして拾わない（D56 §5.3）。
 
-        カードの段・判定（`outcome`）・台帳・問いは変えない。印が消えると、正本を S3 に切り替える
-        待ちが外れる。
+        カードの段・判定（`outcome`）・台帳・問いは変えない。
         """
         for card in self._ordered(ctx):
             # 「このカードを終える」の途中のカードは、カードの段の `_finish_end` が拾う（同じ 1 歩で
@@ -7027,7 +5759,7 @@ class Runner:
     def _pick_finished_repro(self, ctx: _Context, card: CardState) -> bool:
         """終わったカード 1 枚の、Mac の再現の終わりを拾う（読み方は `_poll_finished_repro`）。
         終わりがあるのに読めない・知らせを書けないときだけ `False`（カードを変えていないので、次の
-        1 歩でやり直す）。拾う物が無い（まだ実行中・AWS・「終える」が止めた）ときは、印を
+        1 歩でやり直す）。拾う物が無い（まだ実行中・AWS の頃の印・「終える」が止めた）ときは、印を
         変えずに `True`。"""
         proc = card.procs.get("reproduce")
         if proc is None or proc.get("job_id"):
@@ -7047,7 +5779,7 @@ class Runner:
                 ctx.notes.append(f"{card.card_id}: 終わったカードの再現の終わりを読めない: {exc}")
                 return False
             failure = f"終了コード {code}"
-            kind = self._repro_end(card, proc, code, failure).kind
+            kind = self._repro_end(card, code, failure).kind
             if kind is EndKind.MATCH:
                 card.procs.pop("reproduce", None)
                 card.repro = "MATCH"
@@ -7157,9 +5889,7 @@ class Runner:
 
     def _proc_alive(self, ctx: _Context, proc: dict[str, Any]) -> bool:
         if proc.get("job_id"):
-            # 外の仕事（D37 §5.8）: 計算機を起こす前〜実行中の間は生きている。
-            record = self.jobs.load(str(proc["job_id"]))
-            return record is not None and record.active
+            return False  # AWS の計算機で実行していた処理の印（古い状態）: もう実行中の物は無い
         pid = self._proc_pid(proc)
         if pid is not None:
             return self.ports.procs.alive(pid)
@@ -7499,8 +6229,7 @@ class Runner:
 
     def _ledger_rewritten(self, ctx: _Context) -> bool:
         """手元の試行台帳が、git にある台帳の続きでない（もう git にある部分が書き換わった）なら、
-        見つけた歩で全体を `LEDGER_CHECK_FAILED` で止めて問う（決定 D46-U6。S3 の台帳との食い違いと
-        同じ理由。D37 の仮置き 21）。
+        見つけた歩で全体を `LEDGER_CHECK_FAILED` で止めて問う（決定 D46-U6）。
 
         コミットの前のすべての道（事前スクリーニングの行・run の記録・止めている間の送り直し
         `_retry_left_ledger`）の手前で確かめるので、書き換わった台帳はどの道でも送られない。正しい
@@ -7534,9 +6263,9 @@ class Runner:
         """事前スクリーニングの行か段の行がまだ git に無く、実行中の重い処理が無いとき、すぐ「台帳の
         行だけ」の実行記録を頼む（決定 D46-R4。D46 第6.3節。段の行は D45 §21）。
 
-        実行中の処理があるときは、いまの道（起動の前の検査 `_exec_ready` と S3 の台帳の写し
-        `_ledger_mirror`）が頼む。何も実行中でないと誰も頼まず、未送信の行のために次の起動が待ち
-        続けるので、ここで頼む。どちらの行も無いときは何もしない（ほかの行の送り方は変えない）。
+        実行中の処理があるときは、起動の前の検査（`_exec_ready`）が頼む。何も実行中でないと誰も
+        頼まず、未送信の行のために次の起動が待ち続けるので、ここで頼む。どちらの行も無いときは
+        何もしない（ほかの行の送り方は変えない）。
 
         頼む相手のカードは、行の実験のカード（取り出した順でいちばん新しいもの）。状態に無ければ
         （後から当てた分で、Voyager Research Engine がそのカードを知らないとき）いちばん新しい
@@ -7597,11 +6326,7 @@ class Runner:
         dirty = [path for path in self.ports.git.exec_dirty_paths() if path in _LEDGER_FILES]
         if card is None or not dirty:
             return
-        try:
-            out = self._ledger_out()
-        except BindingConflict:
-            return  # 束縛の記録が手元と S3 で違う: 全体の停止のまま、次の 1 歩で確かめ直す
-        if self.ports.evaluation.ledger_check(self.paths.exec_worktree, out) != 0:
+        if self.ports.evaluation.ledger_check(self.paths.exec_worktree, self.paths.repo) != 0:
             return  # まだ通らない: 全体の停止のまま、次の 1 歩で確かめ直す
         self._request_exec(ctx, card, "ledger")
         request = ctx.state.exec_queue[0]
@@ -7615,15 +6340,7 @@ class Runner:
         待つなら `None`（D25 §6.1 の 2・3）。"""
         git = self.ports.git
         root = self.paths.exec_worktree
-        try:
-            out = self._ledger_out()
-        except BindingConflict as exc:
-            # 台帳の検査に渡す束縛の記録の木で、同じ名前の物の中身が手元と S3 で違う: どちらも
-            # 使わずに止めて問う（人間の決定 2026-12-07。D37 §5.3.6 の 8）。答え「検査から
-            # やり直す」で同じ要求を出し直す。
-            self._exec_failed(ctx, card, request, str(exc))
-            return None
-        code = self.ports.evaluation.ledger_check(root, out)
+        code = self.ports.evaluation.ledger_check(root, self.paths.repo)
         if code != 0:
             self._count_failure(ctx, FAIL_LEDGER)
             self._exec_failed(ctx, card, request, f"台帳の検査の終了コード {code}")
@@ -7679,9 +6396,7 @@ class Runner:
         読めずに止まり、人間が直して「検査からやり直す」と答えたとき。Codex 5 巡目の指摘 2）。"""
         if str(version) in card.executions:
             return
-        binding = self.ports.evaluation.binding(
-            self._working_dir(self._version_store_dir(card, version))
-        )
+        binding = self.ports.evaluation.binding(self._version_store_dir(card, version).path)
         if binding is not None:
             card.executions[str(version)] = {
                 "experiment_id": binding.experiment_id,
@@ -7752,7 +6467,7 @@ class Runner:
             return None
 
         def read(name: str) -> str | None:
-            data = read_file(version_dir, name)
+            data = read_file(version_dir.path, name)
             return None if data is None else data.decode("utf-8").strip()
 
         started, finished, code = (
@@ -7768,7 +6483,7 @@ class Runner:
             rss = int(matched.group(1))
         artifacts = []
         for name in ("experiment_manifest.json", "search/ledger_execution.json"):
-            data = read_file(version_dir, name)
+            data = read_file(version_dir.path, name)
             if data is not None:
                 artifacts.append({"path": version_dir.key(name), "sha256": _sha(data)})
         if _is_baseline(card):
@@ -7854,8 +6569,7 @@ class Runner:
                 heavy += 1
             elif place is None and _phase(card) is not CardPhase.C14:
                 used += 1
-            # AWS のカードの外の仕事は計算機の台数で数える（D37 §4.6。Mac の枠とは別。枠の数 0）。
-            # Mac で実行する最終検証（決定 14）だけが Mac の枠を使う。
+            # 持ち帰っていない AWS のカードの run は、Mac の枠を使わない。
             for proc in card.procs.values():
                 slots = int(proc.get("slots", 0) or 0)
                 if slots:
@@ -7946,27 +6660,15 @@ class Runner:
                 return
             place = self._place(ctx, card)
             if place is None:
-                # 場所の記録を読めない: Mac にも AWS にも倒さず起動しない（知らせの行は `_place`）。
+                # 場所の記録を読めない: Mac に倒さず起動しない（知らせの行は `_place`）。
                 # ほかのカードの起動は続ける（D40 §8.7 の D2 a）。
                 continue
             if place == PLACE_AWS and kind == _STAGE:
                 continue  # AWS のカードの段は、ここでは起動しない（`_settle_stages` が決める）
-            if place == PLACE_AWS and kind not in {"final", "screening"}:
-                # AWS のカード: 計算機の台数・審査の本数・月の費用で起こす（D37 §4.6・§5.1）。Mac の
-                # 枠・メモリ・ディスクの検査は当てない。失敗はそのカードのツールの失敗（届かない
-                # ときは 6 時間まで待つ）にし、ほかのカードの起動を止めない。最終検証は Mac で
-                # 実行する（決定 14）ので、Mac の枠・ディスクの検査を当てる（下の Mac の道）。
-                # 事前スクリーニングも、AWS のカードを含めて Mac で実行する（決定 D46-P12）。
-                if self._aws_launch_stopped(ctx):
-                    # 予算の止まり（範囲「AWS の起動」）の間は、AWS のカードはいまの段のまま待つ
-                    # （起動の準備にも進まない。Mac のカードの起動は続ける。D40 §3.3.1・§3.3.2）。
-                    continue
-                try:
-                    self._launch_cloud(ctx, card, kind)
-                except (StoreUnavailable, CloudUnavailable) as exc:
-                    self._cloud_unreachable(ctx, card, str(exc))
-                except ToolFailure as exc:
-                    self._tool_failure(ctx, card, str(exc))
+            if place == PLACE_AWS:
+                # 手元に持ち帰っていない AWS のカード: Mac の扱いに倒さず、そのカードのツールの
+                # 失敗にする（D71 §3.3 の 7）。ほかのカードの起動は止めない。
+                self._tool_failure(ctx, card, _NOT_HOME)
                 continue
             if mac_blocked:
                 continue
@@ -7984,21 +6686,15 @@ class Runner:
             if not plan.allowed:
                 mac_blocked = True
                 continue
-            copy: _BaselineCopy | _BaselineCopyFailed | None = None
             if kind == "screening":
                 if not self._screening_disk_ready(ctx, card):
-                    mac_blocked = True
-                    continue
-            elif kind == "run":
-                ready, copy = self._run_disk_ready(ctx, card)
-                if not ready:
                     mac_blocked = True
                     continue
             elif not self._disk_ok(ctx, card, kind):
                 mac_blocked = True
                 continue
             if kind == "run":
-                self._launch_run(ctx, card, plan.slots, plan.mode or SERIAL, copy)
+                self._launch_run(ctx, card, plan.slots, plan.mode or SERIAL)
             elif kind == "screening":
                 self._launch_screening(ctx, card)
             elif kind == "review":
@@ -8042,19 +6738,16 @@ class Runner:
             return True
         if not git.is_ancestor_checked(head, ctx.origin):
             return False
-        # 実行中の run があるときの差分の検査（D25 §4.4 の 4）は Mac のカードにだけ当てる
-        # （AWS の計算機はそれぞれ自分の写しで実行する。D37 の仮置き 46）。場所の記録を
-        # 読めないカードは Mac の側に数える（検査を当てる側。D40 §8.7 の D2 a）。
-        # 事前スクリーニング（決定 D46-P12）は AWS のカードでも Mac の実行用の worktree で
-        # 実行するので、Mac の側に数え、事前スクリーニングの起動の時の先頭からの差分を確かめる。
+        # 実行中の run があるときの差分の検査（D25 §4.4 の 4）。持ち帰っていない AWS のカードには
+        # 当てない。場所の記録を読めないカードは Mac の側に数える（検査を当てる側。D40 §8.7 の
+        # D2 a）。
         # 元のコミットの worktree で実行する再現だけのカードは数えない（実行用の worktree を
         # 使わない。D56 §4.2、仮置き 5）。古い形の再現（実行用の worktree で実行する）は、終わるまで
         # 数える（D56 §7.2）。
         mac_running = [
             card
             for card in running
-            if (self._place(ctx, card) != PLACE_AWS or card.procs.get("screening") is not None)
-            and self._uses_exec_worktree(card)
+            if self._place(ctx, card) != PLACE_AWS and self._uses_exec_worktree(card)
         ]
         if mac_running:
             launch_commits = [
@@ -8122,17 +6815,7 @@ class Runner:
         total = 0
         for card in ctx.cards.values():
             if self._place(ctx, card) == PLACE_AWS:
-                # Mac の空きの検査は Mac のカードにだけ（D37 §4.3）。ただし事前スクリーニングは
-                # AWS のカードでも Mac で実行する（決定 D46-P12）ので数える。
-                proc = card.procs.get("screening")
-                if isinstance(proc, dict) and int(proc.get("slots", 0) or 0):
-                    estimate = number(proc.get("disk_estimate"))
-                    if estimate is None:
-                        estimate = self._launch_estimate(card, "screening")
-                    total += remaining_bytes(
-                        estimate, number(proc.get("disk_free_at_launch")), free_now
-                    )
-                continue
+                continue  # 持ち帰っていない AWS のカード: Mac で実行中の物は無い
             run = card.run or {}
             if _phase(card) in {CardPhase.C4, CardPhase.C5} or (
                 run.get("launched_at") and not run.get("finished") and card.ending is not None
@@ -8152,16 +6835,12 @@ class Runner:
                 )
         return total
 
-    def _disk_need(
-        self, ctx: _Context, card: CardState, kind: str, free_now: int, extra: int = 0
-    ) -> int:
+    def _disk_need(self, ctx: _Context, card: CardState, kind: str, free_now: int) -> int:
         """起動に要る空き = 25 GB ＋ 起動するものの見込み ＋ 実行中の重い処理の残りの見込み
-        （D32 の決定 4）。`extra` は起動するものの見込みに足す分（Mac のカードに渡す AWS の基準の
-        実験の使い捨ての写しの大きさ。D45 第18節の決定 A3a-10 = B）。"""
+        （D32 の決定 4）。"""
         return (
             DISK_FLOOR_BYTES
             + self._launch_estimate(card, kind)
-            + extra
             + self._running_remaining(ctx, free_now)
         )
 
@@ -8173,22 +6852,13 @@ class Runner:
         if not queue:
             return free >= DISK_FLOOR_BYTES
         card, kind = queue[0]
-        extra = 0
-        if kind == "run" and self._place(ctx, card) != PLACE_AWS:
-            # 写しを取るのは Mac のカードだけ（D45 §18.5 の A3a-19。場所の記録を読めないカードは
-            # Mac の側に数える）。
-            # 解除の検査は大きさを見るだけで起動しないので、「基準の実験を渡さずに起動する」の
-            # 知らせの行は出さない（起動の段の同じ検査が出す。PR #517 の残りの小さい指摘）。
-            copy = self._baseline_copy_plan(ctx, card, quiet=True)
-            extra = copy.size if isinstance(copy, _BaselineCopy) else 0
-        return free >= self._disk_need(ctx, card, kind, free, extra)
+        return free >= self._disk_need(ctx, card, kind, free)
 
-    def _disk_ok(self, ctx: _Context, card: CardState, kind: str, extra: int = 0) -> bool:
+    def _disk_ok(self, ctx: _Context, card: CardState, kind: str) -> bool:
         """起動の前の検査（D32 の決定 4・仮置き 8）。足りなければ、実行中の重い処理があれば
-        待ち（止めない）、無ければ下限の手前の削除を当て、それでも足りなければ `DISK_LOW`。
-        `extra` は `_disk_need` のとおり（基準の実験の写しの大きさ）。"""
+        待ち（止めない）、無ければ下限の手前の削除を当て、それでも足りなければ `DISK_LOW`。"""
         free = self._free_disk()
-        need = self._disk_need(ctx, card, kind, free, extra)
+        need = self._disk_need(ctx, card, kind, free)
         if free >= need:
             return True
         if self._used(ctx)[1]:
@@ -8235,34 +6905,7 @@ class Runner:
         )
         return False
 
-    def _run_disk_ready(
-        self, ctx: _Context, card: CardState
-    ) -> tuple[bool, _BaselineCopy | _BaselineCopyFailed | None]:
-        """Mac の探索の run の起動の前の空きの検査（D32 の決定 4）と、AWS で実行した基準の実験の
-        使い捨ての写しを渡すか（D45 第18節の決定 A3a-10 = B と、足りないときは待つという人間の
-        答え 2026-12-20）。
-
-        写しを渡すなら、取ってくる前に研究の保存先の一覧から写しの大きさを数え、今の空きの守りの
-        式「空き 25 GB ＋ 見込み」の見込みに足すだけにする（写しだけの特別な扱いは足さない）。
-        足りないときの待ち・下限の手前の削除・`DISK_LOW` は今の `_disk_ok` のまま。写しが要らない・
-        数えられないとき（数えられないときは写しを取ってこないので、取り直すか理由のファイルだけを
-        渡すかを起動の段 `_launch_run` が決める。D45 第18節の仮置き A3a-20 の残り = B）は写しの分を
-        足さない今の検査だけ。返すのは（起動してよいか, 写しの計画）。
-        """
-        copy = self._baseline_copy_plan(ctx, card)
-        extra = copy.size if isinstance(copy, _BaselineCopy) else 0
-        if not self._disk_ok(ctx, card, "run", extra):
-            return False, None
-        return True, copy
-
-    def _launch_run(
-        self,
-        ctx: _Context,
-        card: CardState,
-        slots: int,
-        mode: str,
-        copy: _BaselineCopy | _BaselineCopyFailed | None = None,
-    ) -> None:
+    def _launch_run(self, ctx: _Context, card: CardState, slots: int, mode: str) -> None:
         run = card.run or {}
         retry_after = run.get("retry_after")
         if retry_after and ctx.now < parse_time(str(retry_after)):
@@ -8281,19 +6924,6 @@ class Runner:
         # 見積りは起動の時に要求する方式で決める（並列は順番の半分。D25 の仮置き 17 の
         # 【2026-12-02 注記】）。再開の後の上限（`_apply_card`）は状態のこの値を使う。
         estimate = estimate_seconds(trials, mode=mode)
-        # 起動の時の空きは、基準の実験の写しを取ってくる前に測る（写しの大きさを見込みに足すので、
-        # 取ってきた後に測ると写しの分を二重に数える）。
-        marks = self._disk_marks(card, "run")
-        # AWS で実行した基準の実験の使い捨ての写しは、「起動する」の印を書く前に取ってくる（D45
-        # 第18節の仮置き A3a-20 の残り = B）。取り直すときは、この 1 歩ではカードを今のまま（C3・
-        # 起動の印なし）にして返す（失敗の続きに数えず、カードを止めない）。
-        ready, baseline_root, copy_size = self._mac_baseline_root(ctx, card, copy)
-        if not ready:
-            return
-        # 基準の実験の使い捨ての写しの大きさも、この run の見込みに足す（実行中の重い処理の
-        # 残りの見込みに数える。D45 第18節の仮置き A3a-10。理由のファイルだけのルートディレクトリ
-        # は 0）。
-        marks["disk_estimate"] += copy_size
         # 包みを呼ぶ前に「起動する」の印を書き残す（包みが run を起動した後、状態を保存する前に
         # Voyager Research Engine が止まっても、次の 1 歩が `launch.json` から引き取る。
         # `_c3_waiting`）。
@@ -8312,10 +6942,8 @@ class Runner:
             "mode": mode,
             "run_pid": None,
             "finished": False,
-            **marks,
+            **self._disk_marks(card, "run"),
         }
-        # 起動するので、写しの試みの回数を数え直す（D45 第18節の仮置き A3a-20 の残り = B）。
-        card.checks.pop(_BASELINE_COPY_TRIES_CHECK, None)
         self.store.save_card(card)
         code = self.ports.wrapper.launch(
             experiment=experiment_path(card.experiment, card.version),
@@ -8323,15 +6951,9 @@ class Runner:
             repo=self.paths.repo,
             snapshots=self.paths.snapshots,
             mode=mode,
-            # AWS で実行した基準の実験の使い捨ての写し、または理由のファイルだけのルートディレクトリ
-            # （D45 第18節の仮置き A3a-10・A3a-20 = B。渡さないときは `None`）。
-            baseline_root=baseline_root,
         )
         if code != 0:
             card.run.pop("launching_at", None)
-            # 起動を拒否されたときも基準の実験の使い捨ての写しを消す（次の 1 歩の空きの検査で
-            # 残った写しと新しい写しを二重に数えない。PR #517 の Codex 2 巡目の指摘）。
-            self._drop_baseline_copy(card)
             self._tool_failure(ctx, card, f"実行の包みが起動を拒否した（終了コード {code}）")
             return
         self._adopt_run(card)
@@ -8390,13 +7012,6 @@ class Runner:
         )
 
     def _launch_final(self, ctx: _Context, card: CardState) -> None:
-        if self._final_copy_in_use(ctx, card):
-            # 封印の写しは保存先が 1 つ（メインの worktree の snapshot のルートディレクトリ）
-            # なので、AWS のカードの写しがある間は、ほかのカードの最終検証を起動しない（後から
-            # 起動したカードが先のカードの写しを「元からあるファイル」と読み、先のカードの後始末で
-            # 消されるため。Codex 1 巡目）。
-            ctx.notes.append(f"{card.card_id}: ほかのカードの最終検証の写しが片づくのを待つ")
-            return
         git = self.ports.git
         with self._launch_git():
             checkout = git.main_checkout()
@@ -8417,21 +7032,11 @@ class Runner:
             card.reservations.remove("final")
             self._stop_card(ctx, card, "REVIEW_NEEDS_DECLARATION", "最終検証も申告を求める")
             return
-        # 封印のデータの写しを取ってくる前に確かめる（Mac のカードは、この後すぐ起動する）。
+        # 起動の直前に確かめる。
         if not self._pending_judgments_clear(ctx, card):
             return
         _, execution = self._execution(card)
         experiment_dir = self.paths.version_dir(card.experiment, card.version)
-        if self._aws(card):
-            # AWS のカード: 候補の版のディレクトリ・run の詳細・封印のデータの作業用の写しを
-            # そのときだけ取ってくる（D37 §5.3.4、実装 PR 8）。取ってこられなければ起動しない。
-            opened = self._open_final_copy(ctx, card)
-            if opened is None:
-                return
-            experiment_dir = opened
-            # 写しを取ってくるのに時間がかかるので、起動の直前にもう一度確かめる。
-            if not self._pending_judgments_clear(ctx, card, copied=True):
-                return
         command = [
             *self.ports.odyssey,
             "experiment",
@@ -8449,8 +7054,8 @@ class Runner:
             "--by",
             RUNNER_BY,
         ]
-        # 起動の前に、記録の検査に通ったことを残す（後で違反と分かったときの跡）。封印の写しを
-        # 取ってくるのに時間がかかるので、時刻は歩の始まり（`ctx.now`）でなく、確かめた時。
+        # 起動の前に、記録の検査に通ったことを残す（後で違反と分かったときの跡）。時刻は歩の始まり
+        # （`ctx.now`）でなく、確かめた時。
         self.events.add(
             self.ports.clock.now(),
             "pending_judgment_clear",
@@ -8467,40 +7072,21 @@ class Runner:
             cwd=self.paths.repo,
             marks=self._disk_marks(card, "final"),
         )
-        if self._aws(card) and "final" not in card.procs:
-            # 起動しなかった（許可の一覧の外。`COST_RISK`）
-            self._discard_unlaunched_copy(ctx, card)
 
-    def _pending_judgments_clear(
-        self, ctx: _Context, card: CardState, *, copied: bool = False
-    ) -> bool:
+    def _pending_judgments_clear(self, ctx: _Context, card: CardState) -> bool:
         """封印の閲覧の判定待ちの記録に、最終検証を止める物が無いか（D25 §6.5 の 2026-12-28 の注記、
         D50 §5.5）。止まる状態がある・記録が無い・読めないなら、予約を外してカードを止めて問う。
 
         やり直しや待ちはしない（自動では外れない）。人間の答え「検査をやり直す」の後も、起動の
-        たびにここを通る。`copied` は封印の写しを取ってきた後の検査で、問いを書けなくても写しが
-        残らないよう、問う前に消す。"""
+        たびにここを通る。"""
         problems = pending_problems(self.paths.pending_file)
         if not problems:
             return True
-        if copied:
-            self._discard_unlaunched_copy(ctx, card)
         card.reservations.remove("final")
         self._stop_card(
             ctx, card, "PENDING_JUDGMENT_NOT_CLEAR", "／".join(problems), appendix=problems
         )
         return False
-
-    def _discard_unlaunched_copy(self, ctx: _Context, card: CardState) -> None:
-        """起動しなかった最終検証の、取ってきた写しをすぐ消す。消せなければ記録を残し、次の 1 歩の
-        片づけ（`_sweep_final_copies`）がやり直す。"""
-        try:
-            discard_copy(self._final_copy_record(card.card_id), self._final_work_parent())
-        except ToolFailure as exc:
-            self._note_diagnosis(ctx, card, exc)
-            ctx.notes.append(
-                f"{card.card_id}: 起動しなかった最終検証の写しを消せない（次の 1 歩）: {exc}"
-            )
 
     def _launch_reproduce(self, ctx: _Context, card: CardState, slots: int, mode: str) -> None:
         """元の実験の再現。探索の run と同じく、空きが 2 つなら並列、1 つなら順番を要求する
@@ -8553,32 +7139,30 @@ class Runner:
             marks={"commit": commit, **self._disk_marks(card, "reproduce")},
         )
 
-    # --- AWS のカードの外の仕事（D37 §5.1・§5.5・§5.7・§5.8、実装 PR 6） ----------------------
+    # --- カードの場所の記録（D37 §5.7、D71 §3.3） ---------------------------------------------
     #
-    # AWS のカード（取り出したときの `configs/runner/compute.yaml` が `place: aws`）の重い処理
-    # （探索の run・再現・審査）と関門の項目 3（レポートの作り直し）は、使うときだけ起こす計算機の
-    # 仕事にする。仕事の記録は `runs/runner/state/cloud/jobs/`（カードの状態のファイルには項目を
-    # 足さない。仮置き 62）。カードの状態の入れ子の値（`run`・`procs`）には、いまの形のまま仕事の
-    # 識別子だけを書く。
+    # 計算と記録は Mac 1 台だけで、新しいカードの場所はいつも `mac`。過去に AWS で実行したカードの
+    # 記録（`place: aws`）は、手元に持ち帰った印（`brought_home`）があれば、Mac のカードと同じに
+    # 扱う。印の無いカードは、物が手元に無いので、Mac の扱いに倒さずツールの失敗にする。
 
-    def _aws(self, card: CardState) -> bool:
-        """カードの実行の場所が AWS か（取り出したときに固定した値。D37 §5.7）。読めない記録は
-        `ToolFailure`（そのカード自身の段では、いまどおりそのカードのツールの失敗）。研究の保存先の
-        設定が無く、手元に持ち帰ったカードは Mac のカードと同じ（`_working_place`）。"""
-        return self._working_place(card.card_id) == PLACE_AWS
+    def _require_home(self, card: CardState) -> None:
+        """そのカードの物が手元にあることを確かめる。手元に持ち帰っていない AWS のカードと、場所の
+        記録を読めないカードは `ToolFailure`（そのカードのツールの失敗）。"""
+        if self._working_place(card.card_id) == PLACE_AWS:
+            raise ToolFailure(_NOT_HOME)
 
     def _working_place(self, card_id: str) -> str:
-        """いま、そのカードの物を読み書きし、処理を実行する場所（D71 §3.3 の 7）。研究の保存先の
-        設定がある間は、固定した場所のまま。"""
-        return self.places.working_place(card_id, store=self.stores.remote is not None)
+        """いま、そのカードの物を読み書きし、処理を実行する場所（D71 §3.3 の 7）。`aws` は、手元に
+        持ち帰っていない AWS のカードだけ。"""
+        return self.places.working_place(card_id)
 
     def _place(self, ctx: _Context | None, card: CardState) -> str | None:
         """カードの実行の場所（`mac`・`aws`）。場所の記録を読めなければ `None`（失敗しない）。
 
-        ほかのカードも数える読み（Mac の枠・AWS の台数・片づけ・起動の順）はこれを使い、1 枚の
+        ほかのカードも数える読み（Mac の枠・片づけ・起動の順）はこれを使い、1 枚の
         読めない記録で 1 歩の段をツールの失敗にしない（D40 §8.7 の D2 a。人間の決定 2026-12-13
-        「問い 1 は a 両方」）。読めないカードは「場所を使っている」と多めに数える（Mac の枠にも
-        AWS の台数にも 1 つ）。片づけでは消さず、起動もしない。`ctx` があれば、カードごとに 1 歩に
+        「問い 1 は a 両方」）。読めないカードは「Mac の枠を 1 つ使っている」と多めに数える。
+        片づけでは消さず、起動もしない。`ctx` があれば、カードごとに 1 歩に
         1 回だけ知らせの行を出す（D40 §8.7 の PR4-10 の知らせの行と同じ形）。
         """
         try:
@@ -8587,9 +7171,8 @@ class Runner:
             if ctx is not None and card.card_id not in ctx.place_unread:
                 ctx.place_unread.add(card.card_id)
                 ctx.notes.append(
-                    f"{card.card_id}: 場所の記録を読めないので、Mac の枠と AWS の台数の両方で使って"
-                    "いると数え、このカードを起動せず、片づけでも消さない（次の 1 歩で読み直す）: "
-                    f"{exc}"
+                    f"{card.card_id}: 場所の記録を読めないので、Mac の枠を使っていると数え、この"
+                    f"カードを起動せず、片づけでも消さない（次の 1 歩で読み直す）: {exc}"
                 )
             return None
 
@@ -8599,10 +7182,9 @@ class Runner:
 
         1 歩の終わりに状態のカードの場所の記録を読み直し、読めないカードごとに `_notice_once`
         で 1 行（カードの名前・読めないこと・時刻だけ）。同じカードは二度書かない。読める記録に
-        直ったカードは記録から外し、また読めなくなったら新しく 1 行書く（写しの知らせの「直った
-        カードがまた止まれば、新しく 1 行」と同じ。D40 §8.7 の PR4-25）。GitHub に書けない 1 歩は
-        失敗させず、知らせの行を出して次の 1 歩でやり直す。1 歩の知らせの行（`_place`）と読めない
-        カードの扱いは変えない。
+        直ったカードは記録から外し、また読めなくなったら新しく 1 行書く（D40 §8.7 の PR4-25）。
+        GitHub に書けない 1 歩は失敗させず、知らせの行を出して次の 1 歩でやり直す。1 歩の知らせの
+        行（`_place`）と読めないカードの扱いは変えない。
         """
         unread: list[str] = []
         readable: set[str] = set()
@@ -8645,75 +7227,8 @@ class Runner:
                 )
                 return
 
-    def _cloud(self) -> CloudPorts:
-        if self.ports.cloud is None or self.stores.remote is None:
-            raise ToolFailure(
-                "AWS のカードだが、実行器に AWS の口か研究の置き場が無い"
-                "（configs/runner/compute.yaml の aws.research_bucket）"
-            )
-        return self.ports.cloud
-
-    def _remote(self) -> ObjectStore:
-        self._cloud()
-        remote = self.stores.remote
-        if remote is None:  # `_cloud` が検査済み（型のため）
-            raise ToolFailure("研究の置き場が無い")
-        return remote
-
-    def _run_job(self, card: CardState) -> JobRecord | None:
-        run = card.run or {}
-        job_id = run.get("job_id")
-        return self.jobs.load(str(job_id)) if job_id else None
-
-    def _cloud_busy(self, card: CardState) -> bool:
-        """そのカードの計算機が起こった後でまだ消えていない仕事があるか。"""
-        return any(
-            record.state in {JobState.J1.name, JobState.J2.name}
-            for record in self.jobs.of_card(card.card_id)
-        )
-
-    def _settle_unreachable(self, ctx: _Context) -> None:
-        """6 時間の時計を消す: この 1 歩で S3・EC2 に届いたことを確かめ、そのカードがこの 1 歩で
-        届かなかったのでないときだけ（段が通信を試さなかっただけの 1 歩では消さない）。"""
-        if not ctx.cloud_ok:
-            return
-        for card_id in ctx.cards:
-            if card_id not in ctx.cloud_failed:
-                self.unreachable.clear(card_id)
-
-    def _cloud_unreachable(self, ctx: _Context, card: CardState, detail: str) -> None:
-        """S3・EC2 に届かない（e11）: 6 時間まで変化なし、超えたらツールの失敗（仮置き 19）。"""
-        ctx.cloud_failed.add(card.card_id)
-        waited = self.unreachable.note(card.card_id, ctx.now)
-        if waited > UNREACHABLE_LIMIT:
-            self.unreachable.clear(card.card_id)
-            self._stop_card(
-                ctx, card, "TOOL_FAILURE", f"S3・EC2 に 6 時間を超えて届かない: {detail}"
-            )
-            return
-        minutes = int(waited.total_seconds() // 60)
-        ctx.notes.append(
-            f"{card.card_id}: S3・EC2 に届かない（{minutes} 分。6 時間まで変化なしで待つ）: "
-            f"{detail}"
-        )
-
-    def _apply_job(self, ctx: _Context, record: JobRecord, event: JobEvent) -> Effect:
-        """状態×出来事表の 1 マスを当てる（「—」の組は記録だけして状態を変えない）。"""
-        step = transition(record.state_enum, event)
-        if step.effect is Effect.INVALID:
-            ctx.notes.append(
-                f"外の仕事 {record.job_id}: 起きない組（{record.state} × {event.name}）"
-            )
-            self.events.add(ctx.now, "cloud_invalid", job=record.job_id, event=event.name)
-            return step.effect
-        if step.to is not None:
-            record.state = step.to.name
-        self.jobs.save(record)
-        return step.effect
-
     def _experiment_inputs(self, ctx: _Context, card: CardState, version: int) -> _Inputs:
-        """その版の実験設定の snapshot の識別子・スワップの値の版・幅の表の版（計算機が取ってくる
-        もの）。"""
+        """その版の実験設定の snapshot の識別子・スワップの値の版・幅の表の版。"""
         path = experiment_path(card.experiment, version)
         raw = self._view(ctx).read(path)
         try:
@@ -8739,7 +7254,7 @@ class Runner:
             raise ToolFailure(f"{path} に snapshots が無い")
         try:
             spreads = experiment_spread_tables(data)
-        except SpreadTransferRefused as exc:
+        except SpreadTableInvalid as exc:
             raise ToolFailure(f"{path}: {exc}") from exc
         return _Inputs(tuple(found), swaps, spreads)
 
@@ -8747,15 +7262,15 @@ class Runner:
         """Mac のカードの起動の前のデータの検査（D40 §3.6、仮置き 5）。
 
         当てるのは `place: auto` の振り分けで Mac に固定したカード（場所の記録に決まりの名前が
-        あるカード）だけ。`place: mac` で固定したカードと場所の記録の無い古いカードには当てない
-        （いまの動き）。その版の実験設定の snapshot とスワップの値の版（AWS のカードと同じ読み方
-        `_experiment_inputs`）が、評価のコマンドが読む手元の保存先（`--snapshots` と、その親の下の
+        あるカード。今の設定では新しく増えない）だけ。`place: mac` で固定したカードと場所の記録の
+        無い古いカードには当てない。その版の実験設定の snapshot とスワップの値の版
+        （`_experiment_inputs`）が、評価のコマンドが読む手元の保存先（`--snapshots` と、その親の下の
         `swap_tables`）にあるかを、名前だけで見る（`_local_data_missing`。中身・値は開かない）。
         幅の表の版は、有無と SHA-256 を見る（D37 §6.5.4）。
         無ければそのカードのツールの失敗（「Mac にデータが無い」。1 回目は次の 1 歩でやり直し、
         続けば止めて問う）で、起動しない。
         """
-        if self._aws(card) or self.places.rule_of(card.card_id) is None:
+        if self.places.rule_of(card.card_id) is None:
             return True
         try:
             inputs = self._experiment_inputs(ctx, card, version)
@@ -8770,1082 +7285,6 @@ class Runner:
         if self._retry_or_stop(ctx, card, "TOOL_FAILURE", detail=detail, appendix=[detail]):
             ctx.notes.append(f"{card.card_id}: ツールの失敗（やり直す）: {detail}")
         return False
-
-    @staticmethod
-    def _listing_digest(version_dir: VersionDir) -> str:
-        """版のディレクトリの一覧のダイジェスト（物の名前と中身の SHA-256。計算機の係が取ってきた
-        中身で確かめる値と同じ。D37 §5.1 の 4・§5.2 の手順 4）。"""
-        entries: dict[str, str] = {}
-        for info in version_dir.list():
-            data = version_dir.read(info.key)
-            if data is not None:
-                entries[info.key] = _sha(data)
-        return listing_digest(entries)
-
-    def _s3_ledger(self) -> bytes:
-        """試行台帳の保存先（S3）の正本の中身（宣言が S3 でなければ・無ければ `ToolFailure`）。"""
-        source = self.ports.ledger
-        if source is None:
-            raise ToolFailure(
-                "試行台帳の保存先の宣言が S3 でない（AWS のカードは S3 の台帳に書く。D37 §5.7 の"
-                "切り替えの手順 (1)）"
-            )
-        found = source.read()
-        if found is None:
-            raise ToolFailure("試行台帳の保存先の物が無い（D37 §5.4.4 の L0）")
-        return found[0]
-
-    def _cloud_plan(
-        self, ctx: _Context, card: CardState, *, job_id: str, kind: str, disk: int, limit: int
-    ) -> bool:
-        """起こしてよいか（台数・審査の本数・月の費用。D37 §4.6）。費用の上限なら AWS の起動だけの
-        止まり（`CLOUD_BUDGET`。D40 §3.3）。全体の停止の間も、その止まりの間も起こさない。"""
-        if self._aws_launch_stopped(ctx):
-            return False
-        cloud = self._cloud()
-        others = [record for record in self.jobs.all() if record.job_id != job_id]
-        plan = plan_launch(
-            others,
-            kind=kind,
-            disk_gib=disk,
-            time_limit_seconds=limit,
-            now=ctx.now,
-            settings=cloud.settings,
-        )
-        if plan.blocked_by == "budget":
-            self._stop_global(
-                ctx,
-                "CLOUD_BUDGET",
-                f"今月の数え（使った分 ＋ 残りの予約 ＋ 起こす仕事の見込み ＋ 保存先の見込み）"
-                f"{plan.month_total:.2f} ドル > 上限 {cloud.settings.monthly_budget_usd:g} ドル",
-                card=card.card_id,
-                appendix=self._budget_waiting(ctx, card),
-            )
-        return plan.allowed
-
-    def _budget_waiting(self, ctx: _Context, trigger: CardState) -> list[str]:
-        """予算の止まりの問いに足す、起こせずに待っている AWS のカードの一覧（識別子と段だけ。
-        D40 の仮置き 7）。この問いを作った時点で、止まりを起こしたカード・起動の順（起動待ち・
-        審査・再現の予約）にいる AWS のカード・起こす前の仕事の記録（J0）を持つ AWS のカード。"""
-        # 場所の記録を読めないカードは AWS の側に数え、行に「場所の記録を読めない」と添える
-        # （この一覧を作るために止まりの問いを失敗させない。D40 §8.7 の D2 a）。
-        waiting = {trigger.card_id}
-        waiting |= {
-            card.card_id
-            for card, kind in self._launch_queue(ctx)
-            if kind != "final" and self._place(ctx, card) != PLACE_MAC
-        }
-        waiting |= {
-            record.card_id for record in self.jobs.all() if record.state == JobState.J0.name
-        }
-        lines = ["起こせずに待っている AWS のカード（この問いを作った時点。識別子と段だけ）:"]
-        for card in self._ordered(ctx):
-            if card.card_id not in waiting or _phase(card) is CardPhase.C14:
-                continue
-            place = self._place(ctx, card)
-            stage = CardPhase[card.phase].value
-            if place == PLACE_AWS:
-                lines.append(f"- {card.card_id}（{stage}）")
-            elif place is None:
-                lines.append(f"- {card.card_id}（{stage}・場所の記録を読めない）")
-        return lines
-
-    def _cloud_prepare(
-        self,
-        ctx: _Context,
-        card: CardState,
-        *,
-        job_id: str,
-        kind: str,
-        version: int,
-        attempt: int,
-        limit: int,
-        estimate: int,
-        disk: int,
-        argv: Sequence[str],
-        version_dir: VersionDir,
-        runs: Sequence[str],
-        launch_mark: bool,
-        commit: str | None = None,
-    ) -> JobRecord:
-        """起動の印（J0 の記録）・`launch.json`・仕事の書式を置く（何度呼んでも同じ。D37 §5.1 の
-        2〜4）。費用はまだ発生しない。`commit` は計算機が取り出すコミット（渡さなければいまの
-        `origin/main`。再現だけは元の計算のコミット。D56 §4.3）。"""
-        remote = self._remote()
-        record = self.jobs.load(job_id)
-        # 基準の実験はこの呼び出しで仕事の記録を作るときだけ決める（D45 第18節の仮置き 7）。記録が
-        # あって仕事の書式だけが無い仕事（作り直し）には渡さない（この PR より前のコミットの仕事に
-        # 版 2 の書式を渡さない）。
-        created = record is None
-        if record is None:
-            rows = (
-                start_row_count(self._s3_ledger(), card.experiment, version)
-                if kind == "run"
-                else None
-            )
-            record = JobRecord(
-                job_id=job_id,
-                card_id=card.card_id,
-                kind=kind,
-                version=version,
-                attempt=attempt,
-                created_at=format_time(ctx.now),
-                commit=commit or ctx.origin,
-                time_limit_seconds=limit,
-                estimate_seconds=estimate,
-                disk_gib=disk,
-                argv=list(argv),
-                runs=list(runs),
-                start_rows_before=rows,
-            )
-            self.jobs.save(record)  # 起動の印を先に（e3 の照合の材料）
-        if record.state != JobState.J0.name:
-            return record
-        if launch_mark:
-            mark = (
-                json.dumps({"job_id": job_id, "variant_mode": PARALLEL}, sort_keys=True) + "\n"
-            ).encode("utf-8")
-            if not version_dir.create("launch.json", mark):
-                existing = version_dir.read("launch.json")
-                try:
-                    owner = json.loads(existing or b"{}").get("job_id")
-                except ValueError:
-                    owner = None
-                if owner != job_id:
-                    raise ToolFailure(f"{version_dir.prefix}/launch.json が既にある（ほかの起動）")
-        key = job_key(job_id, JOB_FILE)
-        if remote.read(key) is not None:
-            ctx.cloud_ok = True
-            return record  # 仕事の書式は置き済み（作り直さない。一覧のダイジェストを変えない）
-        inputs = self._experiment_inputs(ctx, card, version)
-        baseline = self._job_baseline(ctx, card, version) if created and kind == "run" else None
-        spec = validate_spec(
-            JobSpec(
-                job_id=job_id,
-                kind=kind,
-                commit=record.commit,
-                argv=tuple(argv),
-                output_prefix="",
-                version_dir=VersionDirSpec(
-                    experiment=card.experiment,
-                    version=version,
-                    listing_digest=self._listing_digest(version_dir),
-                ),
-                snapshots=inputs.snapshots,
-                swap_tables=inputs.swaps,
-                spread_tables=inputs.spreads,
-                runs=tuple(runs),
-                experiment_bindings=kind == "run",
-                time_limit_seconds=limit,
-                # 図の段は止めた（D41 §5 の 3、仮置き 20）。項目は計算機の側の読み手との
-                # 互換のために残し、偽だけを書く。
-                charts=False,
-                disk_gib=disk,
-                baseline=baseline,
-            )
-        )
-        payload = (json.dumps(job_payload(spec), ensure_ascii=False, indent=2) + "\n").encode()
-        if not remote.create(key, payload) and remote.read(key) != payload:
-            raise ToolFailure(f"{key} が既にあり、中身が違う")
-        ctx.cloud_ok = True
-        return record
-
-    def _cloud_fire(self, ctx: _Context, card: CardState, record: JobRecord) -> bool:
-        """J0 の仕事の計算機を起こす（e1・e2・e3）。起こした（J1 以降）なら `True`。"""
-        if record.state != JobState.J0.name:
-            return True
-        if card.reasons:
-            # カードに未解除の止まりがある間は計算機を起こさない（人間の答えの前に費用を
-            # 発生させない。Codex 2 巡目の指摘）。実行中の仕事の印は拾い続ける。
-            return False
-        cloud = self._cloud()
-        if not self._cloud_plan(
-            ctx,
-            card,
-            job_id=record.job_id,
-            kind=record.kind,
-            disk=record.disk_gib,
-            limit=record.time_limit_seconds,
-        ):
-            return False
-        if self._remote().read(job_key(record.job_id, JOB_FILE)) is None:
-            raise ToolFailure(f"仕事の書式 jobs/{record.job_id}/{JOB_FILE} が無い")
-        if record.note == _LAUNCHING:
-            # e3: 前の 1 歩が起こす呼び出しの途中で止まったかもしれない（照合）。目印の計算機が
-            # あれば引き取る。無ければ同じ重複よけの値で起こし直す。
-            self._apply_job(ctx, record, JobEvent.E3)
-            found = cloud.machines.find(record.job_id)
-            if found:
-                # 起動時刻は最後に起こす呼び出しをした時刻（記録を作った時刻ではない。準備の
-                # 70 分の守り e13 と費用の数えの始まり。Codex 6 巡目の指摘）。
-                requested = record.launch_requested_at or record.created_at
-                self._cloud_adopt(ctx, record, found[0].instance_id, parse_time(requested))
-                return True
-        settings = cloud.settings
-        if settings.research_bucket is None:
-            raise ToolFailure("研究の保存先の名前が無い（configs/runner/compute.yaml）")
-        record.note = _LAUNCHING
-        record.launch_requested_at = format_time(ctx.now)
-        self.jobs.save(record)
-        request = LaunchRequest(
-            job_id=record.job_id,
-            commit=record.commit,
-            research_bucket=settings.research_bucket,
-            disk_gib=record.disk_gib,
-            launch_template=settings.launch_template,
-        )
-        try:
-            instance = cloud.machines.launch(request)
-        except LaunchRefused as exc:
-            record.note = ""
-            if exc.denied:
-                # AWS の予算の動作で起こす権限が外された（D37 §5.6 の 2 行目）。
-                self.jobs.save(record)
-                # 範囲は「AWS の起動」（D40 §3.3.1 の末尾）。
-                self._stop_global(
-                    ctx,
-                    "CLOUD_BUDGET",
-                    f"計算機を起こす権限が外された: {exc}",
-                    card=card.card_id,
-                    appendix=self._budget_waiting(ctx, card),
-                )
-                return False
-            self._cloud_launch_failed(ctx, card, record, str(exc))
-            return False
-        except CloudUnavailable as exc:
-            self._cloud_launch_failed(ctx, card, record, str(exc))
-            return False
-        self._cloud_adopt(ctx, record, instance, ctx.now)
-        ctx.cloud_ok = True
-        self.events.add(ctx.now, "cloud_launched", card=card.card_id, job=record.job_id)
-        return True
-
-    def _cloud_adopt(
-        self, ctx: _Context, record: JobRecord, instance: str, launched: datetime
-    ) -> None:
-        self._apply_job(ctx, record, JobEvent.E1)
-        record.instance_id = instance
-        record.launched_at = format_time(launched)
-        record.deadline_at = format_time(
-            launched + timedelta(seconds=window_seconds(record.time_limit_seconds))
-        )
-        record.launch_failing_since = None
-        record.note = ""
-        self.jobs.save(record)
-
-    def _cloud_launch_failed(
-        self, ctx: _Context, card: CardState, record: JobRecord, detail: str
-    ) -> None:
-        """e2: 次の 1 歩で起こし直す。1 時間続けばツールの失敗で止めて問う（D37 §5.6）。"""
-        self._apply_job(ctx, record, JobEvent.E2)
-        since = record.launch_failing_since or format_time(ctx.now)
-        record.launch_failing_since = since
-        self.jobs.save(record)
-        if ctx.now - parse_time(since) > LAUNCH_RETRY_LIMIT:
-            record.launch_failing_since = None
-            self.jobs.save(record)
-            self._stop_card(ctx, card, "TOOL_FAILURE", f"計算機を 1 時間起こせない: {detail}")
-            return
-        ctx.notes.append(f"{card.card_id}: 計算機を起こせない（次の 1 歩でやり直す）: {detail}")
-
-    def _cloud_observe(self, ctx: _Context, card: CardState, record: JobRecord) -> JobRecord:
-        """J1・J2 の仕事の印と計算機の状態を読み、出来事を e4 → e5・e6 → e7 → e13 の順に当てる
-        （D37 §5.8 の「1 歩で複数の印を見つけたとき」）。"""
-        if record.state not in {JobState.J1.name, JobState.J2.name}:
-            return record
-        remote = self._remote()
-        started = remote.info(job_key(record.job_id, STARTED_FILE)) is not None
-        done = remote.read(job_key(record.job_id, DONE_FILE))
-        ctx.cloud_ok = True
-        if started and record.state == JobState.J1.name:
-            self._apply_job(ctx, record, JobEvent.E4)
-        if done is not None:
-            # 読む項目は `status`・`failures[].kind`・`exit_code`・`timed_out`・`conflicts[].kind`
-            # だけ（D37 §5.2.1 の表）。`status` が `failed` なら終了コードが 0 でも失敗。
-            self._cloud_marks(ctx, record, parse_done(done, record.job_id))
-            return record
-        machines = self._cloud().machines.find(record.job_id)
-        launched = parse_time(record.launched_at or record.created_at)
-        alive = any(machine.alive for machine in machines) or (
-            not machines and ctx.now - launched < LAUNCH_GRACE
-        )
-        if not alive and self._cloud_lost_with_plan(ctx, card, record):
-            return record
-        if not alive:
-            record.ended_at = format_time(ctx.now)
-            record.note = "計算機が消えた（done.json が無い）"
-            self._apply_job(ctx, record, JobEvent.E7)
-            return record
-        if record.state == JobState.J1.name and ctx.now - launched > LOST_GRACE:
-            # e13: 準備 1 時間 ＋ 10 分を過ぎても準備ができた印が無い（Mac が起きているときの
-            # 守り）。
-            self._cloud().machines.terminate(m.instance_id for m in machines if m.live)
-            record.ended_at = format_time(ctx.now)
-            record.note = (
-                "準備 1 時間 ＋ 10 分を過ぎても started.json が無い"
-                "（Voyager Research Engine が消した）"
-            )
-            self._apply_job(ctx, record, JobEvent.E13)
-        return record
-
-    def _cloud_marks(self, ctx: _Context, record: JobRecord, marks: DoneMarks) -> None:
-        """反映し終わった仕事の結果を記録に写す（e5・e6）。"""
-        record.status = marks.status
-        record.failures = list(marks.failures)
-        record.exit_code = marks.exit_code
-        record.timed_out = marks.timed_out
-        record.conflicts = list(marks.conflicts)
-        record.ended_at = format_time(ctx.now)
-        self._apply_job(ctx, record, JobEvent.E6 if record.timed_out else JobEvent.E5)
-
-    def _cloud_lost_with_plan(self, ctx: _Context, card: CardState, record: JobRecord) -> bool:
-        """`done.json` が無いまま消えた仕事の反映の計画を、正本の一覧と照らす（D37 §5.3.3 の
-        2027-01-01 の注記。人間の決定）。計画が無ければ何もせずに `False`（e7・e9 のまま）。
-
-        - すべて済み: 反映し終わりとして、計画に書いてある結果（`done.json` と同じ項目）を採る。
-          結果が計画に無い（前の計算機の係）・審査台帳の写しがまだ上がっていないときは、結果を
-          決められないので、採らずに `unknown` として止めて問う（run は `RUN_FAILED`、審査は
-          `REVIEW_FAILED`）。
-        - ほか（途中・手つかず・食い違い・計画を読めない）: 正本を変えずに `VERSION_DIR_CONFLICT`。
-
-        読むのは計画 1 つ・版のディレクトリの一覧と、記録から変わった物の付記だけ（計算機の係が
-        反映のときに読む物と同じ範囲）。再現とレポートの仕事は版のディレクトリに反映しないので
-        見ない。届かなければ `StoreUnavailable`（記録を変えずに次の 1 歩でやり直す）。
-
-        ここで作る文は公開の issue に出るので、物の名前が入りうる例外の文を書かない。
-        """
-        if record.kind not in {"run", "review"}:
-            return False
-        raw = self._remote().read(job_key(record.job_id, REFLECT_PLAN_FILE))
-        if raw is None:
-            return False
-        lost = "計算機が done.json を書く前に消えた"
-        target = self._cloud_version_dir(card, record.version)
-        try:
-            plan, result = agent_plan(raw)
-            if plan.prefix != target.prefix:
-                raise ValueError("計画の版のディレクトリが違う")
-        except ValueError:
-            shown = "反映の計画を読めない"
-        else:
-            try:
-                progress = plan_progress(target, plan)
-            except StoreUnavailable:
-                raise StoreUnavailable(
-                    "反映の計画と正本の照らしの途中で、研究の保存先に届かない"
-                ) from None
-            if progress is PlanProgress.COMPLETE:
-                record.note = f"{lost}が、反映の計画はすべて済んでいた"
-                self._cloud_marks(ctx, record, self._planned_marks(record, result))
-                return True
-            shown = f"反映の計画と正本の一覧の照らし: {progress.value}"
-        record.note = f"{lost}。{shown}。正本は変えていない"
-        marks = DoneMarks(DONE_STATUS_UNKNOWN, (), None, False, ("VERSION_DIR_CONFLICT",))
-        self._cloud_marks(ctx, record, marks)
-        return True
-
-    def _planned_marks(self, record: JobRecord, result: Mapping[str, Any] | None) -> DoneMarks:
-        """反映がすべて済んでいた仕事の結果（決められなければ `unknown`。理由は記録の `note`）。"""
-        why = "計画に仕事の結果が書かれていない"
-        if result is not None:
-            try:
-                marks = marks_of(result, f"jobs/{record.job_id}/{REFLECT_PLAN_FILE} の result")
-            except ToolFailure as exc:
-                why = str(exc)
-            else:
-                copied = (
-                    record.kind != "review"
-                    or self._remote().info(job_key(record.job_id, REVIEW_COPY)) is not None
-                )
-                if marks.exit_code is not None and copied:
-                    return marks
-                why = "終了コードが無い" if copied else "審査台帳の写しが上がっていない"
-        record.note += f"。結果を決められないので採らない（{why}）"
-        return DoneMarks(DONE_STATUS_UNKNOWN, (), None, False, ())
-
-    def _cloud_launch_run(self, ctx: _Context, card: CardState) -> None:
-        """探索の run を外の仕事にする（D37 §5.1。起動の前の検査は仮置き 46）。"""
-        run = card.run or {}
-        retry_after = run.get("retry_after")
-        if retry_after and ctx.now < parse_time(str(retry_after)):
-            return
-        prereg = card.prereg_commits.get(str(card.version))
-        if prereg and not self.ports.git.is_ancestor_checked(prereg, ctx.origin):
-            return  # 使うコミット（origin/main）が事前登録の merge を含むまで待つ
-        if self.ports.ledger is None:
-            self._tool_failure(ctx, card, "試行台帳の保存先の宣言が S3 でない（D37 §5.7 の (1)）")
-            return
-        trials = int(card.trial_counts.get(str(card.version), 1))
-        attempt = int(run.get("attempt", 1)) if run.get("version") == card.version else 1
-        job_id = job_id_for(card.card_id, "run", card.version, attempt)
-        record = self.jobs.load(job_id)
-        if record is None:
-            # 1 台の計算機の中で 2 つの子に分けて並列に実行する（m7i.xlarge は 16 GiB で、要る
-            # 空きメモリ 4.9 GiB（D67 §3.5）に足りる。本 PR の仮置き）。上限は見積りの 2 倍、上限で
-            # 消えた版の再実行は「前の上限 ＋ 見積り 1 倍」（D37 の仮置き 36・37）。
-            estimate = estimate_seconds(trials, mode=PARALLEL)
-            limit = _first_run_limit(trials)
-            previous = (
-                self.jobs.load(job_id_for(card.card_id, "run", card.version, attempt - 1))
-                if attempt > 1
-                else None
-            )
-            if previous is not None and previous.timed_out:
-                limit = previous.time_limit_seconds + estimate
-            disk = _cloud_disk(trials)
-            if not self._cloud_plan(ctx, card, job_id=job_id, kind="run", disk=disk, limit=limit):
-                return
-            self._require_cloud_spread_tables(ctx, card, card.version)
-        else:
-            estimate = record.estimate_seconds
-            limit = record.time_limit_seconds
-            disk = record.disk_gib
-        version_dir = self.paths.version_dir(card.experiment, card.version)
-        if not (run.get("launching_at") and run.get("job_id") == job_id):
-            card.run = {
-                "version": card.version,
-                "attempt": attempt,
-                "version_dir": str(version_dir),
-                "launched_at": None,
-                "launching_at": format_time(ctx.now),
-                "launch_commit": ctx.origin,
-                "paused_since": None,
-                "paused_seconds": 0,
-                "estimate_seconds": estimate,
-                "limit_seconds": limit,
-                "slots": 0,
-                "mode": PARALLEL,
-                "run_pid": None,
-                "finished": False,
-                "job_id": job_id,
-            }
-            self.store.save_card(card)
-        record = self._cloud_prepare(
-            ctx,
-            card,
-            job_id=job_id,
-            kind="run",
-            version=card.version,
-            attempt=attempt,
-            limit=limit,
-            estimate=estimate,
-            disk=disk,
-            argv=(
-                "experiment",
-                "run",
-                "--experiment",
-                experiment_path(card.experiment, card.version),
-                "--snapshots",
-                "{snapshots}",
-                "--out",
-                "{out}",
-                "--repo-root",
-                "{repo}",
-                MODE_ARGUMENT,
-                PARALLEL,
-            ),
-            version_dir=self._run_dir(card),
-            runs=(),
-            launch_mark=True,
-        )
-        if self._cloud_fire(ctx, card, record):
-            self._adopt_run(card)
-
-    def _cloud_run_poll(self, ctx: _Context, card: CardState) -> None:
-        """C4 の AWS の run（D37 §5.8 の J1〜J4 と e8・e9）。"""
-        record = self._run_job(card)
-        if record is None:
-            self._tool_failure(ctx, card, "外の仕事の記録が無い")
-            return
-        record = self._cloud_observe(ctx, card, record)
-        state = record.state_enum
-        if state is JobState.J3:
-            self._cloud_run_result(ctx, card, record)
-        elif state is JobState.J4:
-            self._cloud_run_lost(ctx, card, record)
-        elif state is JobState.J5:
-            self._tool_failure(ctx, card, f"外の仕事 {record.job_id} は拾い終わっている")
-
-    def _cloud_stop_finished(
-        self, ctx: _Context, card: CardState, identifier: str, record: JobRecord
-    ) -> None:
-        """終わった run を停止に残す（`RUN_ARTIFACT_CONFLICT`・`VERSION_DIR_CONFLICT`）。"""
-        (card.run or {})["finished"] = True
-        card.return_phase = CardPhase.C3.name
-        card.phase = CardPhase.C13.name
-        detail = f"外の仕事 {record.job_id}"
-        self._stop_card(ctx, card, identifier, detail, appendix=_lost_lines(record))
-        if record.status == DONE_STATUS_UNKNOWN:
-            # 反映の途中で消えた run の台帳の行（開始の行など）も、e9 と同じく git に入れる。
-            self._request_exec(ctx, card, "ledger")
-
-    def _cloud_run_result(self, ctx: _Context, card: CardState, record: JobRecord) -> None:
-        """e8: `done.json` と版のディレクトリの終了の印を読み、いまの終わりの拾い方へ。"""
-        conflict = _conflict_of(record)
-        if conflict is not None:
-            self._cloud_stop_finished(ctx, card, conflict, record)
-        elif record.timed_out:
-            # 問いの背景に「時間の上限で消した」と上限の値を書く（D37 §5.5。再実行の上限は
-            # 前の上限 ＋ 見積り 1 倍。仮置き 37）。
-            text = (
-                f"時間の上限で消した（上限 {record.time_limit_seconds} 秒。外の仕事 "
-                f"{record.job_id}）。同じ版の再実行の上限は "
-                f"{record.time_limit_seconds + record.estimate_seconds} 秒"
-            )
-            self._run_failed(ctx, card, text, appendix=(text,))
-        elif record.failed:
-            # 計算機の係が結果を上げきれずに失敗として終わった（`done.json` の `status` が
-            # `failed`）: 終了コードが 0 でも run の失敗（D37 §5.2.1 の 16）。
-            text = _cloud_failed_text(record)
-            self._run_failed(ctx, card, text, appendix=(text,))
-        else:
-            self._run_finished(ctx, card, 1 if record.exit_code is None else record.exit_code)
-        self._apply_job(ctx, record, JobEvent.E8)
-
-    def _cloud_run_lost(self, ctx: _Context, card: CardState, record: JobRecord) -> None:
-        """e9: S3 の台帳にこの実行の開始の行があれば `RUN_FAILED`、無ければ `TOOL_FAILURE`
-        （1 回やり直し）。"""
-        rows = start_row_count(self._s3_ledger(), card.experiment, record.version)
-        if rows > int(record.start_rows_before or 0):
-            self._run_failed(ctx, card, f"{record.note}（外の仕事 {record.job_id}）")
-        else:
-            (card.run or {})["finished"] = True
-            self._move_attempt(card)
-            card.phase = CardPhase.C3.name
-            self._retry_or_stop(ctx, card, "TOOL_FAILURE", key="cloud_lost:run")
-        self._apply_job(ctx, record, JobEvent.E9)
-
-    def _cloud_spawn(
-        self,
-        ctx: _Context,
-        card: CardState,
-        name: str,
-        *,
-        kind: str,
-        version: int,
-        trials: int,
-        limit: int,
-        estimate: int,
-        argv: Sequence[str],
-        runs: Sequence[str],
-        marks: Mapping[str, Any] | None = None,
-        reservation: str | None = None,
-        commit: str | None = None,
-    ) -> bool:
-        """審査・再現・関門のレポートを外の仕事にする（`_spawn` の代わり）。起動の印を書いたら
-        `True`（予約 `reservation` はその印と同じ保存で外す）。台数・費用で起こせなければ何も
-        書かずに `False`。"""
-        attempt = int(card.retries.get(f"spawn:{name}", 0)) + 1
-        job_id = job_id_for(card.card_id, kind, version, attempt)
-        disk = _cloud_disk(trials)
-        if not self._cloud_plan(ctx, card, job_id=job_id, kind=kind, disk=disk, limit=limit):
-            return False
-        self._require_cloud_spread_tables(ctx, card, version)
-        card.retries[f"spawn:{name}"] = attempt
-        state_dir = self.paths.proc_dir(card.card_id, name, attempt)
-        if state_dir.exists():
-            shutil.rmtree(state_dir)
-        state_dir.mkdir(parents=True)
-        card.procs[name] = {
-            "attempt": attempt,
-            "started_at": format_time(ctx.now),
-            "slots": 0,
-            "state_dir": str(state_dir),
-            "pid": None,
-            "job_id": job_id,
-            **dict(marks or {}),
-        }
-        if reservation is not None and reservation in card.reservations:
-            card.reservations.remove(reservation)
-        self.store.save_card(card)
-        record = self._cloud_prepare(
-            ctx,
-            card,
-            job_id=job_id,
-            kind=kind,
-            version=version,
-            attempt=attempt,
-            limit=limit,
-            estimate=estimate,
-            disk=disk,
-            argv=argv,
-            version_dir=self._cloud_version_dir(card, version),
-            runs=runs,
-            launch_mark=False,
-            commit=commit,
-        )
-        self._cloud_fire(ctx, card, record)
-        return True
-
-    def _cloud_version_dir(self, card: CardState, version: int) -> VersionDir:
-        """その仕事の版の版のディレクトリ（いまの run のパスではなく、指定した版から組み立てる。
-        関門のレポートは全版を、再現は版 1 を取ってくる。Codex 2 巡目の指摘）。"""
-        return self.stores.version_dir(card.card_id, card.experiment, version)
-
-    def _cloud_runs(self, card: CardState, version: int) -> tuple[str, ...]:
-        """元の版の run の識別子（審査・再現・レポートの計算機が取ってくる。D37 §5.2 の手順 4）。"""
-        try:
-            return self.ports.evaluation.run_ids(
-                self._working_dir(self._cloud_version_dir(card, version))
-            )
-        except RunIdsUnreadable as exc:
-            raise ToolFailure(f"版 {version} の run の識別子を読めない: {exc}") from exc
-
-    def _launch_cloud(self, ctx: _Context, card: CardState, kind: str) -> None:
-        if kind == "run":
-            self._cloud_launch_run(ctx, card)
-        elif kind == "review":
-            self._cloud_launch_review(ctx, card)
-        elif kind == "reproduce":
-            self._cloud_launch_reproduce(ctx, card)
-        else:
-            # 最終検証は外の仕事にしない（Mac で実行する。決定 14。`_schedule` が Mac の道で
-            # `_launch_final` を呼ぶ）。
-            raise ValueError(f"外の仕事にしない処理: {kind}")
-
-    def _cloud_launch_review(self, ctx: _Context, card: CardState) -> None:
-        if self.ports.evaluation.declaration_required():
-            card.reservations.remove("review")
-            self._stop_card(ctx, card, "REVIEW_NEEDS_DECLARATION")
-            return
-        # その版の台帳の行が origin/main に入っていて（D37 の仮置き 46）、実行用の worktree の
-        # 審査台帳が origin/main と同じ（計算機の写しの末尾に足した行だけを戻すため。
-        # 仮置き 45）ときに起こす。実行用の worktree は、いまの起動の前の検査と同じ安全な早送り
-        # （未コミットの台帳の行・送信の途中・Mac の実行中の run の差分を守る）で origin/main に
-        # 合わせる（Voyager Research Engine の外で審査台帳の行が main に入っても待ち続けない。
-        # Codex 5 巡目の指摘）。
-        if card.exec_requests or not self._exec_ready(ctx):
-            return
-        if self._view(ctx).read(REVIEW_LEDGER) != self._exec_file(REVIEW_LEDGER):
-            return
-        eid, execution = self._execution(card)
-        trials = int(card.trial_counts.get(str(card.version), 1))
-        # 審査の時間の上限は順番の 1 試行の見積りの 2 倍（審査は選んだ 1 つの試行を検証の区間
-        # ごとに実行し直す。本 PR の仮置き）。
-        estimate = estimate_seconds(1, mode=SERIAL)
-        self._cloud_spawn(
-            ctx,
-            card,
-            "review",
-            kind="review",
-            version=card.version,
-            trials=trials,
-            limit=2 * estimate,
-            estimate=estimate,
-            argv=(
-                "experiment",
-                "review",
-                "--experiment-id",
-                eid,
-                "--execution",
-                str(execution),
-                "--repo-root",
-                "{repo}",
-                "--experiment-dir",
-                f"{{out}}/{version_prefix(card.experiment, card.version)}",
-                "--snapshots",
-                "{snapshots}",
-                "--out",
-                "{out}",
-            ),
-            runs=self._cloud_runs(card, card.version),
-            marks={"prior_rows": review_row_count(self._exec_file(REVIEW_LEDGER), eid, execution)},
-            reservation="review",
-        )
-
-    def _cloud_launch_reproduce(self, ctx: _Context, card: CardState) -> None:
-        retry_after = card.checks.get("repro_retry_after")
-        if retry_after and ctx.now < parse_time(str(retry_after)):
-            return
-        trials = int(card.trial_counts.get("1", 1))
-        estimate = estimate_seconds(trials, mode=PARALLEL)
-        attempt = int(card.retries.get("spawn:reproduce", 0)) + 1
-        if not self._cloud_plan(
-            ctx,
-            card,
-            job_id=job_id_for(card.card_id, "reproduce", 1, attempt),
-            kind="reproduce",
-            disk=_cloud_disk(trials),
-            limit=2 * estimate,
-        ):
-            return  # 台数・費用の空きを待つ間は、起動の前の検査をしない
-        commit = self._repro_commit(ctx, card)
-        if commit is None:
-            return
-        base = repro_prefix(card.experiment, 1)
-        names = [info.key.removeprefix(f"{base}/") for info in self._remote().list(base)]
-        out = "/".join(part for part in (base, next_out(names)) if part)
-        if self._cloud_spawn(
-            ctx,
-            card,
-            "reproduce",
-            kind="reproduce",
-            version=1,
-            trials=trials,
-            limit=2 * estimate,
-            estimate=estimate,
-            argv=(
-                "experiment",
-                "reproduce",
-                "--experiment-dir",
-                f"{{out}}/{version_prefix(card.experiment, 1)}",
-                "--snapshots",
-                "{snapshots}",
-                "--out",
-                f"{{out}}/{out}",
-                "--repo-root",
-                "{repo}",
-                MODE_ARGUMENT,
-                PARALLEL,
-            ),
-            runs=self._cloud_runs(card, 1),
-            reservation="reproduce",
-            commit=commit,
-        ):
-            card.checks.pop("repro_retry_after", None)
-
-    def _cloud_reports(self, ctx: _Context, card: CardState) -> dict[str, int] | None:
-        """関門の項目 3: 全版のレポートの作り直しの外の仕事の終了コード（そろうまで `None`）。"""
-        codes: dict[str, int] = {}
-        waiting = False
-        for version in range(1, card.version + 1):
-            name = f"{_REPORT_PROC}{version}"
-            proc = card.procs.get(name)
-            if proc is None:
-                waiting = True
-                if not card.exec_requests:
-                    self._cloud_spawn(
-                        ctx,
-                        card,
-                        name,
-                        kind="report",
-                        version=version,
-                        trials=int(card.trial_counts.get(str(version), 1)),
-                        limit=REPORT_LIMIT_SECONDS,
-                        estimate=REPORT_LIMIT_SECONDS // 2,
-                        argv=(
-                            "experiment",
-                            "report",
-                            "--experiment-dir",
-                            f"{{out}}/{version_prefix(card.experiment, version)}",
-                            "--repo-root",
-                            "{repo}",
-                        ),
-                        runs=self._cloud_runs(card, version),
-                    )
-                continue
-            code = self._proc_exit(ctx, proc)
-            if code is None:
-                if self._proc_alive(ctx, proc):
-                    waiting = True
-                    continue
-                card.procs.pop(name, None)
-                if self._retry_or_stop(ctx, card, "TOOL_FAILURE", key=f"cloud_lost:{name}"):
-                    waiting = True
-                    continue
-                return None
-            codes[str(version)] = code
-        return None if waiting else codes
-
-    def _cloud_poll_procs(self, ctx: _Context, card: CardState) -> None:
-        """AWS のカードの外の仕事（審査・再現・レポート）の印を読む（D37 §5.8）。終わった仕事は
-        終了コード（時間の上限なら 124）を処理の状態のディレクトリに書く。失われた仕事は書かない
-        （いまの「プロセスが消えた」の扱いになる）。失敗で終わった審査は止めて問い、計算機の係が
-        失敗として終わった再現・レポートはツールの失敗にする（どちらも終了コードを書かない。
-        D37 §5.8.1）。"""
-        for name, proc in list(card.procs.items()):
-            job_id = proc.get("job_id")
-            if not job_id or self._proc_exit(ctx, proc) is not None:
-                continue
-            record = self.jobs.load(str(job_id))
-            if record is None:
-                continue
-            if record.state == JobState.J0.name:
-                if self._remote().read(job_key(record.job_id, JOB_FILE)) is None:
-                    if not record.argv:
-                        record.note = "仕事の書式を置く前に止まった（書式の材料が無い）"
-                        self._apply_job(ctx, record, JobEvent.E10)  # 起こさずに終わる
-                        continue
-                    # 書式を置く前に届かなくなった: 記録の材料で置き直す（届かなければ 6 時間の
-                    # 待ち。失われた仕事のやり直しの回数は使わない。Codex 3 巡目の指摘）。
-                    record = self._cloud_prepare(
-                        ctx,
-                        card,
-                        job_id=record.job_id,
-                        kind=record.kind,
-                        version=record.version,
-                        attempt=record.attempt,
-                        limit=record.time_limit_seconds,
-                        estimate=record.estimate_seconds,
-                        disk=record.disk_gib,
-                        argv=record.argv,
-                        version_dir=self._cloud_version_dir(card, record.version),
-                        runs=record.runs,
-                        launch_mark=False,
-                    )
-                self._cloud_fire(ctx, card, record)
-                continue
-            record = self._cloud_observe(ctx, card, record)
-            if name == "reproduce" and _finished(card):
-                # 終わったカードの再現は、終わりを拾わず、値も段も変えない（D56 §5.7 の表の下の
-                # 文）。仕事の記録（計算機の見張り）だけを進める。
-                continue
-            if record.state == JobState.J3.name:
-                conflict = _conflict_of(record)
-                if conflict is not None:
-                    # 再現の仕事の版のフォルダの食い違いだけに印を付け、答え 3「1 回目の再現の結果を
-                    # 採って続ける」を出す（D37 §5.3.8 の確認 3）。
-                    repro = record.kind == "reproduce" and conflict == "VERSION_DIR_CONFLICT"
-                    self._stop_card(
-                        ctx,
-                        card,
-                        conflict,
-                        f"外の仕事 {record.job_id}（{name}）",
-                        appendix=_lost_lines(record),
-                        variant=REPRO_CONFLICT if repro else None,
-                    )
-                    self._apply_job(ctx, record, JobEvent.E8)
-                    continue
-                if record.kind == "review":
-                    added = self._cloud_review_ledger(ctx, card, record)
-                    if added is None or self._cloud_review_failed(ctx, card, name, record, added):
-                        self._apply_job(ctx, record, JobEvent.E8)
-                        continue
-                elif record.failed and not record.timed_out:
-                    # 再現・関門のレポートの計算機の係が失敗として終わった: ツールの失敗（1 回やり
-                    # 直し、だめなら止めて問う）。再現の不一致・関門の不合格とは分ける（人間の
-                    # 決定 2026-12-07。D37 §5.8.1 の 26）。再現は、終了コードを書かずに終わった
-                    # 仕事として、この後の `_poll_repro` が読む（D56 §5.7 の行 11）。
-                    if name == "reproduce":
-                        ctx.notes.append(f"{card.card_id}: {_cloud_failed_text(record)}（{name}）")
-                    else:
-                        self._cloud_job_failed(ctx, card, name, record)
-                    self._apply_job(ctx, record, JobEvent.E8)
-                    continue
-                code = 1 if record.exit_code is None else record.exit_code
-                if record.timed_out:
-                    code = EXIT_TIMED_OUT
-                (Path(str(proc["state_dir"])) / "exit_code.txt").write_text(
-                    f"{code}\n", encoding="utf-8"
-                )
-                self._apply_job(ctx, record, JobEvent.E8)
-            elif record.state == JobState.J4.name:
-                self._apply_job(ctx, record, JobEvent.E9)
-
-    def _cloud_review_ledger(self, ctx: _Context, card: CardState, record: JobRecord) -> int | None:
-        """審査台帳の写しを、末尾に足しただけと確かめて実行用の worktree に戻す（D37 の仮置き 45）。
-        戻した行の数を返す（写しが無い・足した行が無ければ 0）。末尾に足しただけでなければ
-        `LEDGER_CHECK_FAILED` で止めて `None`。"""
-        copied = self._remote().read(job_key(record.job_id, REVIEW_COPY))
-        if copied is None:
-            return 0  # 行を書かなかった（`_c10_review` が台帳で結果の有無を見る）
-        local = self._exec_file(REVIEW_LEDGER) or b""
-        if not copied.startswith(local) or (copied and not copied.endswith(b"\n")):
-            self._stop_card(
-                ctx,
-                card,
-                "LEDGER_CHECK_FAILED",
-                f"審査台帳の写しが末尾に足しただけでない（外の仕事 {record.job_id}）",
-            )
-            return None
-        if len(copied) > len(local):
-            _write_bytes(self.paths.exec_worktree / REVIEW_LEDGER, copied)
-        return len(copied.splitlines()) - len(local.splitlines())
-
-    def _cloud_review_failed(
-        self, ctx: _Context, card: CardState, name: str, record: JobRecord, added: int
-    ) -> bool:
-        """審査の仕事が失敗で終わったか（時間の上限・計算機の係の `status` が `failed`・結果の
-        0・7・8 以外の終了コード）。失敗なら、戻した審査台帳の行を実行記録の PR でコミットさせ
-        （行は消さない）、自動のやり直しをせずに `REVIEW_FAILED` で止めて問い、`True` を返す
-        （人間の決定 2026-12-07。D37 §5.8.1 の「審査の仕事が失敗で終わったとき」）。"""
-        code = 1 if record.exit_code is None else record.exit_code
-        if record.timed_out:
-            text = (
-                f"時間の上限で消した（上限 {record.time_limit_seconds} 秒。"
-                f"外の仕事 {record.job_id}）"
-            )
-        elif record.failed:
-            text = _cloud_failed_text(record)
-        elif code not in _REVIEW_CODES:
-            text = f"審査のコマンドの終了コード {code}（外の仕事 {record.job_id}）"
-        else:
-            return False
-        lines = [text]
-        if added:
-            # 計算機が書き足した審査台帳の行は、いまの実行記録の流れ（台帳の検査 → コミット →
-            # 定型 PR）で main に入れる（新しい待ち方は作らない）。
-            self._request_exec(ctx, card, "ledger")
-            lines.append(
-                f"計算機が審査台帳に書き足した {added} 行は手元に戻し、実行記録の PR でコミットする"
-                "（行は消さない。審査をやり直すのは、その PR が入った後）"
-            )
-        card.procs.pop(name, None)
-        self._stop_card(ctx, card, "REVIEW_FAILED", f"{name}: {text}", appendix=tuple(lines))
-        return True
-
-    def _cloud_job_failed(
-        self, ctx: _Context, card: CardState, name: str, record: JobRecord
-    ) -> None:
-        """関門のレポートの計算機の係が失敗として終わった（`status` が `failed`）: ツールの失敗の型
-        （1 回目は同じ仕事を新しい試みで起こし直し、2 回目は `TOOL_FAILURE` で止めて問う）。やり直し
-        の回数は、失われた仕事と同じ数え（`cloud_lost:<処理>`）。問いの issue を書けなければ、起動の
-        印を消さずに次の 1 歩でやり直す。"""
-        text = _cloud_failed_text(record)
-        ctx.notes.append(f"{card.card_id}: {text}（{name}）")
-        self._retry_or_stop(
-            ctx, card, "TOOL_FAILURE", key=f"cloud_lost:{name}", detail=f"{name}: {text}"
-        )
-        card.procs.pop(name, None)
-
-    def _cloud_end(self, card: CardState) -> bool:
-        """e10: そのカードの外の仕事を終える（起こす前は起こさない、実行中なら計算機を消す）。
-        すべて終えたら `True`。届かなければ `CloudUnavailable`。"""
-        records = [
-            record for record in self.jobs.of_card(card.card_id) if record.state != JobState.J5.name
-        ]
-        if not records:
-            return True
-        cloud = self._cloud()
-        now = self.ports.clock.now()
-        for record in records:
-            launching = record.state == JobState.J0.name and record.note == _LAUNCHING
-            if record.state in {JobState.J1.name, JobState.J2.name} or launching:
-                # 起こす呼び出しの途中で止まった J0 も、目印の計算機があれば消す（e3 と同じ照合）。
-                record.ending = True
-                self.jobs.save(record)
-                live = [m.instance_id for m in cloud.machines.find(record.job_id) if m.live]
-                cloud.machines.terminate(live)
-                record.ended_at = record.ended_at or format_time(now)
-            record.ending = False
-            step = transition(record.state_enum, JobEvent.E10)
-            if step.to is not None:
-                record.state = step.to.name
-            self.jobs.save(record)
-        return True
-
-    # --- 取り残しの計算機の検査（D37 §5.6・§7、仮置き 28。D37 の実装 PR 7） -------------------
-
-    def _cloud_strays(self, ctx: _Context) -> None:
-        """1 歩ごとに、目印の計算機の一覧と外の仕事の記録を突き合わせる（AWS の口があるときだけ）。
-
-        記録にあり、仕事が終わったか捨てた（J3〜J5）のにまだ終わっていない計算機は消す。記録に
-        無い目印の計算機は消さず、答えを求めない知らせの issue に 1 回だけ書く（止まらない）。
-        記録にあって起こす前〜実行中（J0〜J2）の計算機は、いまの拾い方に任せる。届かなければ
-        知らせだけ残して次の 1 歩でやり直す（カードの段ではないので 6 時間の時計を進めない）。
-        """
-        cloud = self.ports.cloud
-        if cloud is None:
-            return
-        try:
-            machines = cloud.machines.tagged()
-        except CloudUnavailable as exc:
-            ctx.notes.append(f"取り残しの計算機を確かめられない（次の 1 歩でやり直す）: {exc}")
-            return
-        strays = find_strays(machines, self.jobs.all())
-        if strays.finished:
-            ids = [machine.instance_id for machine in strays.finished]
-            try:
-                cloud.machines.terminate(ids)
-            except CloudUnavailable as exc:
-                ctx.notes.append(f"取り残しの計算機を消せない（次の 1 歩でやり直す）: {exc}")
-            else:
-                self.events.add(ctx.now, "cloud_stray_terminated", machines=ids)
-                ctx.notes.append(f"終わった仕事の計算機が残っていたので消した: {', '.join(ids)}")
-        log = StrayLog(self.paths.cloud_dir)
-        known = log.notified
-        live = {machine.instance_id for machine in machines if machine.live}
-        new = [machine for machine in strays.unknown if machine.instance_id not in known]
-        if not new:
-            if known - live:
-                log.save(issue=log.issue, notified=known & live)  # 消えた計算機は記録から外す
-            return
-        lines = [
-            stray_line(
-                instance=machine.instance_id,
-                state=machine.state,
-                job=machine.job_id,
-                at=format_time(ctx.now),
-            )
-            for machine in new
-        ]
-        issue = log.issue
-        if issue is not None and issue in self.ports.github.open_issues(STRAY_TITLE):
-            self.ports.github.comment(issue, "\n".join(lines))
-        else:
-            issue = self._create_issue(
-                title=STRAY_TITLE, body=stray_body(lines), label=NOTICE_LABEL
-            )
-        log.save(
-            issue=issue,
-            notified=(known & live) | {machine.instance_id for machine in new},
-        )
-        self.events.add(
-            ctx.now, "cloud_stray_noticed", machines=[machine.instance_id for machine in new]
-        )
-        ctx.notes.append(
-            f"Voyager Research Engine の記録に無い AWS の計算機を知らせた（消さない）: {len(new)} "
-            f"台（issue #{issue}）"
-        )
-
-    # --- 試行台帳の S3 の正本を git に写す（D37 §5.4.3、仮置き 20・21・50） ----------------------
-
-    @property
-    def _mirror_path(self) -> Path:
-        return self.paths.cloud_dir / "ledger_mirror.json"
-
-    def _ledger_mirror_broken(self) -> bool:
-        try:
-            data = json.loads(self._mirror_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return False
-        return isinstance(data, dict) and data.get("broken") is True
-
-    def _ledger_mirror(self, ctx: _Context) -> None:
-        """S3 の台帳の物の ETag が変わっていれば取ってきて、実行用の worktree の台帳がその先頭の
-        部分とバイトで同じことを確かめてから置き換える（増えるのは末尾の行だけ）。
-        コミットと定型 PR はいまの段 4 の流れ（`_exec_flow`）が行う。台帳の宣言が手元のファイルなら
-        何もしない。"""
-        source = self.ports.ledger
-        if source is None or ctx.state.exec_sending is not None or not self._ledger_quiet():
-            return
-        try:
-            mark = json.loads(self._mirror_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            mark = {}
-        try:
-            etag = source.etag()
-            if etag is not None and etag == mark.get("etag") and not mark.get("broken"):
-                return
-            found = source.read()
-        except CloudUnavailable as exc:
-            ctx.notes.append(f"試行台帳の保存先に届かない（次の 1 歩でやり直す）: {exc}")
-            return
-        local = self._exec_file(TRIAL_LEDGER) or b""
-        if found is None:
-            problem = "試行台帳の保存先の物が無い（D37 §5.4.4 の L0）"
-        elif not found[0].startswith(local):
-            problem = "S3 の台帳の先頭の部分が実行用の worktree の台帳と違う（D37 の仮置き 21）"
-        elif found[0] and not found[0].endswith(b"\n"):
-            problem = "S3 の台帳の末尾が行の終わりでない"
-        else:
-            problem = ""
-        if found is None or problem:
-            write_json(self._mirror_path, {"etag": None, "broken": True})
-            self._stop_global(ctx, "LEDGER_CHECK_FAILED", problem)
-            return
-        data, etag = found
-        if len(data) > len(local):
-            _write_bytes(self.paths.exec_worktree / TRIAL_LEDGER, data)
-            ctx.notes.append("S3 の台帳の新しい行を実行用の worktree に写した")
-            # 開始の行も早く git に入れる（D37 の仮置き 20）: 実行中の run があり、実行記録の
-            # 流れが空いていれば、いまの起動の前の検査と同じく「台帳の行だけ」の実行記録を頼む
-            # （D25 §4.4 の (ii)〜(iv)）。
-            running = [card for card in self._ordered(ctx) if _phase(card) is CardPhase.C4]
-            state = ctx.state
-            if running and state.exec_pr is None and not state.exec_queue:
-                self._request_exec(ctx, running[0], "ledger")
-        write_json(self._mirror_path, {"etag": etag, "broken": False})
 
     # --- ディスクの片づけ（決定 147、D32 の決定 1〜6・10〜19、仮置き 2〜4・17〜23） -------------
     #
@@ -9922,10 +7361,8 @@ class Runner:
         if place is None:
             return []
         if place == PLACE_AWS:
-            # AWS のカードの run の詳細は研究の保存先（S3）にある。経路 (1) だけを同じ条件で S3 に
-            # 当てる（D37 の仮置き 33。実装 PR 7）。経路 (2) は Mac の空きのための削除なので当てない
-            # （S3 を消しても Mac の空きは増えない。D37 §4.3「Mac の空きの確かめは Mac で走らせる
-            # 仕事にだけ」）。
+            # 手元に持ち帰っていない AWS のカード: run の詳細は手元に無いので、手元の空きのための
+            # 削除（経路 (2)）は当てない。経路 (1) の対象には数え、片づけの段が知らせる（`_tidy`）。
             if not low_disk and self._finished_not_candidate(ctx, card):
                 return list(range(1, card.version + 1))
             return []
@@ -10015,28 +7452,16 @@ class Runner:
             if ids is None:
                 return None
             protected |= set(ids)
-        # 正本を S3 に切り替えた Mac のカードの版は、研究の保存先の探索の記録からも読む（人間が
-        # 手元の写しを消しても守りが外れない。D40 §4.4、仮置き 17）。読めなければ消さない。
+        # 手元の探索の記録だけでは確かめられない版（正本を S3 に切り替え、手元に持ち帰っていない
+        # カードの版）か、場所の記録を読めない版がある: 共有を確かめられないので消さない。
         switched, unknown = self._switched_keys(ctx)
-        if unknown - released:
-            return None  # 場所の記録を読めない版がある: 切り替えたかを確かめられないので消さない
-        switched -= released
-        if switched:
-            shared = self._switched_ids(ctx, switched)
-            if shared is None:
-                return None
-            for key in sorted(switched):
-                ids = shared.get(key, ())
-                if ids is None:
-                    return None
-                protected |= set(ids)
-        return protected
+        return None if (switched | unknown) - released else protected
 
     def _switched_keys(self, ctx: _Context) -> tuple[set[tuple[str, int]], set[tuple[str, int]]]:
         """正本を S3 に切り替えた Mac のカード（D40 §4.2 の M2）の全版（実験・版）と、場所の記録を
         読めないカードの全版（切り替えたかを確かめられない）。読めない記録で失敗しない（片づけと
-        ディスク不足の止まりの一覧を、この読みのために失敗させない）。研究の保存先の設定が無く、
-        手元に持ち帰ったカードは入れない（手元の探索の記録だけで確かめられる。D71 §3.3 の 7）。"""
+        ディスク不足の止まりの一覧を、この読みのために失敗させない）。手元に持ち帰ったカードは
+        入れない（手元の探索の記録だけで確かめられる。D71 §3.3 の 7）。"""
         found: set[tuple[str, int]] = set()
         unknown: set[tuple[str, int]] = set()
         for card in ctx.cards.values():
@@ -10044,28 +7469,11 @@ class Runner:
                 continue
             versions = {(card.experiment, version) for version in range(1, card.version + 1)}
             try:
-                if self.places.results_away(card.card_id, store=self.stores.remote is not None):
+                if self.places.results_away(card.card_id):
                     found |= versions
             except ToolFailure:
                 unknown |= versions
         return found, unknown
-
-    def _switched_ids(
-        self, ctx: _Context, keys: Iterable[tuple[str, int]]
-    ) -> dict[tuple[str, int], tuple[str, ...] | None] | None:
-        """切り替えたカードの版の、研究の保存先の探索の記録にある run の識別子（読めない版は
-        `None`）。S3 に届かない・研究の保存先の口が無ければ `None`（共有を確かめられない）。
-        S3 の読み方は AWS のカードの片づけと同じ `_s3_run_index`（1 歩の中で 1 回だけ作る）。"""
-        try:
-            index = self._s3_run_index(ctx)
-        except ToolFailure as exc:
-            ctx.notes.append(
-                f"正本を S3 に切り替えたカードの探索の記録を研究の保存先から読めない: {exc}"
-            )
-            return None
-        if index is None:
-            return None
-        return {key: index.get(key, ()) for key in keys}
 
     def _clear_place(
         self,
@@ -10247,11 +7655,10 @@ class Runner:
                 if where is None:
                     continue  # 場所の記録を読めない: 消さない（D40 §8.7 の D2 a）
                 if where == PLACE_AWS:
-                    # AWS のカードの再現の出力は研究の保存先（S3）にある（D37 の仮置き 33）。
-                    self._clear_s3_guarded(ctx, card, place, listing, released=set(), allowed=True)
+                    self._cannot_tidy(ctx, card, place)
                 else:
                     self._clear_place(ctx, card, place, listing, released=set(), allowed=True)
-        allowance = 1  # 経路 (1) は 1 歩に 1 つの保存先まで（仮置き 18。手元と S3 で共にする）
+        allowance = 1  # 経路 (1) は 1 歩に 1 つの保存先まで（仮置き 18）
         released: set[tuple[str, int]] | None = None
         for card in self._ordered(ctx):
             if card.phase != CardPhase.C14.name or all(
@@ -10274,17 +7681,18 @@ class Runner:
                 if released is None:
                     released = self._released(ctx, low_disk=False)
                 if where == PLACE_AWS:
-                    result = self._clear_s3_guarded(
-                        ctx, card, place, listing, released=released, allowed=allowance > 0
-                    )
-                    if result is None:
-                        break  # 研究の保存先に届かない: このカードは次の 1 歩で続ける
-                else:
-                    result = self._clear_place(
-                        ctx, card, place, listing, released=released, allowed=allowance > 0
-                    )
+                    self._cannot_tidy(ctx, card, place)
+                    break
+                result = self._clear_place(
+                    ctx, card, place, listing, released=released, allowed=allowance > 0
+                )
                 if result == "work":
                     allowance -= 1
+
+    @staticmethod
+    def _cannot_tidy(ctx: _Context, card: CardState, place: str) -> None:
+        """手元に持ち帰っていない AWS のカードの片づけ: 何も消さずに、1 歩の知らせの行を出す。"""
+        ctx.notes.append(f"{card.card_id}: 研究の保存先の {place} を片づけられない（{_NOT_HOME}）")
 
     def _auto_delete(self, ctx: _Context, need: int) -> None:
         """経路 (2): 下限の手前の削除。片づけてよい保存先を古いカード・古い版から順に、空きが
@@ -10458,240 +7866,6 @@ class Runner:
                 line=line,
             )
 
-    # --- 研究の保存先（S3）の片づけ（D37 §4.3・§5.3.4、仮置き 33。D37 の実装 PR 7） -------------
-    #
-    # AWS のカードの run の詳細と再現の出力は研究の保存先（S3）にある。D32 の経路 (1)（候補でない
-    # 終わりのカードの全版）と経路 (3)（再現の一致の直後の `runs/`）を、手元と同じ条件・同じ記録
-    # （`checks.deleted_places`・`kept_places`）・同じ 1 歩の枠で S3 に当てる（規則を 2 つに
-    # しない）。
-    # 経路 (2) は Mac の空きのための削除なので当てない（`_cleanable`）。版のディレクトリ・封印の場所
-    # `sealed/`・台帳の保存先・`data/`・`jobs/` には触れない（消す接頭辞は `runs/<run_id>/` と
-    # `runs/reproductions/<実験>/v<版>/runs/`・その下の `redo-<n>/runs/` だけ）。
-
-    def _clear_s3_guarded(
-        self,
-        ctx: _Context,
-        card: CardState,
-        place: str,
-        listing: Path,
-        *,
-        released: set[tuple[str, int]],
-        allowed: bool,
-    ) -> str | None:
-        """`_clear_s3_place` を呼び、研究の保存先に届かない・ツールの失敗なら知らせだけ残して `None`
-        （片づけはカードの段ではないので止めない。次の 1 歩でやり直す）。"""
-        try:
-            return self._clear_s3_place(
-                ctx, card, place, listing, released=released, allowed=allowed
-            )
-        except ToolFailure as exc:
-            ctx.notes.append(
-                f"{card.card_id}: 研究の保存先の {place} を片づけられない（次の 1 歩でやり直す）: "
-                f"{exc}"
-            )
-            return None
-
-    def _cloud_running(self) -> bool:
-        """計算機が起きているかもしれない外の仕事があるか（J1・J2 と、起こす呼び出しの途中の J0）。
-
-        実行中の探索の計算機は、上げ込みのときに研究の保存先の既にある run の詳細を見て「同じ
-        中身があれば写さない」（D37 §5.2 の手順 7 の (b)）ので、その間に消すと版の run の詳細を
-        失いうる（D32 の決定 20 と同じ理由。実装 PR 7 の仮置き）。"""
-        return any(
-            record.state in {JobState.J1.name, JobState.J2.name}
-            or (record.state == JobState.J0.name and record.note == _LAUNCHING)
-            for record in self.jobs.all()
-        )
-
-    def _s3_run_index(self, ctx: _Context) -> dict[tuple[str, int], tuple[str, ...] | None] | None:
-        """研究の保存先の全部の版のディレクトリ（と AWS のカードの版）の run の識別子（読めない版は
-        `None`）。探索の記録の表だけを作業用の写しに取ってきて、手元と同じ口で読む。S3 に届かな
-        ければ `None`（1 歩の中で 1 回だけ作る）。"""
-        if ctx.s3_run_index is not None or ctx.s3_index_failed:
-            return ctx.s3_run_index
-        cache = self._workcopy_root() / INDEX_DIR
-        try:
-            sync_tree(
-                self._remote(),
-                EXPERIMENTS_PREFIX,
-                cache,
-                select=is_trial_units_record,
-                now=self.ports.clock.now,
-            )
-        except StoreUnavailable as exc:
-            ctx.s3_index_failed = True
-            ctx.notes.append(f"研究の保存先の探索の記録を読めない（次の 1 歩でやり直す）: {exc}")
-            return None
-        dirs = index_dirs(cache)
-        for card in ctx.cards.values():
-            # AWS のカードと、正本を S3 に切り替えた Mac のカード（D40 §4.4）の版は、S3 に探索の
-            # 記録が無くても「使う run が無い」と読む（いまの AWS のカードと同じ）。
-            # 場所の記録を読めないカードは足さない（足すのは「探索の記録が無ければ使う run が無い」
-            # の空の行だけで、S3 にある探索の記録は上の `index_dirs` が読むので守りは減らない）。
-            try:
-                on_s3 = self._aws(card) or self.places.results_on_s3(card.card_id)
-            except ToolFailure:
-                continue
-            if on_s3 and _EXPERIMENT_NAME.fullmatch(card.experiment or ""):
-                for version in range(1, card.version + 1):
-                    dirs.setdefault(
-                        (card.experiment, version),
-                        cache / version_prefix(card.experiment, version),
-                    )
-        index: dict[tuple[str, int], tuple[str, ...] | None] = {}
-        for key, path in dirs.items():
-            try:
-                index[key] = tuple(
-                    item for item in self.ports.evaluation.run_ids(path) if is_run_id(item)
-                )
-            except RunIdsUnreadable:
-                index[key] = None
-        ctx.s3_run_index = index
-        return index
-
-    def _s3_protected_ids(self, ctx: _Context, released: set[tuple[str, int]]) -> set[str] | None:
-        """残す版（`released` でない版。研究の保存先と手元の両方）が使う run の識別子（D32 の
-        仮置き 21・§3.14 の 1）。どれか 1 つでも読めなければ `None`（共有を確かめられないので
-        消さない）。"""
-        local = self._protected_ids(ctx, released)
-        index = self._s3_run_index(ctx)
-        if local is None or index is None:
-            return None
-        protected = set(local)
-        for key, ids in index.items():
-            if key in released:
-                continue
-            if ids is None:
-                return None
-            protected |= set(ids)
-        return protected
-
-    def _clear_s3_place(
-        self,
-        ctx: _Context,
-        card: CardState,
-        place: str,
-        listing: Path,
-        *,
-        released: set[tuple[str, int]],
-        allowed: bool,
-    ) -> str:
-        """研究の保存先（S3）の 1 つの保存先を片づける（D32 §3.11 の手順 1〜3 を S3 に当てたもの。
-        D37 の仮置き 33）。返す値は `_clear_place` と同じ（`"work"`・`"free"`・`"wait"`）。
-
-        手順 1: 消す物の一覧（物の名前・大きさ・ETag）を `runs/runner/deleted/<時刻>.jsonl` に書き
-        足して fsync。手順 2: 完成の印（`manifest.json`・`evaluation.json`）から消す。手順 3:
-        保存先をカードの記録に足し、その場で保存する。途中で止まったら、次の 1 歩が残りの物を
-        一覧からやり直す（消えた物は一覧に出ない）。
-        """
-        parsed = parse_place(place)
-        if parsed is None or not _EXPERIMENT_NAME.fullmatch(card.experiment or ""):
-            return "wait"
-        kind, version = parsed
-        remote = self._remote()
-        objects: list[ObjectInfo] = []
-        if kind == PLACE_REPRO:
-            # 照合の報告 `reproduction.json` と基点のほかのものは消さない（D32 の仮置き 22）。
-            # やり直しの出力 `redo-<n>/runs/` も同じ保存先に数える（D56 §6.2）。
-            base = repro_prefix(card.experiment, version)
-            objects = [
-                info
-                for info in remote.list(base)
-                if is_repro_copy(info.key.removeprefix(f"{base}/"))
-            ]
-            held = self._hold_repro(card, place, [f"s3:{base}"] if objects else [])
-            if held is not None:
-                return held
-        else:
-            index = self._s3_run_index(ctx)
-            if index is None:
-                return "wait"
-            ids = index.get((card.experiment, version), ())
-            if ids is None:
-                # run の識別子を読めない: 「無い」と分けて、守りで残す（D32 の仮置き 20）。
-                mark_kept(
-                    card.checks,
-                    place,
-                    KEPT_UNREADABLE,
-                    [f"s3:{version_prefix(card.experiment, version)}"],
-                )
-                self.store.save_card(card)
-                return "free"
-            copied = self._workcopy_root() / INDEX_DIR / version_prefix(card.experiment, version)
-            try:
-                unfound = not ids and not has_search_record(copied)
-            except OSError as exc:
-                raise ToolFailure(f"探索の記録の写しを読めない: {type(exc).__name__}") from exc
-            if unfound:
-                # 探索の記録が無い版（失敗した版など）: 手元と同じく「残した」と記録する
-                # （D70 §3.1）。
-                mark_kept(
-                    card.checks,
-                    place,
-                    KEPT_NO_RECORD,
-                    [f"s3:{version_prefix(card.experiment, version)}"],
-                )
-                self.store.save_card(card)
-                return "free"
-            found = {item: remote.list(run_prefix(item)) for item in ids}
-            present = [item for item in ids if found[item]]
-            if present and self._cloud_running():
-                ctx.notes.append(
-                    f"{card.card_id}: AWS の計算機が実行中の間は研究の保存先の {place} の run の"
-                    "詳細を消さない（終わった後の 1 歩で続ける）"
-                )
-                return "wait"
-            if present:
-                protected = self._s3_protected_ids(ctx, released)
-                if protected is None:
-                    ctx.notes.append(
-                        f"{card.card_id}: 残す版の探索の記録を読めないので、研究の保存先の"
-                        f" {place} の run の詳細の共有を確かめられない（消さずに待つ）"
-                    )
-                    return "wait"
-                objects = [
-                    info for item in present if item not in protected for info in found[item]
-                ]
-        if objects and not allowed:
-            return "wait"
-        ordered = deletion_order(objects)
-        if ordered:
-            # 手順 1: 消す前に一覧を書き足して fsync（消した後に止まっても一覧を失わない）。
-            try:
-                listing.parent.mkdir(parents=True, exist_ok=True)
-                with listing.open("a", encoding="utf-8") as handle:
-                    for info in ordered:
-                        handle.write(_json_line(listing_line(info)))
-                    handle.flush()
-                    os.fsync(handle.fileno())
-            except OSError as exc:
-                raise ToolFailure(
-                    f"{card.card_id} {place} の消す一覧を書けない: {type(exc).__name__}"
-                ) from exc
-            # 手順 2: 完成の印から消す（届かなければ `StoreUnavailable`。次の 1 歩で残りを続ける）。
-            # 途中で届かなくなっても、それまでに消せた物の数と大きさは出来事に残す（やり直しの
-            # 歩では消えた物は一覧に出ないので、ここで残さないと週の要約の数えから漏れる）。
-            removed: list[ObjectInfo] = []
-            try:
-                for info in ordered:
-                    remote.delete(info.key)
-                    removed.append(info)
-            finally:
-                if removed:
-                    self.events.add(
-                        ctx.now,
-                        "s3_deleted",
-                        files=len(removed),
-                        bytes=sum(info.size for info in removed),
-                        card=card.card_id,
-                        place=place,
-                        complete=len(removed) == len(ordered),
-                    )
-        # 手順 3: 保存先をカードの記録に足し、その場で保存する。
-        mark_deleted(card.checks, place)
-        self.store.save_card(card)
-        return "work" if ordered else "free"
-
     def _cannot_enter_review(self, card: CardState) -> bool:
         """最後の版が審査の入口を通りえないか（D25 §4.5 の 2「台帳の結末の行の判定が『満たす』で
         ない」）。結末の行が無い・判定が読めないときは通りうるとみなして消さない（残す側）。機構の
@@ -10766,28 +7940,13 @@ class Runner:
         """
         runs = self.paths.repo / "runs"
         index = dict(self._run_index(ctx) or {})
-        # 正本を S3 に切り替えた Mac のカードの版は、研究の保存先の探索の記録も合わせて読む（D40
-        # §4.4、仮置き 17）。S3 を読めない 1 歩も一覧は出し、その版は「共有を確かめられない（S3 に
-        # 届かない）」として `unreadable_records` と issue の 1 行に出す（D40 §4.4 の v0.10 の
-        # 決まり）。
+        # 正本を S3 に切り替え、手元に持ち帰っていない Mac のカードの版は、手元の探索の記録だけでは
+        # 共有を確かめられないので、`unreadable_records` と issue の 1 行に出す（D40 §4.4）。
         # 場所の記録を読めないカードの版も、切り替えたかを確かめられないので同じ形で出す（この
         # 一覧はディスク不足の止まり（`DISK_LOW`）を立てる呼び出しの中なので、失敗させない）。
-        s3_unknown: list[str] = []
         switched, unknown = self._switched_keys(ctx)
+        s3_unknown = sorted(version_prefix(*key) for key in switched)
         record_unknown = sorted(version_prefix(*key) for key in unknown)
-        if switched:
-            shared = self._switched_ids(ctx, switched)
-            for key in sorted(switched):
-                local_ids = index.get(key, ())
-                if shared is None:
-                    s3_unknown.append(version_prefix(*key))
-                    continue
-                remote_ids = shared.get(key, ())
-                if local_ids is None:
-                    continue  # 手元の探索の記録が読めない: いまどおり「読めない版」（§8.6 の 3）
-                index[key] = (
-                    None if remote_ids is None else tuple(dict.fromkeys((*local_ids, *remote_ids)))
-                )
         entries: list[dict[str, Any]] = []
         assigned: set[str] = set()
         inside: dict[str, int] = {}
@@ -10911,7 +8070,7 @@ class Runner:
             | set(record_unknown)
         )
         unreferenced = (
-            "共有を確かめられない（S3 に届かない）"
+            "共有を確かめられない（持ち帰っていないカードがある）"
             if s3_unknown
             else "共有を確かめられない（場所の記録を読めない）"
             if record_unknown
@@ -10992,8 +8151,8 @@ class Runner:
             )
         if s3_unknown:
             lines.append(
-                f"- 正本を S3 に切り替えたカードの版 {len(s3_unknown)} 個の探索の記録を研究の保存先"
-                "から読めない（S3 に届かない）。(ii) の run の詳細は共有を確かめられない"
+                f"- 正本を S3 に切り替えたカードの版 {len(s3_unknown)} 個は、手元に持ち帰っていない"
+                "ので探索の記録を読めない。(ii) の run の詳細は共有を確かめられない"
                 "（全件のファイルの `unreadable_records`）"
             )
         if record_unknown:
@@ -11016,64 +8175,24 @@ class Runner:
         if self._stopped(ctx):
             return
         waiting = [card for card in ctx.cards.values() if _phase(card) in _ENTRANCE_PHASES]
-        if waiting and not self._auto_intake(ctx):
-            # 起動待ちまでの段にカードがあれば取り出さない（場所を問わず 1 枚ずつ。いまのまま）。
-            # `place: auto` だけは場所ごとに数える（下の振り分けの入力 d・e。H13 (a)）。
+        if waiting:
+            # 起動待ちまでの段にカードがあれば取り出さない（1 枚ずつ）。
             return
         view = self._view(ctx)
-        # 取り出すカードの実行の場所（D37 §5.7、仮置き 34）。Mac のカードは Mac の枠の空きを待つ。
-        # AWS のカードは AWS の口が無ければ取り出さない（形が違う設定も取り出さない）。
-        settings = compute_from_view(view)
-        place = settings.place
-        if place == PLACE_AUTO:
-            # 自動の振り分け（D40 §3.1。判定の順の (1) 設定の形は読めた時点で満たす）。AWS を選び
-            # うるので、AWS の口と研究の保存先が無ければ取り出さない（Mac に倒さない。D37 §5.8.1
-            # の 1 への D40 の注記）。
-            if self.ports.cloud is None or self.stores.remote is None:
-                raise ToolFailure(
-                    "configs/runner/compute.yaml が place: auto だが、Voyager Research Engine に "
-                    "AWS の口か研究の保存先が無い（実行用の worktree の設定を読み直すまで"
-                    "取り出さない。Mac に倒さない）"
-                )
-            if not ctx.store_ok:
-                # (2) この 1 歩で研究の保存先に届かなかった: 取り出さない（次の 1 歩でまた判定
-                # する。H5 (a)・H16 (a)。D40 §3.1.3 の行 8）。取り出せるカードがあるときだけ、
-                # 理由が変わった 1 歩に知らせる（無ければ前の理由を消す。D40 §8.7 の PR3-8）。
-                # 候補を見るのは `origin/main` の仮説カードキューと口ごとの上限だけ（AWS・研究の
-                # 保存先を呼ばない）。読めなければ、この 1 歩は記録に触らずにやめる（新しい失敗の
-                # 道を作らない）。
-                try:
-                    held = bool(self._intake_candidates(ctx, view))
-                except ToolFailure:
-                    return
-                self._intake_held(ctx, REASON_UNREACHABLE if held else None)
-                return
-        elif place == PLACE_AWS:
-            if self.ports.cloud is None or self.stores.remote is None:
-                raise ToolFailure(
-                    "configs/runner/compute.yaml が place: aws だが、Voyager Research Engine に "
-                    "AWS の口か研究の保存先が無い（実行用の worktree の設定を読み直すまで"
-                    "取り出さない）"
-                )
-            if ctx.state.aws_launch_reasons():
-                # 予算の止まり（範囲「AWS の起動」）の間は取り出さない（取り出したカードは AWS で
-                # 待つだけ。D40 §3.1.3 の行 11）。
-                return
-        elif MAX_SLOTS - self._used(ctx)[0] < 1:
+        # 計算の場所の設定（D37 §5.7、D71 §3.1）。値は `mac` だけで、形が違えばツールの失敗で、
+        # この 1 歩では取り出さない。取り出しは Mac の枠の空きを待つ。
+        place = compute_from_view(view).place
+        if MAX_SLOTS - self._used(ctx)[0] < 1:
             return
         candidates = self._intake_candidates(ctx, view)
         if not candidates:
-            if place == PLACE_AUTO:
-                self._intake_held(ctx, None)
             return
         times = self.ports.git.first_seen_times(ctx.origin, candidates)
         ordered = order_cards(queue_from(times))
         if not ordered:
-            if place == PLACE_AUTO:
-                self._intake_held(ctx, None)
             return
         chosen = ordered[0]
-        if not self._baseline_gate(ctx, view, settings.place, settings.rule, chosen.card_id):
+        if not self._baseline_gate(ctx, view, place, chosen.card_id):
             # その通貨の比較の基準を先に起動する（D45 §5.2 の表 2-B の F1。カードの取り出しは
             # 基準の起動の後。仮置き 9 の決定）。
             return
@@ -11084,29 +8203,9 @@ class Runner:
         except ToolFailure as exc:
             self._screening_config_broken(ctx, view, str(exc))
             raise
-        details: dict[str, Any] = {}
-        if place == PLACE_AUTO:
-            # (4) 場所の判定（D40 §3.1.3。入力は Voyager Research Engine の状態と設定だけ。
-            #     成績を読まない）。
-            inputs = self._placement_inputs(ctx)
-            decided = decide_place(place, settings.rule, inputs)
-            if decided.place is None:
-                self._intake_held(ctx, decided.reason)
-                return
-            place = decided.place
-            # 監査の記録（D40 §3.1.4、仮置き 4）: 決まりの名前・理由・入力の値。
-            details = {"rule": decided.rule, "reason": decided.reason, "inputs": asdict(inputs)}
-        # 場所の固定をカードの状態より先に書く（書いた後に止まっても、記録の無いカードは Mac の
-        # 扱いにならず、取り出し直したときに同じ記録が残る）。写しの項目が真の間に Mac に固定する
-        # カード（`place: mac` でも `place: auto` の振り分けでも）には、同じ書き込みで「写しの対象」
-        # の印を書く（D40 §4.5。`place` の設定の値に依らない。D40 の実装 PR 4）。
-        self.places.fix(
-            chosen.card_id,
-            place,
-            format_time(ctx.now),
-            details,
-            mirror=place == PLACE_MAC and settings.mirror_mac_results,
-        )
+        # 場所の固定をカードの状態より先に書く（書いた後に止まっても、取り出し直したときに同じ
+        # 記録が残る）。
+        self.places.fix(chosen.card_id, place, format_time(ctx.now))
         card = CardState(
             card_id=chosen.card_id,
             mouth=chosen.mouth,
@@ -11123,8 +8222,6 @@ class Runner:
         ctx.state.ideator.pop("queue_empty_used", None)
         # 出来事に場所と理由を書く（D40 §3.1.4・§3.5）。既に記録があったとき（取り出し直し）は、
         # 固定済みの記録の値（固定した後は変えない）。
-        if settings.place == PLACE_AUTO:
-            self._intake_held(ctx, None)
         record = self.places.record(card.card_id) or {}
         self.events.add(
             ctx.now,
@@ -11132,12 +8229,8 @@ class Runner:
             card=card.card_id,
             mouth=card.mouth,
             place=str(record.get("place", place)),
-            reason=str(record.get("reason", REASON_FIXED)),
+            reason=str(record.get("reason", _FIXED_BY_SETTING)),
         )
-        if str(record.get("place", place)) == PLACE_AWS:
-            # 場所が AWS に決まった: そのカードの通貨の Mac の基準（B2）を共有の写しへ上げ始める
-            # （D45 第18節の仮置き A3a-2 = D。人間の決定 2026-12-20）。
-            self._share_at_pickup(ctx, view, card.card_id)
         self._advance(ctx, card)
 
     def _screening_config_broken(self, ctx: _Context, view: RepoView, detail: str) -> None:
@@ -11159,106 +8252,11 @@ class Runner:
                 f"事前スクリーニングの設定の形の知らせを書けない（次の 1 歩でやり直す）: {exc}"
             )
 
-    def _intake_held(self, ctx: _Context, reason: str | None) -> None:
-        """`place: auto` で取り出さなかった 1 歩の理由を、前の 1 歩と変わったときだけ知らせの行に
-        書く（D40 §3.1.3 の行 5〜8。人間の決定 2026-12-13「理由が変わった 1 歩だけ」）。同じ理由が
-        続く間は書かない。`reason` が `None`（取り出せた・待つカードが無い）なら前の理由を消す。
-
-        前の理由は `runs/runner/state/cloud/intake_hold.json` に覚える（Voyager Research Engine の
-        状態のファイルには項目を足さない。無い・読めない記録は「前の理由なし」と読む）。
-        呼ぶのは `place: auto` のときだけ（`mac`・`aws` ではファイルに触らない）。
-
-        記録は知らせの覚え書きにすぎないので、読み・書き・消しの失敗で取り出しの 1 歩を落とさない
-        （Mac に倒さない・全体を止めない）。失敗したら知らせの行を出して続ける。
-        """
-        path = self.paths.cloud_dir / _INTAKE_HOLD_FILE
-        try:
-            if reason is None:
-                if path.is_file() or path.is_symlink():
-                    path.unlink()
-                return
-            try:
-                previous = json.loads(path.read_text(encoding="utf-8")).get("reason")
-            except (OSError, ValueError, AttributeError):
-                previous = None
-            if previous == reason:
-                return
-            text = _INTAKE_HOLD_TEXTS.get(reason, "取り出せない")
-            ctx.notes.append(f"取り出しを待つ（自動の振り分け。理由 {reason}）: {text}")
-            write_json(path, {"reason": reason, "since": format_time(ctx.now)})
-        except OSError as exc:
-            ctx.notes.append(
-                f"記録（{path.name}。取り出しを待つ理由の覚え書き）を読み書きできない（取り出しは"
-                f"続ける。同じ理由の知らせがまた出ることがある）: {exc}"
-            )
-
-    def _auto_intake(self, ctx: _Context) -> bool:
-        """`origin/main` の設定が `place: auto` か（起動待ちのカードがあるときだけ読む）。
-
-        読めない・形の違う設定は偽（いまどおり、起動待ちのカードがある間は黙って取り出さない。
-        取り出さない側に倒す。形の違いのツールの失敗は、起動待ちが無くなった 1 歩で出る）。
-        """
-        try:
-            return compute_from_view(self._view(ctx)).place == PLACE_AUTO
-        except ToolFailure:
-            return False
-
-    def _placement_inputs(self, ctx: _Context) -> PlacementInputs:
-        """振り分けの判定の入力（D40 §3.1.2 の a〜g）を、Voyager Research Engine の状態と
-        設定から既存の式で作る（D40 §8.7 の PR1-5）。カードの戦略の中身・成績・通貨の組は読まない。
-
-        - a: 予算の止まり（範囲「AWS の起動」の理由。いまは `CLOUD_BUDGET` だけ）が開いているか。
-        - b: 今月の数え（起こす前の検査と同じ `month_spend` の合計）と、探索 1 本（試行の数は
-          カードの機械の検査の格子の上限。決定 99）の枠の見込み（起こすときと同じ上限・ディスク・
-          `window_cost`）。上限・単価は起こす前の検査（`_cloud_plan`）と同じ AWS の口の設定。
-        - c・d・e: 状態のカードを場所の記録で分けて数える（AWS で進行中 = C14 でない。入口 =
-          C1〜C3 と事前スクリーニングの CS1・CS2。D46 §8.2）。
-        - f: Mac の使っている枠（いまの Mac への取り出しと同じ `_used`）。
-        - g: この 1 歩で研究の保存先の手入れが届いたか。
-        """
-        settings = self._cloud().settings
-        trials = max(GRID_TRIALS)
-        estimate = window_cost(_first_run_limit(trials), _cloud_disk(trials), settings.prices)
-        spend = month_spend(
-            self.jobs.all(), month=month_of(ctx.now), now=ctx.now, prices=settings.prices
-        )
-        aws_cards = 0
-        aws_lane = mac_lane = False
-        for card in ctx.cards.values():
-            phase = _phase(card)
-            entrance = phase in _ENTRANCE_PHASES
-            place = self._place(ctx, card)
-            if place is None:
-                # 場所の記録を読めない: AWS の進行中にも 1 枚と数える（Mac の枠は `_used` が 1 つ
-                # 数える）。入口はどちらにも数えない（D40 §8.7 の D2 a）。
-                if phase is not CardPhase.C14:
-                    aws_cards += 1
-                continue
-            if place == PLACE_AWS:
-                if phase is not CardPhase.C14:
-                    aws_cards += 1
-                aws_lane = aws_lane or entrance
-            else:
-                mac_lane = mac_lane or entrance
-        return PlacementInputs(
-            budget_stop=bool(ctx.state.aws_launch_reasons()),
-            month_spend_usd=spend.total,
-            estimate_usd=estimate,
-            monthly_budget_usd=settings.monthly_budget_usd,
-            aws_cards=aws_cards,
-            max_machines=settings.max_machines,
-            aws_lane_busy=aws_lane,
-            mac_lane_busy=mac_lane,
-            mac_used_slots=self._used(ctx)[0],
-            mac_max_slots=MAX_SLOTS,
-            reachable=ctx.store_ok,
-        )
-
     def _intake_candidates(self, ctx: _Context, view: RepoView) -> list[str]:
         """取り出せる候補のカード（`origin/main` の仮説カードキューのうち、状態に無く、口ごとの
         上限に達していない口のもの。決定 256、D27 §4.6）。読むのは `origin/main` の版管理のファイル
-        だけで、AWS・研究の保存先を呼ばない。上限の設定が壊れていれば `ToolFailure`（この 1 歩
-        では取り出さない。上限なしに倒さない）。"""
+        だけ。上限の設定が壊れていれば `ToolFailure`（この 1 歩では取り出さない。上限なしに
+        倒さない）。"""
         full = self._full_mouths(ctx, view)
         known = set(ctx.state.cards)
         return [
@@ -11275,8 +8273,8 @@ class Runner:
     #
     # 基準の鍵ごとの記録（`BaselineRecord`）が表 2-B の行（B0〜B4）を持ち、試み 1 つの段（事前登録の
     # 生成・登録 PR 待ち・起動待ち・実行中・記録 PR 待ち）は、口 `baseline` の `CardState` で持つ。
-    # 試みの状態は `ctx.cards` に入れ、カードと同じ段の道（定型 PR・空きの渡し方・Mac と AWS の
-    # 起動・実行記録の定型 PR・ディスクと台数と月の予算の数え・片づけの守り）をそのまま通す。
+    # 試みの状態は `ctx.cards` に入れ、カードと同じ段の道（定型 PR・空きの渡し方・起動・
+    # 実行記録の定型 PR・ディスクの数え・片づけの守り）をそのまま通す。
     # 全体の状態のカードの並び（`state.cards`）には入れない（研究の画面・取り出しの数え・
     # 週の要約・発想役・図の書き手はカードの並びだけを見る）。
 
@@ -11307,9 +8305,7 @@ class Runner:
     def _baseline_ids(self, ctx: _Context) -> list[str]:
         return [card.card_id for card in self._baseline_cards(ctx)]
 
-    def _baseline_gate(
-        self, ctx: _Context, view: RepoView, place: str, rule: str | None, card_id: str
-    ) -> bool:
+    def _baseline_gate(self, ctx: _Context, view: RepoView, place: str, card_id: str) -> bool:
         """取り出す番のカード（F1）の通貨の基準が、取り出してよい状態か（表 2-B の F1 の列）。
 
         - B0 無い: 基準の実験を事前登録して実行する（→ B1）。カードは取り出さない。
@@ -11334,7 +8330,7 @@ class Runner:
             return True
         record = ctx.baselines.get(key.experiment_id)
         if record is None:
-            self._baseline_start(ctx, key, place, rule)
+            self._baseline_start(ctx, key, place)
             return False
         phase = record.phase_enum
         if phase is BaselinePhase.B1:
@@ -11349,25 +8345,12 @@ class Runner:
             return False
         return True
 
-    def _baseline_start(
-        self, ctx: _Context, key: baseline_prereg.BaselineKey, place: str, rule: str | None
-    ) -> None:
-        """B0 → B1: 基準の実験の試みを始める（場所はカードと同じ決め方。人間の決定 2026-12-17
-        「カードと同じ自動」。D45 第15節の決定 A2-P2）。"""
-        details: dict[str, Any] = {}
-        if place == PLACE_AUTO:
-            inputs = self._placement_inputs(ctx)
-            decided = decide_place(place, rule, inputs)
-            if decided.place is None:
-                self._intake_held(ctx, decided.reason)
-                return
-            place = decided.place
-            details = {"rule": decided.rule, "reason": decided.reason, "inputs": asdict(inputs)}
-            self._intake_held(ctx, None)
+    def _baseline_start(self, ctx: _Context, key: baseline_prereg.BaselineKey, place: str) -> None:
+        """B0 → B1: 基準の実験の試みを始める（場所はカードと同じ。D45 第15節の決定 A2-P2）。"""
         experiment = key.experiment_id
         at = format_time(ctx.now)
-        # 場所の固定を先に書く（カードと同じ順。結果の写しの印は付けない。仮置き A2-Q7）。
-        self.places.fix(experiment, place, at, details, mirror=False)
+        # 場所の固定を先に書く（カードと同じ順）。
+        self.places.fix(experiment, place, at)
         record = BaselineRecord(
             experiment_id=experiment,
             key=key.as_mapping(),
@@ -11406,7 +8389,7 @@ class Runner:
 
         前の試みの事前登録が main に入っていれば、同じ実験を新しい実行番号で実行し直す（カードの
         「同じ版の再実行」と同じ退避。`_rerun_same_version`）。入っていなければ事前登録から。
-        前の試みのプロセス・計算機が残っていれば、消えるまで待つ（この 1 歩では何もしない）。
+        前の試みのプロセスが残っていれば、消えるまで待つ（この 1 歩では何もしない）。
         """
         experiment = record.experiment_id
         card = self._load_baseline_card(experiment)
@@ -11423,19 +8406,15 @@ class Runner:
             place = self._place(ctx, card)
             if place is None:
                 return
-            if run.get("version_dir") and place == PLACE_AWS:
-                if self._cloud_busy(card):
-                    return
-                if run.get("launched_at") or run.get("launching_at"):
-                    self._move_attempt(card)
-            elif run.get("version_dir"):
+            if run.get("version_dir") and place != PLACE_AWS:
                 files = read_run(self._run_dir(card))
                 pids = [pid for pid in (files.run_pid, files.launcher_pid) if pid is not None]
                 if any(self.ports.procs.alive(pid) for pid in pids):
                     return
                 self._move_attempt(card)
-        # 手元に持ち帰った AWS の基準は、研究の保存先の設定が無ければ Mac で作り直す（D71 §3.3 の
-        # 7）。この試みの場所を書く（場所の記録の「実行した場所」は書き換えない）。
+        # 手元に持ち帰った AWS の基準は Mac で作り直す（D71 §3.3 の 7）。この試みの場所を書く
+        # （場所の記録の「実行した場所」は書き換えない）。持ち帰っていない基準は `aws` のままで、
+        # 試みはツールの失敗で終わる。
         record.place = self._working_place(experiment)
         card.phase = CardPhase.C1.name
         card.ending = card.outcome = card.return_phase = card.resume_to = None
@@ -11537,7 +8516,7 @@ class Runner:
     def _baseline_failed(
         self, ctx: _Context, card: CardState, identifier: str, detail: str
     ) -> None:
-        """試みの失敗・中断（表 2-B の F3）: 実行中のプロセス・計算機を止め、開いた事前登録の
+        """試みの失敗・中断（表 2-B の F3）: 実行中のプロセスを止め、開いた事前登録の
         PR を閉じ、途中の台帳の行を実行記録の PR で送ってから終わる（カードの「終える」と同じ
         `_finish_end`。カードの保存先が無いので done/ への PR は作らない）。数えるのは記録
         （`_baseline_upkeep`）。止めて問わない（基準が作れないことでカードを止めない）。"""
@@ -11690,472 +8669,6 @@ class Runner:
                 ctx.now, "baseline_answered", baseline=record.experiment_id, answer=number
             )
             return
-
-    # --- 基準の実験の受け渡し（D45 第18節、人間の決定 2026-12-19・2026-12-20。実装 A-3a） ------
-    #
-    # カードの探索の run が終わりに比べる基準の実験を、実行する場所の組ごとに渡す。
-    # - Mac の基準 × Mac のカード: 今のまま（`experiment run` が手元の `runs/` で探す）。
-    # - AWS の基準 × Mac のカード（問い 2 = A）: 起動の前に、研究の保存先の一覧で写しの大きさを
-    #   数えて空きの検査に足し（仮置き A3a-10 = B。`_run_disk_ready`）、使い捨ての写しを取って
-    #   きて `--baseline-root` で渡す（`_mac_baseline_root`）。数えられない・取ってこられないときは
-    #   起動せずに次の 1 歩で取り直し、`BASELINE_COPY_TRIES` 回目も失敗したら理由のファイルだけの
-    #   写しのルートディレクトリを渡して起動する（仮置き A3a-20 = B とその残り = B。
-    #   人間の答え 2026-12-20）。
-    # - AWS のカード（問い 3 = A）: 仕事を作る時点で渡す基準を決め、一覧のダイジェストで止めて
-    #   仕事の書式（版 2）に書く（`_job_baseline`）。Mac の基準は研究の保存先の共有の写し
-    #   （問い 1 = D。保存先は仮置き A3a-1 = C の `runs/shared-baselines/`）を使い、まだ無ければ
-    #   上げる順番に入れて（仮置き A3a-2 = D: カードの取り出しで場所が AWS に決まった時と、仕事を
-    #   作る時）、その仕事は基準なしで作る。上げるのは 1 歩ごとの手入れの段（`_baseline_share`。
-    #   仮置き A3a-3 = B: 別のプロセスを起動せず、時間の枠の中で 1 つずつ）。
-    # 渡せないときはカードを止めず・問わず、基準なしで進めて知らせの行だけを出す（D45 §5.2、決定
-    # A2-Q4）。研究の保存先が無ければ何もしない（仮置き A3a-12）。
-
-    def _baseline_bucket(self) -> tuple[ObjectStore, str] | None:
-        """研究の保存先の口と名前（無ければ `None`。受け渡しは何もしない。仮置き A3a-12）。"""
-        cloud = self.ports.cloud
-        remote = self.stores.remote
-        if cloud is None or remote is None or cloud.settings.research_bucket is None:
-            return None
-        return remote, cloud.settings.research_bucket
-
-    def _card_baseline(self, ctx: _Context, card: CardState, version: int) -> BaselineRecord | None:
-        """カードの版が比べる基準の記録（B2 のときだけ。仮置き A3a-5・A3a-9）。
-
-        鍵はその版の実験設定（origin の時点）から作る（`card_baseline_key`）。基準の試みそのもの・
-        実験設定に `baseline_definition` が無い・その鍵の記録が無いか B2 でないときは `None`。
-        実験設定の形が違えば `ValueError`。
-        """
-        if _is_baseline(card):
-            return None
-        raw = self._view(ctx).read(experiment_path(card.experiment, version))
-        if raw is None:
-            return None
-        key = baseline_delivery.card_baseline_key(raw)
-        if key is None:
-            return None
-        record = ctx.baselines.get(key.experiment_id)
-        if record is None or record.phase_enum is not BaselinePhase.B2:
-            return None
-        return record
-
-    def _job_baseline(self, ctx: _Context, card: CardState, version: int) -> BaselineSpec | None:
-        """AWS のカードの探索の仕事に渡す基準の実験（D45 第18節の問い 3 = A）。
-
-        基準が AWS で実行されたなら研究の保存先の正本（仮置き A3a-6）、Mac で実行されたなら共有の
-        写し（無ければ上げる順番に入れて `None`。仮置き A3a-2）。どこかで失敗したら `None` と
-        知らせの行（カードを止めない）。
-        """
-        found = self._baseline_bucket()
-        if found is None:
-            return None
-        remote, _ = found
-        try:
-            record = self._card_baseline(ctx, card, version)
-            if record is None:
-                return None
-            experiment = record.experiment_id
-            spec: BaselineSpec | None
-            if record.place == PLACE_AWS:
-                spec = self._canonical_baseline(remote, experiment)
-            elif record.place == PLACE_MAC:
-                spec = self._shared_baseline(ctx, remote, experiment)
-            else:
-                return None
-        except (ToolFailure, OSError, ValueError) as exc:
-            ctx.notes.append(f"{card.card_id}: 比較の基準の実験を仕事に渡さない（{exc}）")
-            return None
-        if spec is not None:
-            where = "研究の保存先の正本" if not spec.source_prefix else "共有の写し"
-            ctx.notes.append(
-                f"{card.card_id}: 比較の基準の実験 {experiment} を仕事に渡す（{where}・"
-                f"run {len(spec.runs)}）"
-            )
-        return spec
-
-    def _aws_baseline_runs(self, version_dir: VersionDir, experiment: str) -> tuple[str, ...]:
-        """AWS で実行した基準の経路の区間の run の識別子（1 歩ごとの共有の作業用の写しから読む。
-        仮置き A3a-6）。結末が完了でないか候補の組の結果が無ければ `ToolFailure`（渡さない）。
-        完了していれば、経路の区間の run が 1 本も無くても渡す（空の並び。比べの材料は run を
-        読まずに作れる）。"""
-        from odyssey_fx.app.baseline_source import baseline_is_complete, baseline_path_run_ids
-
-        working = self._working_dir(version_dir)
-        if not baseline_is_complete(working):
-            raise ToolFailure(f"基準の実験 {experiment} の結末が完了でないか、候補の組の結果が無い")
-        return baseline_path_run_ids(working)
-
-    def _canonical_baseline(self, remote: ObjectStore, experiment: str) -> BaselineSpec:
-        """AWS で実行した基準の実験（研究の保存先の正本。仮置き A3a-6）。
-
-        一覧のダイジェストは保存先の物の SHA-256 から（`_listing_digest`）、経路の区間の run の
-        識別子は 1 歩ごとの共有の作業用の写しから読む（`_aws_baseline_runs`）。
-        """
-        version_dir = VersionDir(
-            remote, version_prefix(experiment, baseline_delivery.BASELINE_VERSION)
-        )
-        if not version_dir.list():
-            raise ToolFailure(f"研究の保存先に {version_dir.prefix}/ が無い")
-        digest = self._listing_digest(version_dir)
-        runs = self._aws_baseline_runs(version_dir, experiment)
-        return BaselineSpec(
-            experiment=experiment, source_prefix="", listing_digest=digest, runs=runs
-        )
-
-    def _shared_baseline(
-        self, ctx: _Context, remote: ObjectStore, experiment: str
-    ) -> BaselineSpec | None:
-        """Mac で実行した基準の実験の共有の写し（仮置き A3a-1・A3a-2）。
-
-        手元の版のディレクトリの一覧のダイジェストの完了の印があれば、その run の識別子で渡す。
-        無い（読めない）なら上げる順番に入れて（入っていればそのまま）、この仕事には渡さない。
-        """
-        listing = baseline_delivery.local_listing(self.stores.local, experiment)
-        if not listing:
-            raise ToolFailure(f"手元に基準の実験 {experiment} の版のディレクトリが無い")
-        digest = listing_digest(listing)
-        raw = remote.read(baseline_delivery.complete_key(experiment, digest))
-        runs = (
-            None
-            if raw is None
-            else baseline_delivery.parse_complete(raw, experiment=experiment, digest=digest)
-        )
-        if runs is not None:
-            return BaselineSpec(
-                experiment=experiment,
-                source_prefix=shared_baseline_prefix(experiment, digest),
-                listing_digest=digest,
-                runs=runs,
-            )
-        self._request_share(ctx, experiment, digest, why="この仕事は基準なしで作る")
-        return None
-
-    # --- Mac の基準の共有の写しを上げる（仮置き A3a-2 = D・A3a-3 = B。人間の決定 2026-12-20） ----
-
-    def _share_root(self) -> Path:
-        """上げる順番の記録の保存先（`<Voyager Research Engine の状態>/baselines/share/`）。"""
-        return self.baselines.root / "share"
-
-    def _request_share(
-        self, ctx: _Context, experiment: str, digest: str | None, *, why: str
-    ) -> None:
-        """Mac の基準の実験を上げる順番に入れる（記録があればそのまま。仮置き A3a-2）。
-
-        `digest` が無ければ手元の版のディレクトリから作る（取り出しの時）。上げるのは 1 歩ごとの
-        手入れの段（`_baseline_share`）。研究の保存先への問い合わせはしない（完了の印があれば、
-        上げる段の最初で見て記録を消す）。
-        """
-        path = baseline_share.pending_path(self._share_root(), experiment)
-        if baseline_share.load_pending(path) is not None:
-            ctx.notes.append(f"比較の基準の実験 {experiment} の共有の写しを上げている途中（{why}）")
-            return
-        if digest is None:
-            listing = baseline_delivery.local_listing(self.stores.local, experiment)
-            if not listing:
-                raise ToolFailure(f"手元に基準の実験 {experiment} の版のディレクトリが無い")
-            digest = listing_digest(listing)
-        baseline_share.save_pending(
-            path,
-            baseline_share.PendingShare(
-                experiment=experiment, digest=digest, requested_at=format_time(ctx.now)
-            ),
-        )
-        ctx.notes.append(
-            f"比較の基準の実験 {experiment} を研究の保存先の共有の写しへ上げる順番に入れた（{why}）"
-        )
-
-    def _share_at_pickup(self, ctx: _Context, view: RepoView, card_id: str) -> None:
-        """取り出したカードの場所が AWS に決まった: そのカードの通貨の基準が Mac で実行されて完了
-        （B2）していれば、上げる順番に入れる（仮置き A3a-2 = D。人間の決定 2026-12-20）。
-
-        鍵は今の基準の定義から作る（`key_for`。取り出しの時点ではカードの版 1 の実験設定がまだ
-        無いので、`_baseline_gate` と同じ鍵）。後でカードの事前登録が落ちても上げる（受け入れた
-        こと）。どこかで失敗したら知らせの行だけ（取り出しを止めない）。
-        """
-        if self._baseline_bucket() is None:
-            return
-        try:
-            raw = view.read(card_path("queue", card_id))
-            if raw is None:
-                return
-            key = baseline_prereg.key_for(view, parse_card(raw).symbol)
-            if key is None:
-                return
-            record = ctx.baselines.get(key.experiment_id)
-            if (
-                record is None
-                or record.phase_enum is not BaselinePhase.B2
-                or record.place != PLACE_MAC
-            ):
-                return
-            self._request_share(
-                ctx, record.experiment_id, None, why=f"{card_id} の場所が AWS に決まった"
-            )
-        except (ToolFailure, OSError, ValueError, CardFormatError) as exc:
-            ctx.notes.append(
-                f"{card_id}: 比較の基準の実験を共有の写しへ上げる順番に入れられない（{exc}）"
-            )
-
-    def _baseline_share(self, ctx: _Context) -> None:
-        """上げる順番の記録を古い順に、時間の枠（`SHARE_STEP_SECONDS`）を使い切るまで 1 つずつ
-        上げる（仮置き A3a-3 = B。手順は `tools.ops.baselines.share`）。
-
-        上げ始めた物は枠を過ぎても上げ終える。使い切ったら次の 1 歩で続ける。保存先に届かない
-        ときは記録を保存して知らせの行を出し、次の 1 歩でやり直す（カードを止めず・問わない）。
-        研究の保存先が無ければ何もしない（仮置き A3a-12）。
-        """
-        found = self._baseline_bucket()
-        root = self._share_root()
-        if found is None or not root.is_dir():
-            return
-        remote, _ = found
-        pendings: list[tuple[Path, baseline_share.PendingShare]] = []
-        for path in sorted(root.glob("*.json")):
-            pending = baseline_share.load_pending(path)
-            if pending is None:
-                path.unlink(missing_ok=True)
-                ctx.notes.append(f"上げる順番の記録 {path.name} の形が違うので消した")
-                continue
-            pendings.append((path, pending))
-        pendings.sort(key=lambda item: (item[1].requested_at, item[1].experiment))
-        clock = self.ports.clock
-        started = clock.now()
-
-        def out_of_time() -> bool:
-            return (clock.now() - started).total_seconds() >= baseline_share.SHARE_STEP_SECONDS
-
-        for path, pending in pendings:
-            if out_of_time():
-                return
-            experiment = pending.experiment
-            try:
-                result = baseline_share.share_step(
-                    self.stores.local,
-                    pending,
-                    remote,
-                    out_of_time=out_of_time,
-                    now=lambda: format_time(clock.now()),
-                )
-            except (ToolFailure, OSError) as exc:
-                baseline_share.save_pending(path, pending)
-                ctx.notes.append(
-                    f"比較の基準の実験 {experiment} の共有の写しを上げられない（次の 1 歩で"
-                    f"続ける）: {exc}"
-                )
-                return
-            if result.status == baseline_share.STATUS_COMPLETE:
-                path.unlink(missing_ok=True)
-                ctx.notes.append(
-                    f"比較の基準の実験 {experiment} の共有の写しを置いた（物 {result.objects}・"
-                    f"この 1 歩で上げた {result.uploaded}）"
-                )
-            elif result.status == baseline_share.STATUS_REFUSED:
-                path.unlink(missing_ok=True)
-                ctx.notes.append(
-                    f"比較の基準の実験 {experiment} の共有の写しを上げない: {result.detail}"
-                )
-            elif result.status == baseline_share.STATUS_RESTARTED:
-                baseline_share.save_pending(path, pending)
-                ctx.notes.append(
-                    f"比較の基準の実験 {experiment} の手元が上げている間に変わったので、新しい"
-                    "一覧のダイジェストで上げ直す"
-                )
-            else:
-                baseline_share.save_pending(path, pending)
-                ctx.notes.append(
-                    f"比較の基準の実験 {experiment} の共有の写しを上げている途中（済み "
-                    f"{result.finished}/{result.objects}・この 1 歩で上げた {result.uploaded}。"
-                    "次の 1 歩で続ける）"
-                )
-                return
-
-    # --- AWS の基準を Mac のカードに渡す（問い 2 = A、仮置き A3a-10） -------------------------
-
-    def _baseline_copy_dir(self, card: CardState) -> Path | None:
-        """Mac のカードに渡す基準の実験の使い捨ての写しの保存先（研究の保存先の写しの
-        ルートディレクトリの下の `private/<カード>--baseline/`。`_private_copy` と同じ形。
-        仮置き A3a-10）。"""
-        root = self.stores.workcopy_root
-        return None if root is None else root / "private" / f"{card.card_id}--baseline"
-
-    def _drop_baseline_copy(self, card: CardState) -> None:
-        """使い捨ての写しを消す（Mac の run の終わり・取ってくる前。仮置き A3a-10）。"""
-        base = self._baseline_copy_dir(card)
-        if base is not None and base.exists():
-            shutil.rmtree(base, ignore_errors=True)
-
-    def _baseline_copy_plan(
-        self, ctx: _Context, card: CardState, *, quiet: bool = False
-    ) -> _BaselineCopy | _BaselineCopyFailed | None:
-        """Mac のカードの run に渡す AWS の基準の実験の写しの計画（取ってくる前。仮置き A3a-10）。
-
-        基準が AWS で実行されて B2 なら、研究の保存先の一覧で版のディレクトリと経路の区間の run の
-        物の大きさを足す（経路の run の識別子は 1 歩ごとの共有の作業用の写しから読む。仮置き
-        A3a-6 と同じ）。Mac の基準・記録が無い・B2 でないときは `None`。
-
-        渡す基準の実験が分からない（カードの実験設定を読めない・形が違う）ときは、今までどおり
-        `None` と知らせの行（基準なしで起動する）。分かっていて大きさを数えられない（研究の保存先に
-        届かない・一覧が無い）ときは `_BaselineCopyFailed`（起動の段で取り直すか、理由のファイル
-        だけのルートディレクトリを渡す。D45 第18節の仮置き A3a-20 = B とその残り = B。知らせの行は
-        起動の段が出す）。
-
-        `quiet` は、起動しない検査（`DISK_LOW` の解除の検査 `_disk_enough_for_head`）から呼ぶ
-        とき。そのときは「渡さずに起動する」の知らせの行を出さない（起動しないので。PR #517 の
-        残りの小さい指摘）。返す値は変えない。
-        """
-        found = self._baseline_bucket()
-        if found is None or self._baseline_copy_dir(card) is None:
-            return None
-        remote, _ = found
-        try:
-            record = self._card_baseline(ctx, card, card.version)
-        except (ToolFailure, OSError, ValueError) as exc:
-            if not quiet:
-                ctx.notes.append(f"{card.card_id}: 比較の基準の実験を渡さずに起動する（{exc}）")
-            return None
-        if record is None or record.place != PLACE_AWS:
-            return None
-        experiment = record.experiment_id
-        try:
-            version_dir = VersionDir(
-                remote, version_prefix(experiment, baseline_delivery.BASELINE_VERSION)
-            )
-            objects = [
-                info for info in version_dir.list() if Path(info.key).name not in NEVER_REFLECTED
-            ]
-            if not objects:
-                raise ToolFailure(f"研究の保存先に {version_dir.prefix}/ が無い")
-            runs = self._aws_baseline_runs(version_dir, experiment)
-            size = sum(info.size for info in objects)
-            for run_id in runs:
-                listed = remote.list(f"runs/{run_id}")
-                if not listed:
-                    raise ToolFailure(f"研究の保存先に runs/{run_id}/ が無い")
-                size += sum(info.size for info in listed)
-        except (ToolFailure, OSError, ValueError) as exc:
-            return _BaselineCopyFailed(experiment=experiment, detail=f"大きさを数えられない: {exc}")
-        return _BaselineCopy(experiment=experiment, runs=runs, size=size)
-
-    def _mac_baseline_root(
-        self,
-        ctx: _Context,
-        card: CardState,
-        copy: _BaselineCopy | _BaselineCopyFailed | None,
-    ) -> tuple[bool, Path | None, int]:
-        """Mac のカードの run に渡す基準の実験を探すルートディレクトリ（D45 第18節の問い 2 = A、
-        仮置き A3a-10・A3a-20 = B とその残り = B）。「起動する」の印を書く前に呼ぶ。
-
-        返すのは（この 1 歩で起動するか, `--baseline-root` に渡すルートディレクトリ, 起動の見込みに
-        足す写しの大きさ）。
-
-        - 計画が無い（写しが要らない・研究の保存先や写しのルートディレクトリが無い・渡す基準の実験が
-          分からない）:（起動する, `None`, 0）。今までどおり引数を付けない。
-        - 計画があり、版のディレクトリと経路の区間の run を使い捨ての写しに取ってこられた:
-          （起動する, 写しのルートディレクトリ, 写しの大きさ）。
-        - 大きさを数えられなかった（`_BaselineCopyFailed`）か、取ってこられなかった: 試みの回数を
-          カードの版ごとに 1 つ数える（`BASELINE_COPY_TRIES`）。まだ残っていれば写しを消して
-          （起動しない, `None`, 0）と知らせの行（次の 1 歩で取り直す。失敗の続きに数えず、カードを
-          止めない）。この回数目なら、写しのルートディレクトリに理由のファイルだけを置いて（起動する
-          , 写しのルートディレクトリ, 0）（比べは「出せない（基準の実験を渡せなかった
-          （理由））」）。理由のファイルを置けなければ（起動する, `None`, 0）（比べは「基準がまだ
-          無い」）。
-        """
-        found = self._baseline_bucket()
-        base = self._baseline_copy_dir(card)
-        if found is None or base is None:
-            return True, None, 0
-        remote, _ = found
-        self._drop_baseline_copy(card)
-        if copy is None:
-            return True, None, 0
-        if isinstance(copy, _BaselineCopy):
-            try:
-                self._fetch_baseline_copy(remote, copy, base)
-            except (ToolFailure, OSError, ValueError) as exc:
-                self._drop_baseline_copy(card)
-                detail = f"取ってこられない: {exc}"
-            else:
-                ctx.notes.append(
-                    f"{card.card_id}: 比較の基準の実験 {copy.experiment} の写しを渡して起動する"
-                    f"（run {len(copy.runs)}・{gb(copy.size)}）"
-                )
-                return True, base, copy.size
-        else:
-            detail = copy.detail
-        count = self._count_baseline_copy_try(card)
-        if count < BASELINE_COPY_TRIES:
-            ctx.notes.append(
-                f"{card.card_id}: 比較の基準の実験 {copy.experiment} の写しを用意できないので、"
-                f"この 1 歩では起動せず次の 1 歩で取り直す（{count}/{BASELINE_COPY_TRIES} 回目・"
-                f"{detail}）"
-            )
-            return False, None, 0
-        reason = f"Mac のカードに基準の写しを取ってこられなかった: {detail}"
-        try:
-            self._write_baseline_not_delivered(base, copy.experiment, reason)
-        except OSError as exc:
-            self._drop_baseline_copy(card)
-            ctx.notes.append(
-                f"{card.card_id}: 比較の基準の実験を渡さずに起動する（{BASELINE_COPY_TRIES} 回"
-                f"試しても写しを用意できず、理由のファイルも置けない: {exc}）"
-            )
-            return True, None, 0
-        ctx.notes.append(
-            f"{card.card_id}: 比較の基準の実験 {copy.experiment} の写しを {BASELINE_COPY_TRIES} 回"
-            f"試しても用意できないので、理由のファイルだけを渡して起動する（{detail}）"
-        )
-        return True, base, 0
-
-    def _count_baseline_copy_try(self, card: CardState) -> int:
-        """写しの試みの失敗を 1 つ数え、この版で何回目かを返す（版が変われば 1 から数え直す。
-        D45 第18節の仮置き A3a-20 の残り = B）。"""
-        record = card.checks.get(_BASELINE_COPY_TRIES_CHECK)
-        count = 0
-        if isinstance(record, dict) and record.get("version") == card.version:
-            value = record.get("count")
-            if isinstance(value, int) and not isinstance(value, bool):
-                count = max(0, value)
-        count += 1
-        card.checks[_BASELINE_COPY_TRIES_CHECK] = {"version": card.version, "count": count}
-        return count
-
-    @staticmethod
-    def _write_baseline_not_delivered(base: Path, experiment: str, reason: str) -> None:
-        """写しのルートディレクトリに、基準の実験の版のディレクトリと理由のファイルだけを置く
-        （D45 第18節の仮置き A3a-20 = B）。形は計算機の係が置くものと同じ
-        （`{"schema_version": 1, "experiment": <基準>, "reason": <理由>}`。キーの順・字下げ 2・
-        末尾の改行）。書けなければ書きかけを消して `OSError` を上げる。"""
-        from odyssey_fx.app.baseline_source import NOT_DELIVERED_FILE
-
-        prefix = version_prefix(experiment, baseline_delivery.BASELINE_VERSION)
-        payload = {"schema_version": 1, "experiment": experiment, "reason": reason}
-        text = json.dumps(payload, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
-        target = base / prefix / NOT_DELIVERED_FILE
-        try:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(text, encoding="utf-8")
-        except OSError:
-            shutil.rmtree(base, ignore_errors=True)
-            raise
-
-    def _fetch_baseline_copy(self, remote: ObjectStore, copy: _BaselineCopy, base: Path) -> None:
-        """`base` の下に `runs/experiments/<基準>/v1/` と `runs/<run_id>/` を取ってくる。
-
-        取ってきた版のディレクトリの経路の区間の run が計画と違えば（数えた後に保存先が変わった）
-        `ToolFailure`（大きさを確かめていない run を取ってこない）。
-        """
-        from odyssey_fx.app.baseline_source import baseline_path_run_ids
-
-        prefix = version_prefix(copy.experiment, baseline_delivery.BASELINE_VERSION)
-        if not fetch_version_dir(VersionDir(remote, prefix), base / prefix).objects:
-            raise ToolFailure(f"研究の保存先に {prefix}/ が無い")
-        if baseline_path_run_ids(base / prefix) != copy.runs:
-            raise ToolFailure(
-                f"基準の実験 {copy.experiment} の経路の区間の run が数えた後に変わった"
-            )
-        for run_id in copy.runs:
-            source = VersionDir(remote, f"runs/{run_id}")
-            if not fetch_version_dir(source, base / "runs" / run_id).objects:
-                raise ToolFailure(f"研究の保存先に runs/{run_id}/ が無い")
 
     # --- 発想役（D25 §3.7・§5.3。決定 153） ----------------------------------------------------
 
@@ -12550,7 +9063,6 @@ class Runner:
         stops: dict[str, int] = {}
         hours = 0.0
         deleted_files = deleted_bytes = 0
-        s3_files = s3_bytes = 0
         written = discarded = 0
         sibling_groups = sibling_cards = 0
         discard_reasons: dict[str, int] = {}
@@ -12569,9 +9081,6 @@ class Runner:
             elif kind == "deleted":
                 deleted_files += int(item.get("files", 0))
                 deleted_bytes += int(item.get("bytes", 0))
-            elif kind == "s3_deleted":
-                s3_files += int(item.get("files", 0))
-                s3_bytes += int(item.get("bytes", 0))
             elif kind == "cards_written":
                 written += int(item.get("count", 0))
                 # その週に受け取った兄弟の組と枚数（D47 §11.5 の PR4-18）。古い出来事は 0。
@@ -12605,32 +9114,14 @@ class Runner:
             for item in record.kinds
         )
         # 答えを求めない理由（`MAIN_CI_FAILED`）は答え待ちに数えない（D33 の仮置き 25）。
-        waiting = sum(1 for item in ctx.state.reasons if options_for(item.reason)) + sum(
-            len(card.reasons) for card in ctx.cards.values()
-        )
-        # 答え待ちのうち、AWS の起動だけを止めている理由（全体の停止ではない。D40 §3.3.1）。
-        aws_launch = len(ctx.state.aws_launch_reasons())
+        waiting = sum(
+            1
+            for item in ctx.state.reasons
+            if item.reason not in RETIRED_REASONS and options_for(item.reason)
+        ) + sum(len(card.reasons) for card in ctx.cards.values())
         needs = sum(
             1 for card in ctx.cards.values() if card.find_reason("REVIEW_NEEDS_DECLARATION")
         )
-        cloud: dict[str, Any] = {}
-        if self.ports.cloud is not None:
-            # 月の費用の 1 行（D37 §12 の順 7）: 要約する週の終わりの月（UTC。起こした月に数える）
-            # を、月の上限の判定と同じ数え（`month_spend`）で書く。
-            settings = self.ports.cloud.settings
-            spend = month_spend(
-                self.jobs.all(),
-                month=month_of(end - timedelta(seconds=1)),
-                now=ctx.now,
-                prices=settings.prices,
-            )
-            cloud = {
-                "cloud_month": spend.month,
-                "cloud_used_usd": spend.used,
-                "cloud_reserved_usd": spend.reserved,
-                "cloud_storage_usd": spend.storage,
-                "cloud_budget_usd": settings.monthly_budget_usd,
-            }
         return WeeklyCounts(
             taken_human=taken.get("human", 0),
             taken_ai=taken.get("ai", 0),
@@ -12652,7 +9143,6 @@ class Runner:
             review_deferred=tally.get("review_deferred", 0),
             stops_new=stops,
             stops_waiting=waiting,
-            stops_waiting_aws_launch=aws_launch,
             ideator_runs=tally.get("ideator_run", 0),
             cards_written=written,
             cards_discarded=discarded,
@@ -12673,56 +9163,20 @@ class Runner:
             main_ci_waited=tally.get("main_ci_waited", 0),
             merge_hold=ctx.state.merge_hold(),
             launch_waits_record=ctx.state.exec_pr is not None,
-            s3_deleted_files=s3_files,
-            s3_deleted_gb=s3_bytes / 1000**3,
-            **cloud,
         )
 
 
 _LEDGER_FILES: Final = frozenset({TRIAL_LEDGER, REVIEW_LEDGER})
-#: 関門の項目 3 の外の仕事の処理の名前の頭（`report-v<版>`。D37 の仮置き 25）。
-_REPORT_PROC: Final = "report-v"
-#: 関門のレポートの作り直しの外の仕事の時間の上限（秒。本 PR の仮置き。D37 §9.1 の未実測の
-#: 10〜20 分の見込みに余裕を持たせた）。
-REPORT_LIMIT_SECONDS: Final = 2 * 3600
-#: 計算機が上げる審査台帳の写しの名前（`jobs/<id>/adoption_reviews.jsonl`。実装 PR 3）。
-REVIEW_COPY: Final = "adoption_reviews.jsonl"
-#: 外の仕事の時間の上限で消した終了コード（`detached.py` の `EXIT_TIMED_OUT` と同じ。D37 §5.5）。
-EXIT_TIMED_OUT: Final = 124
-#: 審査のコマンドの結果の終了コード（0 = 進める・7 = 進めない・8 = 延期。`_c10_review`）。
-_REVIEW_CODES: Final = frozenset({0, 7, 8})
-#: 起こす呼び出しの途中の印（外の仕事の記録の `note`。次の 1 歩の照合 e3 の材料）。
-_LAUNCHING: Final = "launching"
-_CONFLICT_KINDS: Final = ("RUN_ARTIFACT_CONFLICT", "VERSION_DIR_CONFLICT")
-
-
-def _cloud_failed_text(record: JobRecord) -> str:
-    """計算機の係が失敗として終わった仕事の問いの文（上げきれなかった物の種類だけ。場所・説明・
-    成績は書かない。D37 §5.2.1 の 16）。"""
-    if record.status == DONE_STATUS_UNKNOWN:
-        return f"{record.note}（外の仕事 {record.job_id}）"
-    kinds = "・".join(record.failures) or "種類なし"
-    return (
-        f"計算機の係が結果を上げきれずに失敗として終わった（done.json の status が failed。"
-        f"上げきれなかった物の種類: {kinds}。上げきれた物は反映済み。外の仕事 {record.job_id}）"
-    )
-
-
-def _lost_lines(record: JobRecord) -> tuple[str, ...]:
-    """食い違いの止まりの問いに足す行（`done.json` の前に計算機が消えたときだけ。反映の計画と
-    正本の照らし。物の名前は書かない）。"""
-    return (record.note,) if record.status == DONE_STATUS_UNKNOWN else ()
+#: 手元に持ち帰っていない AWS のカードを読もうとしたときの文（D71 §3.3 の 7）。
+_NOT_HOME: Final = "AWS で実行したカードで、結果を手元に持ち帰っていない"
+#: 場所の記録に理由が無いときの、取り出しの出来事に書く理由（設定の場所のとおり）。
+_FIXED_BY_SETTING: Final = "fixed"
 
 
 def _note_unasked(ctx: _Context, card: CardState, exc: ToolFailure) -> None:
     """再現の止まりの問いの issue を書けなかった: 印・予約を残して次の 1 歩でやり直す（ツールの
     失敗に数えない。数えると、書けたときに別の問いが重なる）。"""
     ctx.notes.append(f"{card.card_id}: 再現の止まりの問いを書けない（次の 1 歩でやり直す）: {exc}")
-
-
-def _conflict_of(record: JobRecord) -> str | None:
-    """外の仕事の `done.json` の食い違いの種類（run の詳細・版のディレクトリ。D37 §5.6）。"""
-    return next((kind for kind in _CONFLICT_KINDS if kind in record.conflicts), None)
 
 
 #: 開いている止まりに答え 3 を書き足したとき、それより前に issue にあった「3」だけの書き込みの記録
@@ -12740,7 +9194,7 @@ _FINISHED_REPRO_WORDS: Final = {
 def _before_repro_mark(card: CardState, item: OpenReason, comment: str, number: int) -> bool:
     """答えとして読まない書き込みか: 答え 3 の書き足しより前の「3」（D37 §5.3.8 (9) の仮置き 12、
     D56 §6.4）か、読み取り位置を戻す前にもう当てた「1」「2」（`_add_third_answer`）。"""
-    if item.variant not in {REPRO_CONFLICT, REPRO_REDO}:
+    if item.variant != REPRO_REDO:
         return False
     skip = card.checks.get(REPRO_SKIP_KEY)
     if not isinstance(skip, dict) or skip.get("issue") != item.issue:
@@ -12748,40 +9202,13 @@ def _before_repro_mark(card: CardState, item: OpenReason, comment: str, number: 
     return comment in (skip.get("comments" if number == 3 else "applied") or [])
 
 
-def _repro_conflict_job(card_id: str, detail: str) -> str | None:
-    """再現の仕事の食い違いの止まりの細部の文「外の仕事 <カード>-reproduce-v1-a<n>（reproduce）」
-    （`_cloud_poll_procs` が書く形）から、その仕事の識別子を取る。違う形なら `None`
-    （D37 §5.3.8 の確認 4）。"""
-    found = re.fullmatch(rf"外の仕事 ({re.escape(card_id)}-reproduce-v1-a\d+)（reproduce）", detail)
-    return found.group(1) if found is not None else None
-
-
-def _first_repro_problems(record: JobRecord | None, card_id: str, locked: int | None) -> list[str]:
-    """1 回目の再現の結果を採る前の機械の検査（D37 §5.3.8 の確認 5）。合わない点の文の並び
-    （空なら採ってよい）。食い違った物の名前は読まない（決定 4）。"""
-    if record is None:
-        return ["仕事の記録が無い"]
-    if record.card_id != card_id or record.kind != "reproduce":
-        return ["このカードの再現の仕事の記録でない"]
-    problems: list[str] = []
-    if record.status != DONE_STATUS_OK:
-        problems.append(f"正常に終わっていない（status が {record.status or '無い'}）")
-    if record.timed_out:
-        problems.append("時間の上限で消した")
-    if set(record.conflicts) != {"VERSION_DIR_CONFLICT"}:
-        kinds = "・".join(sorted(set(record.conflicts))) or "無い"
-        problems.append(f"食い違いの種類が版のフォルダの食い違いだけでない（{kinds}）")
-    if record.exit_code is None:
-        # 値が無いのは不一致の証拠でなく「確かめられない」ので当てない（仮置き 6 の人間の決定
-        # 2026-12-14。ふつうの再現の終わりの読み方 `_cloud_poll_procs` は変えない）。
-        problems.append("終了の値が無い（一致か不一致かを確かめられない）")
-    elif locked is not None and record.exit_code == locked:
-        problems.append(f"終了の値が元の版のロックの拒否（{record.exit_code}）")
-    return problems
-
-
 #: 実験設定の中で、評価のコマンドが snapshot の識別子として開く項目（`app/config/experiment*.py`）。
 _SNAPSHOT_KEYS: Final = ("snapshots", "conversion_snapshots", "snapshot", "conversion_snapshot")
+
+
+def _left_jobs(card: CardState) -> bool:
+    """AWS の計算機で実行していた処理の印（`job_id`）が残るカードか（古い状態。D71 §7.13）。"""
+    return any(proc.get("job_id") for proc in card.procs.values())
 
 
 def _snapshot_values(value: object) -> list[str]:
@@ -12793,27 +9220,9 @@ def _snapshot_values(value: object) -> list[str]:
     return []
 
 
-def _cloud_disk(trials: int) -> int:
-    """計算機のディスク（GiB。30 GB ＋ 4 GB × 試行の数、上限 200 GB。D37 の仮置き 6）。"""
-    return min(200, 30 + 4 * max(1, int(trials)))
-
-
-#: `place: auto` で取り出さなかった 1 歩の理由の記録（`runs/runner/state/cloud/` の下）。
-_INTAKE_HOLD_FILE: Final = "intake_hold.json"
 #: 場所の記録を読めないカードの知らせの記録の名前（`runs/runner/state/notices/<名前>.json`。
 #: D40 §8.7 の DA4）。
 _PLACE_NOTICE: Final = "place_unreadable"
-#: 取り出さなかった理由の平易な文（D40 §3.1.3 の行 5〜8）。
-_INTAKE_HOLD_TEXTS: Final = {
-    REASON_AWS_LANE_BUSY: (
-        "AWS に空きはあるが、AWS のカードが起動待ちまでの段にいる。その段を出るまで次のカードを"
-        "取り出さない（Mac には回さない）"
-    ),
-    REASON_MAC_FULL: "AWS に空きが無く、Mac の重い処理の枠も空いていない",
-    REASON_MAC_LANE_BUSY: "AWS に空きが無く、Mac のカードが起動待ちまでの段にいる",
-    REASON_UNREACHABLE: "この 1 歩で研究の保存先（S3）に届かなかった。次の 1 歩でまた判定する",
-}
-
 #: スワップの値の版の研究期間の表（研究の run が読む口が開くファイル。`swap_table_store.py`）。
 _SWAP_TABLE_FILE: Final = "table.csv"
 
@@ -12866,13 +9275,6 @@ def _local_data_missing(snapshots_root: Path, inputs: _Inputs) -> list[str]:
     return missing
 
 
-def _first_run_limit(trials: int) -> int:
-    """AWS の探索の run の最初の試みの時間の上限（秒。1 台の中の並列の見積りの 2 倍。D37 の
-    仮置き 36）。起こすとき（`_launch_cloud`）と取り出しの予算の空きの見込み（D40 §3.1.2 の b）が
-    同じ値を使う。"""
-    return 2 * estimate_seconds(trials, mode=PARALLEL)
-
-
 def _copy_whole(source: Path, target: Path) -> None:
     """一時名に写してから置き換える（途中で書けなくなっても、書きかけの結果を残さない）。"""
     tmp = target.with_name(f".{target.name}.tmp")
@@ -12888,14 +9290,6 @@ def _copy_whole(source: Path, target: Path) -> None:
 def _failed_twice(count: int, detail: object) -> str:
     """事前スクリーニングなしで進める知らせの理由の文（決定 D46-P14）。"""
     return f"事前スクリーニングが {count} 回失敗（最後: {detail}）"
-
-
-def _write_bytes(path: Path, data: bytes) -> None:
-    """一時名に書いてから置き換える（書きかけの台帳を残さない）。"""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.tmp")
-    tmp.write_bytes(data)
-    os.replace(tmp, path)
 
 
 #: 試行台帳の結末の行の判定のうち「満たす」（自動の削除で最後の版を残す。D25 §4.5 の 2）。

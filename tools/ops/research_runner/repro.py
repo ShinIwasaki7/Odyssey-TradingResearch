@@ -9,7 +9,7 @@ Voyager Research Engine の本体（`runner.py`）が使う、状態を持たな
 - **終わり方の読み方**（D56 §5.7 の表が正本）: 終了コードと、再現の報告 `reproduction.json` の
   `verdict` の 1 項目だけから決める（`parse_verdict`・`classify_end`）。照合の行は読まない。
 - **出力のフォルダ**（D56 §6.2）: 前の報告か計算の写しが残る `v1/` には書かず、`redo-<n>/` に書く
-  （`next_out`）。読むのはその起動で使ったフォルダの報告だけ（`latest_out`・`job_out`）。
+  （`next_out`）。読むのはその起動で使ったフォルダの報告だけ（`latest_out`）。
 
 成績の数値は扱わない。
 """
@@ -18,12 +18,11 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Final
 
-from tools.cloud.spread_transfer import TRANSFER_FILES
 from tools.ops.hypothesis_cards.repo import ToolFailure
 from tools.ops.research_runner.disk import REPRO_KEEP, REPRO_RUNS, redo_number
 
@@ -33,20 +32,15 @@ __all__ = [
     "OUTCOME_FILE",
     "SEARCH_DIR",
     "MANIFEST_FILE",
-    "REPRO_JOB_FLOOR",
     "WORKTREE_PREFIX",
     "EndKind",
     "Origin",
     "ReproEnd",
     "classify_end",
-    "job_out",
     "latest_out",
     "next_out",
     "parse_verdict",
     "read_origin",
-    "snapshot_missing",
-    "spread_table_missing",
-    "swap_table_missing",
 ]
 
 #: 版 1 の計算の記録票の名前（版のフォルダの直下。D07 §19.2）。やり直す前に、名前だけを見る。
@@ -59,9 +53,6 @@ SEARCH_DIR: Final = "search"
 OLD_MISMATCH_DETAIL: Final = re.compile(r"終了コード \d+")
 #: 再現だけの worktree の名前の頭（`.claude/worktrees/runner-repro-<カード>`。D56 §4.2、仮置き 3）。
 WORKTREE_PREFIX: Final = "runner-repro-"
-#: AWS の再現の仕事が版のフォルダを書き戻さなくなった変更（PR #405、2026-12-14）のコミット。これを
-#: 含まない元のコミットでは、計算機を起こさない（D56 §4.4、仮置き 12）。
-REPRO_JOB_FLOOR: Final = "5ce7e61bd71da06354ad1db81ffae21bf00f0c0e"
 #: 再現のコマンドの「一致でない」終了コード（D07 §21。環境違いにも結果の不一致にも使う）。
 EXIT_NOT_REPRODUCED: Final = 6
 
@@ -77,11 +68,6 @@ _VERDICT_WORDS: Final = {
 
 _COMMIT: Final = re.compile(r"[0-9a-f]{40}")
 _DIGEST: Final = re.compile(r"[0-9a-f]{64}")
-#: 計算機の中の出力のルートディレクトリの置き換えの印（仕事の書式の引数。
-#: `tools/cloud/compute_agent`）。
-_OUT_MARK: Final = "{out}/"
-
-
 # --- 元の計算の結末の記録（D56 §4.1、D65 §5.2） ---------------------------------------------
 
 
@@ -119,29 +105,6 @@ def read_origin(raw: bytes | None) -> Origin:
     ):
         raise ToolFailure(f"元の計算の結末の記録（{OUTCOME_FILE}）の項目の形が違う")
     return Origin(commit, dirty, code, lock)
-
-
-# --- やり直す前に確かめる入力（D56 §6.1。名前だけを見る） -----------------------------------
-
-
-def snapshot_missing(names: Iterable[str]) -> bool:
-    """研究の保存先の snapshot（`names` は snapshot のフォルダからの相対の名前）が足りないか。
-    `manifest.json` と、研究期間の区分の物が 1 つ以上あればよい。"""
-    from odyssey_fx.marketdata.domain.access import AccessClass
-
-    part = f"/{AccessClass.RESEARCH_HISTORY.value}/"
-    found = list(names)
-    return "manifest.json" not in found or not any(part in f"/{name}" for name in found)
-
-
-def swap_table_missing(names: Iterable[str]) -> bool:
-    """研究の保存先のスワップの値の版（`names` は版のフォルダからの相対の名前）が足りないか。"""
-    return not {"manifest.json", "table.csv"} <= set(names)
-
-
-def spread_table_missing(names: Iterable[str]) -> bool:
-    """研究の保存先の幅の表の版（`names` は版のフォルダからの相対の名前）が足りないか。"""
-    return not TRANSFER_FILES <= set(names)
 
 
 # --- 終わり方の読み方（D56 §5.7） -----------------------------------------------------------
@@ -230,12 +193,3 @@ def next_out(names: Iterable[str]) -> str:
 def latest_out(names: Iterable[str]) -> str:
     """Mac の再現が使ったフォルダ（番号が一番大きいもの。無ければ `v1/`）。"""
     return _out_name(max(_used(names), default=0))
-
-
-def job_out(argv: Sequence[str]) -> str | None:
-    """AWS の再現の仕事の引数の `--out` から、研究の保存先の中の出力のフォルダの名前。"""
-    parts = list(argv)
-    if "--out" not in parts[:-1]:
-        return None
-    value = parts[parts.index("--out") + 1]
-    return value.removeprefix(_OUT_MARK) if value.startswith(_OUT_MARK) else None

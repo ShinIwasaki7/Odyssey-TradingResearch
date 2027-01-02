@@ -128,10 +128,7 @@ from tools.ops.research_runner.ports import (
     WorkerStatus,
     WorkerUnavailable,
 )
-from tools.ops.research_runner.reflect import reflect_files
 from tools.ops.research_runner.state import format_time, parse_time
-from tools.ops.research_runner.store import ObjectStore, VersionDir, VersionStores, version_prefix
-from tools.ops.research_runner.workcopy import EXPERIMENTS_PREFIX, sync_tree
 
 # バイト列のハッシュの補助は `tools/ops/runner_ci/model.py` の `sha256_hex` に寄せた
 # （D35 の PR 3-4）。元の名前を別名で残す。
@@ -202,8 +199,7 @@ FIGURE_DISALLOWED_TOOLS: Final = tuple(
     for name in (program, f"{program}:*")
 )
 #: 図の書き手のエージェント入力用ディレクトリの保存先のルートディレクトリ（リポジトリの外。
-#: 人間の決定 2026-12-14。実装 PR 3 の仮置き）。研究の保存先の作業用の写し
-#: （`~/.cache/odyssey-research-store`）とは別の場所。
+#: 人間の決定 2026-12-14。実装 PR 3 の仮置き）。
 FIGURE_BUNDLES: Final = Path.home() / ".cache" / "odyssey-runner-bundles"
 
 
@@ -681,8 +677,6 @@ class ClaudeWorkers:
     program: str = "claude"
     #: 研究ポリシーの現行の版のファイル（登録簿の用途 `STANDARD` の最大の版。仮置き 10）。
     policy_path: Callable[[RepoView], str] = field(default=lambda view: select_policy(view).path)
-    #: 版のディレクトリの保存先の選び方（`None` は `repo` の手元のディレクトリだけ。D37 §5.3）。
-    stores: VersionStores | None = None
     #: 図の書き手のエージェント入力用ディレクトリの保存先のルートディレクトリ（リポジトリの外。
     #: テストだけが変える）。
     figure_bundles: Path = FIGURE_BUNDLES
@@ -690,40 +684,6 @@ class ClaudeWorkers:
     @property
     def runs(self) -> Path:
         return self.repo / "runs"
-
-    def _remote(self, card_id: str | None) -> ObjectStore | None:
-        """カードの版のディレクトリの保存先が手元でなければ、その保存先（D37 §5.3.1）。"""
-        if self.stores is None or self.stores.remote is None:
-            return None
-        store = self.stores.for_card(card_id)
-        return None if store.local_root() is not None else store
-
-    def _workcopy_runs(self, prefix: str) -> Path:
-        """研究の保存先の作業用の写しを新しくして、その `runs/` のルートディレクトリを返す
-        （D37 §5.3.4）。"""
-        remote = None if self.stores is None else self.stores.remote
-        root = None if self.stores is None else self.stores.workcopy_root
-        if remote is None or root is None:
-            raise ToolFailure("研究の保存先の作業用の写しのルートディレクトリが決まっていない")
-        sync_tree(remote, prefix, root, now=self.clock.now)
-        return root / "runs"
-
-    def _bundle_runs(self, request: WorkerRequest, experiment: str | None) -> tuple[Path, ...]:
-        """エージェント入力用ディレクトリの `runs/` のルートディレクトリ（先頭が正）。
-        手元だけならいまと同じ 1 つ。
-
-        AWS のカードは、そのカードの版のディレクトリの作業用の写し。発想役（全部の実験）は、手元
-        のルートディレクトリと研究の保存先の写しのルートディレクトリの 2 つ（同じ実験は先の
-        ルートディレクトリが正。エージェント入力用ディレクトリの中身・読める範囲・検査は変えない。
-        D37 §5.3.4）。
-        """
-        if request.role == "ideator":
-            if self.stores is None or self.stores.remote is None:
-                return (self.runs,)
-            return (self.runs, self._workcopy_runs(EXPERIMENTS_PREFIX))
-        if self._remote(request.card_id) is None or not experiment:
-            return (self.runs,)
-        return (self._workcopy_runs(f"{EXPERIMENTS_PREFIX}/{experiment}"),)
 
     def _launch_id(self, request: WorkerRequest) -> str:
         return (
@@ -750,18 +710,6 @@ class ClaudeWorkers:
 
     def state_dir(self, request: WorkerRequest) -> Path:
         return self.runs / "runner" / "workers" / self._launch_id(request)
-
-    def _plan_path(self, request: WorkerRequest) -> Path:
-        """出力を研究の保存先に反映する計画の保存先（`runs/runner/state/cloud/reflect/`）。"""
-        reflect = self.runs / "runner" / "state" / "cloud" / "reflect"
-        return reflect / f"{self._launch_id(request)}.json"
-
-    def discard_reflect_plan(self, request: WorkerRequest) -> None:
-        """反映の計画を捨てる（D37 §5.3.6 の A。エージェント入力用ディレクトリと出力は残す）。"""
-        try:
-            self._plan_path(request).unlink(missing_ok=True)
-        except OSError as exc:
-            raise ToolFailure(f"反映の計画を捨てられない: {exc}") from exc
 
     def _scope(self, view: RepoView, request: WorkerRequest) -> BundleScope:
         if request.role == "ideator":
@@ -799,13 +747,11 @@ class ClaudeWorkers:
             previous = dict(request.extra).get("previous") or None
             return plan_figure_bundle(scope, view=view, previous=previous)
         policy = self.policy_path(view)
-        roots = self._bundle_runs(request, scope.experiment)
         return plan_bundle(
             scope,
             view=view,
-            runs=roots[0],
+            runs=self.runs,
             policy_path=policy,
-            more_runs=roots[1:],
             rejected=_rejected(request),
         )
 
@@ -1026,22 +972,9 @@ class ClaudeWorkers:
         base.mkdir(parents=True, exist_ok=True)
         return base
 
-    def _keep(
-        self, request: WorkerRequest, experiment: str, version: int, files: Mapping[str, bytes]
-    ) -> dict[str, str]:
+    def _keep(self, experiment: str, version: int, files: Mapping[str, bytes]) -> dict[str, str]:
         """分析役の出力を版のディレクトリの `analysis/` に写し、リポジトリのルートディレクトリからの
-        パスを返す。
-
-        AWS のカードは、保存先の口で研究の保存先の正本に反映の規則で書く（記録 → 計画 → 反映。
-        計画は `runs/runner/state/cloud/reflect/` に残す。D37 §5.3.3・§5.3.4）。食い違いは
-        `reflect.VersionDirConflict`（Voyager Research Engine が `VERSION_DIR_CONFLICT` で止める）。
-        """
-        remote = self._remote(request.card_id)
-        if remote is not None:
-            stored = VersionDir(remote, version_prefix(experiment, version))
-            named = {f"{ANALYSIS_DIR}/{name}": data for name, data in files.items()}
-            reflect_files(stored, named, self._plan_path(request))
-            return {name: stored.key(f"{ANALYSIS_DIR}/{name}") for name in files}
+        パスを返す。"""
         base = self._analysis_dir(experiment, version)
         placed: dict[str, str] = {}
         for name, data in files.items():
@@ -1139,7 +1072,6 @@ class ClaudeWorkers:
             if any(has_digit(text) for text in texts):
                 return WorkerPoll(WorkerStatus.REJECTED, reason="CHANGE_OUT_OF_RULES")
             placed = self._keep(
-                request,
                 experiment,
                 version,
                 {"comparison.md": comparison, REPORT_TEXT: files[REPORT_TEXT]},
@@ -1165,7 +1097,7 @@ class ClaudeWorkers:
             change = parse_change(raw, card_id=card_id, expected_from_version=version)
         except ChangeRejected as exc:
             return WorkerPoll(WorkerStatus.REJECTED, reason=exc.reason, rejected_change=raw)
-        placed = self._keep(request, experiment, version, {"analysis_memo.md": memo})
+        placed = self._keep(experiment, version, {"analysis_memo.md": memo})
         output = ChangeOutput(
             decision=change.decision,
             raw=raw,

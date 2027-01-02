@@ -33,7 +33,6 @@ from tests.fixtures.research_runner import (
     open_global_reasons,
     origin_outcome,
 )
-from tests.unit.tools.test_research_runner_cloud_flow import FakeLedger
 from tools.ops.hypothesis_cards.repo import ToolFailure
 from tools.ops.hypothesis_cards.run_stage import LOCKED as COMMAND_LOCKED
 from tools.ops.research_runner import runner as runner_module
@@ -56,7 +55,6 @@ from tools.ops.research_runner.stage_runs import (
 )
 from tools.ops.research_runner.state import CardState, GlobalState, StateStore, format_time
 from tools.ops.research_runner.texts import STAGE_NOTICE_TITLE
-from tools.ops.research_runner.workcopy import is_result_object
 
 pytestmark = pytest.mark.repo_inputs(
     "docs/data/oanda_mt5_full_fetch_2026-10-16/",
@@ -113,19 +111,24 @@ def _line(entry: dict[str, Any]) -> bytes:
     return json.dumps({"entry": entry}).encode() + b"\n"
 
 
-def _ledger(rig: Rig) -> FakeLedger:
-    assert isinstance(rig.ledger, FakeLedger)
-    return rig.ledger
-
-
 def _rows(rig: Rig, *entries: dict[str, Any], sent: bool = True) -> None:
-    """段のコマンドが S3 の台帳に行を足した。`sent` なら、その行が main にも入った。"""
-    ledger = _ledger(rig)
-    ledger.data = (ledger.data or b"") + b"".join(_line(entry) for entry in entries)
+    """段のコマンドが、実行用の worktree の台帳に行を足した。`sent` なら、その行が main にも
+    入った。"""
+    path = rig.world.exec_dir / TRIAL
+    data = path.read_bytes() + b"".join(_line(entry) for entry in entries)
+    path.write_bytes(data)
     if sent:
-        rig.world.put_on_main({TRIAL: ledger.data})
+        rig.world.put_on_main({TRIAL: data})
         rig.world.exec_head = rig.world.main
-        (rig.world.exec_dir / TRIAL).write_bytes(ledger.data)
+
+
+def _declare(rig: Rig, text: bytes | None) -> None:
+    """実行用の worktree の、試行台帳の宣言のファイル。"""
+    path = rig.world.exec_dir / STORE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.unlink(missing_ok=True)
+    if text is not None:
+        path.write_bytes(text)
 
 
 def _row(number: int, event: str, digest: str | None = None, card: str = CARD_ID) -> dict[str, Any]:
@@ -172,12 +175,25 @@ def _put_card(rig: Rig, card_id: str, *, reasons: tuple[str | None, ...], **fiel
     store.save_global(state)
 
 
+def _stage_world(tmp_path: Path) -> Rig:
+    """段のコマンドが台帳の場所を渡す引数を知っている世界。main の台帳に段の行はまだ無い。"""
+    made = make_rig(tmp_path)
+    (made.world.workspace / STAGE_SETTINGS_PATH).unlink(missing_ok=True)
+    made.world.put_on_main(
+        {
+            STAGE_SETTINGS_PATH: ON,
+            LEDGER_SOURCE: _source(5, 7),
+            STORE: STORE_LOCAL,
+            STAGE_COMMAND: b'run.add_argument("--ledger-root")\n',
+        }
+    )
+    _declare(made, STORE_LOCAL)
+    return made
+
+
 @pytest.fixture
 def rig(tmp_path: Path) -> Rig:
-    made = make_rig(tmp_path)
-    made.ledger = FakeLedger()
-    (made.world.workspace / STAGE_SETTINGS_PATH).unlink(missing_ok=True)
-    made.world.put_on_main({STAGE_SETTINGS_PATH: ON, LEDGER_SOURCE: _source(5, 7)})
+    made = _stage_world(tmp_path)
     _rows(made, FIRST_ROW)
     return made
 
@@ -257,6 +273,7 @@ def test_the_stages_run_one_by_one_then_the_table_then_the_report_then_the_analy
         *("uv", "run", "--frozen", "python", "-m", "tools.ops.hypothesis_cards"),
         *("run-stage", CARD_ID, "--stage", "0", "--snapshots", str(rig.paths.snapshots)),
         *("--out", str(rig.world.repo), "--ledger-switched"),
+        *("--ledger-root", str(rig.world.exec_dir)),
     ]
     proc = rig.card(CARD_ID)["procs"]["stage"]
     assert (proc["slots"], proc["commit"]) == (1, commit)
@@ -672,9 +689,7 @@ def _waits(rig: Rig) -> None:
 
 def test_no_stage_starts_before_a_stage_row_is_on_main(tmp_path: Path) -> None:
     """最初の本物の段は手で実行する。その行が main に入るまで待ち、続けば 1 回だけ知らせる。"""
-    rig = make_rig(tmp_path)
-    rig.ledger = FakeLedger()
-    rig.world.put_on_main({STAGE_SETTINGS_PATH: ON, LEDGER_SOURCE: _source(5, 7)})
+    rig = _stage_world(tmp_path)
     _put_card(rig, CARD_ID, reasons=(None,))
     _waits(rig)
     for _ in range(3):
@@ -699,9 +714,7 @@ def test_only_the_end_of_a_real_stage_opens_the_automatic_launch(
 ) -> None:
     """カードの行の実行し直しの行と、始めの行だけでは待つ（押し目では、最初の本物の段より先に、
     実行し直しの 2 行が main に入る）。"""
-    rig = make_rig(tmp_path)
-    rig.ledger = FakeLedger()
-    rig.world.put_on_main({STAGE_SETTINGS_PATH: ON, LEDGER_SOURCE: _source(5, 7)})
+    rig = _stage_world(tmp_path)
     _put_card(rig, CARD_ID, reasons=(None,))
     _rows(rig, row)
     _waits(rig)
@@ -725,95 +738,41 @@ def test_an_unsent_ledger_row_is_sent_before_the_next_stage(rig: Rig) -> None:
     assert runner._unsent_ledger(ctx, ctx.cards[CARD_ID]) is not None
 
 
-@pytest.mark.parametrize("broken", ["unreachable", "missing_mark", "changed"])
-def test_a_ledger_that_cannot_be_compared_waits(
-    rig: Rig, broken: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _put_card(rig, CARD_ID, reasons=(None,))
-    if broken == "unreachable":
-        _ledger(rig).unreachable = True
-    elif broken == "missing_mark":
-        monkeypatch.setattr(Runner, "_ledger_mirror", lambda self, ctx: None)
-    else:
-        original = Runner._ledger_mirror
-
-        def mirror(self: Runner, ctx: Any) -> None:
-            original(self, ctx)
-            _rows(rig, FIRST_ROW, sent=False)  # 写した後に、ほかの計算が行を足した
-
-        monkeypatch.setattr(Runner, "_ledger_mirror", mirror)
-    _waits(rig)
+# --- 試行台帳の正本の場所（D71 §7.6。人間の決定 108 = A） ---------------------------------------
 
 
-# --- 試行台帳の保存先が手元のとき（D71 §7.6。人間の決定 108 = A） ---------------------------------
-
-
-def _main_ledger(rig: Rig, *entries: dict[str, Any]) -> None:
-    """実行用の worktree の台帳に行が足され、main にも入った。"""
-    data = (rig.world.exec_dir / TRIAL).read_bytes() + b"".join(_line(entry) for entry in entries)
-    rig.world.put_on_main({TRIAL: data})
-    rig.world.exec_head = rig.world.main
-    (rig.world.exec_dir / TRIAL).write_bytes(data)
-
-
-def _declare(rig: Rig, text: bytes | None) -> None:
-    """実行用の worktree の宣言のファイル。"""
-    path = rig.world.exec_dir / STORE
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.unlink(missing_ok=True)
-    if text is not None:
-        path.write_bytes(text)
-
-
-@pytest.fixture
-def local(tmp_path: Path) -> Rig:
-    """宣言が手元で、段のコマンドが台帳の場所を渡す引数を知っている世界。"""
-    made = make_rig(tmp_path)
-    made.world.put_on_main(
-        {
-            STAGE_SETTINGS_PATH: ON,
-            LEDGER_SOURCE: _source(5, 7),
-            STORE: STORE_LOCAL,
-            STAGE_COMMAND: b'run.add_argument("--ledger-root")\n',
-        }
-    )
-    _declare(made, STORE_LOCAL)
-    _main_ledger(made, FIRST_ROW)
-    return made
-
-
-def test_a_local_ledger_makes_the_stages_write_to_the_executing_worktree(local: Rig) -> None:
+def test_the_stages_write_to_the_ledger_of_the_executing_worktree(rig: Rig) -> None:
     """段のコマンドに実行用の worktree を渡す。段が書いた行は、main に送ってから次へ進む。"""
-    _put_card(local, CARD_ID, reasons=(None, None))
-    local.world.exec_head = local.world.main
-    local.step()
-    (first,) = _spawned(local, "run-stage")
-    assert first["cwd"] == local.paths.stage_worktree(CARD_ID)
+    _put_card(rig, CARD_ID, reasons=(None, None))
+    rig.world.exec_head = rig.world.main
+    rig.step()
+    (first,) = _spawned(rig, "run-stage")
+    assert first["cwd"] == rig.paths.stage_worktree(CARD_ID)
     assert first["command"][-3:] == [
         "--ledger-switched",
         "--ledger-root",
-        str(local.world.exec_dir),
+        str(rig.world.exec_dir),
     ]
 
-    path = _result_path(local, 0)
+    path = _result_path(rig, 0)
     path.parent.mkdir(parents=True)
     path.write_text("人工の結果", encoding="utf-8")
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
     rows = [_row(0, "STARTED"), _row(0, "FINISHED", digest)]
-    with (local.world.exec_dir / TRIAL).open("ab") as ledger:
+    with (rig.world.exec_dir / TRIAL).open("ab") as ledger:
         ledger.write(b"".join(_line(row) for row in rows))
-    local.procs.finish("run-stage", 0, "段 0: 結果がある\n  時間: 12.5 秒\n")
-    local.step()
-    assert len(_spawned(local, "run-stage")) == 1  # 送っていない行がある間は待つ
+    rig.procs.finish("run-stage", 0, "段 0: 結果がある\n  時間: 12.5 秒\n")
+    rig.step()
+    assert len(_spawned(rig, "run-stage")) == 1  # 送っていない行がある間は待つ
     for _ in range(4):
-        for pull in local.world.routine():
+        for pull in rig.world.routine():
             if pull.branch == "runner/exec" and pull.state.name == "OPEN":
-                local.world.merge(pull.number)
-        local.step()
-    assert len(_spawned(local, "run-stage")) == 2
-    assert local.world.files(local.world.main)[TRIAL] == (local.world.exec_dir / TRIAL).read_bytes()
-    assert _settled(local) == [("result", None), (None, None)]
-    _untouched(local)
+                rig.world.merge(pull.number)
+        rig.step()
+    assert len(_spawned(rig, "run-stage")) == 2
+    assert rig.world.files(rig.world.main)[TRIAL] == (rig.world.exec_dir / TRIAL).read_bytes()
+    assert _settled(rig) == [("result", None), (None, None)]
+    _untouched(rig)
 
 
 @pytest.mark.parametrize(
@@ -822,39 +781,39 @@ def test_a_local_ledger_makes_the_stages_write_to_the_executing_worktree(local: 
     ids=["missing", "s3", "unreadable", "not_main"],
 )
 def test_a_worktree_that_does_not_declare_the_local_ledger_of_main_waits(
-    local: Rig, declared: bytes | None
+    rig: Rig, declared: bytes | None
 ) -> None:
-    _put_card(local, CARD_ID, reasons=(None,))
-    _declare(local, declared)
-    _waits(local)
-    _declare(local, STORE_LOCAL)
-    local.step()
-    assert len(_spawned(local, "run-stage")) == 1
+    _put_card(rig, CARD_ID, reasons=(None,))
+    _declare(rig, declared)
+    _waits(rig)
+    _declare(rig, STORE_LOCAL)
+    rig.step()
+    assert len(_spawned(rig, "run-stage")) == 1
 
 
-def test_a_broken_declaration_on_both_sides_waits(local: Rig) -> None:
-    _put_card(local, CARD_ID, reasons=(None,))
-    local.world.put_on_main({STORE: b"store: ["})
-    _declare(local, b"store: [")
-    _waits(local)
+def test_a_broken_declaration_on_both_sides_waits(rig: Rig) -> None:
+    _put_card(rig, CARD_ID, reasons=(None,))
+    rig.world.put_on_main({STORE: b"store: ["})
+    _declare(rig, b"store: [")
+    _waits(rig)
 
 
-def test_a_local_ledger_that_differs_from_main_waits(local: Rig) -> None:
-    _put_card(local, CARD_ID, reasons=(None,))
-    local.world.put_on_main({TRIAL: _line(FIRST_ROW) * 2})
-    _waits(local)
+def test_a_local_ledger_that_differs_from_main_waits(rig: Rig) -> None:
+    _put_card(rig, CARD_ID, reasons=(None,))
+    rig.world.put_on_main({TRIAL: _line(FIRST_ROW) * 2})
+    _waits(rig)
 
 
-def test_a_first_version_without_the_ledger_argument_is_unavailable_only_for_a_local_ledger(
-    local: Rig,
+def test_a_first_version_without_the_ledger_argument_is_unavailable(
+    rig: Rig,
 ) -> None:
     """その引数を知らない段のコマンドは、段の worktree の台帳に書くので起動しない。"""
-    local.world.put_on_main({STAGE_COMMAND: b"# --ledger-root\n"})
-    _put_card(local, CARD_ID, reasons=(None,))
-    local.step()
-    assert _settled(local) == [("unavailable", "PROGRAM_UNAVAILABLE")]
-    assert not _spawned(local, "run-stage")
-    _untouched(local)
+    rig.world.put_on_main({STAGE_COMMAND: b"# --ledger-root\n"})
+    _put_card(rig, CARD_ID, reasons=(None,))
+    rig.step()
+    assert _settled(rig) == [("unavailable", "PROGRAM_UNAVAILABLE")]
+    assert not _spawned(rig, "run-stage")
+    _untouched(rig)
 
 
 def test_the_shipped_stage_command_takes_the_ledger_argument() -> None:
@@ -864,22 +823,16 @@ def test_the_shipped_stage_command_takes_the_ledger_argument() -> None:
 
 
 @pytest.mark.parametrize("switches", [0, 1])
-@pytest.mark.parametrize("old", ["exec", "screening", "reproduce", "unknown", "job"])
+@pytest.mark.parametrize("old", ["exec", "screening", "reproduce", "unknown"])
 def test_no_stage_starts_while_an_old_program_is_running(rig: Rig, old: str, switches: int) -> None:
     """実行用の worktree か、実行中の計算のどれか 1 つでも、今の台帳を読めない版か分からない版なら
     待つ。PR #703 だけを含み、#713 を含まない版（`switches` = 1）でも待つ。"""
-    from tools.ops.research_runner.cloud import JobRecord, JobState, JobStore
-
     ancient = rig.world.derive(rig.world.main, {})
     contained = {switch.commit for switch in stage_runs.LEDGER_SWITCHES[:switches]}
     rig.world.before_ledger_switch[ancient] = contained
     _put_card(rig, CARD_ID, reasons=(None,))
     if old == "exec":
         rig.world.before_ledger_switch[rig.world.exec_head] = contained
-    elif old == "job":
-        JobStore(rig.paths.cloud_dir).save(
-            JobRecord("j1", OTHER, "run", 1, 1, state=JobState.J2.name, commit=ancient)
-        )
     else:
         pid = 9001
         rig.procs.alive_pids.add(pid)
@@ -1115,14 +1068,14 @@ def test_a_card_waiting_for_its_stages_can_be_stopped(rig: Rig, answer: str) -> 
     """台帳の版の検査などで待っている段の比較中のカードは、分析中と同じに止めて問う（T44）。「続ける」
     で段の比較中へ戻り、「終える」で終わる。"""
     _put_card(rig, CARD_ID, reasons=(None,))
-    _ledger(rig).unreachable = True
+    _declare(rig, None)
     _waits(rig)
     assert _stop_command(rig) == []
     card = rig.card(CARD_ID)
     assert (card["phase"], card["return_phase"]) == ("C13", "CT")
     issue = rig.world.issue_for("HUMAN_CARD_STOP")
     assert "CT 段の比較中" in issue.body
-    _ledger(rig).unreachable = False
+    _declare(rig, STORE_LOCAL)
     rig.step()
     assert not _spawned(rig, "run-stage")  # 止めている間は起動しない
     rig.world.answer(issue.number, answer)
@@ -1435,13 +1388,6 @@ def test_a_cleanup_failure_is_noticed_and_tried_again(
     assert work.is_dir() and "作業用のフォルダを消せない" in _notices(rig)
     rig.step()
     assert not work.exists() and not _stages(rig)["unclean"]
-
-
-def test_the_work_folder_of_a_running_stage_is_not_mirrored() -> None:
-    base = f"runs/experiments/{EXPERIMENT}/v1/stages"
-    assert not is_result_object(f"{base}/.work-abc/runs/x.parquet")
-    assert is_result_object(f"{base}/stage0/{'a' * 64}.json")
-    assert is_result_object(f"{base}/table/x.json")
 
 
 @pytest.mark.parametrize(

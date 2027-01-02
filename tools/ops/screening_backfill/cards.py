@@ -20,8 +20,7 @@ from odyssey_fx.evaluation.domain.variant import Variant
 from odyssey_fx.strategy.catalog.initial import INITIAL_CATALOG
 from tools.ops.hypothesis_cards.card import CARD_ID_PATTERN, CardFormatError, parse_card
 from tools.ops.hypothesis_cards.generate import experiment_path
-from tools.ops.hypothesis_cards.repo import HYPOTHESES_DIR, ToolFailure
-from tools.ops.research_runner.compute import load_compute
+from tools.ops.hypothesis_cards.repo import HYPOTHESES_DIR
 from tools.ops.research_runner.screening import ARTIFACT_JSON, SCREENING_DIR
 
 __all__ = [
@@ -158,24 +157,8 @@ def read_result(path: Path, experiment: str) -> DecodedScreening | None:
     return found if same and dates == PERIOD_DATES else None
 
 
-def _result_roots(repo: Path) -> tuple[Path, ...]:
-    """版の保存先を持つルートディレクトリ: 手元と、研究の保存先の作業用の写し（設定にあるときだ
-    け）。"""
-    try:
-        aws = load_compute(repo / "configs" / "runner" / "compute.yaml").aws
-    except (ToolFailure, OSError, ValueError):
-        return (repo,)
-    if aws is None or aws.research_bucket is None or aws.workcopy_root is None:
-        return (repo,)
-    return (repo, aws.workcopy_root)
-
-
 def runner_result(repo: Path, experiment: str) -> DecodedScreening | None:
     """Voyager Research Engine が事前スクリーニングを実行したカードの結果（版の保存先。読むだけ）。
     無ければ `None`。"""
     relative = Path("runs/experiments") / experiment / "v1" / SCREENING_DIR / ARTIFACT_JSON
-    for root in _result_roots(repo):
-        found = read_result(root / relative, experiment)
-        if found is not None:
-            return found
-    return None
+    return read_result(repo / relative, experiment)

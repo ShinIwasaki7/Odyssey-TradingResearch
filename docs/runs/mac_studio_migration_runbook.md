@@ -181,6 +181,7 @@ grep -n '^store:' configs/ledger/trial_ledger_store.yaml
 ```
 
 - 1 行目: リポジトリの `configs/runner/compute.yaml` で組み立てた Voyager Research Engine が、D71 第2.2節の表の呼び出しを 1 つずつ動かしても、新しいカードを取り出して 1 歩を続けても、AWS と S3 を 1 回も呼ばないこと。持ち帰ったカードを手元から読むこと。
+  - 【2027-01-02 注記】順 5d の、Voyager Research Engine の AWS の部分を消す PR の後は、D71 第2.2節の表の呼び出しがコードに無いので、1 つずつ動かす部分はテストから除いた。boto3 の接続を偽物に替え、1 歩の間の呼び出しが 0 回であることを見る。命令は変わらない（D71 第7.13節の 214）。
 - 2 行目: リポジトリの設定が `place: mac` だけで、`aws` と `auto` の項目が無いこと。
 - 3 行目: `store: local` と出ること。1 行目のテストは、試行台帳の宣言が手元である形を、テストの中で作って確かめる。本物の宣言が S3 のままだと、試行台帳の読み書きだけは S3 を呼び続ける。
 
@@ -257,6 +258,7 @@ grep -n '^store:' configs/ledger/trial_ledger_store.yaml
 1. PR は 3 本で、D71 第3.11.5節の順に入れる。**順 5b が合格で終わる前に merge しない**（順 1〜5b のツールが main から無くなるため）。(1) の PR #733 は、順 5b が合格で終わるまで、司令塔からは merge を問わない。順 2・順 4・順 5b の合格の記録が main（D71 の付録 D）に入るまでは、人間の予約が有効でも merge しない（D71 の仮決定 163・164）。
    **2027-01-02 の注記**: D71 第3.11.5節の (2) を 3 本に分けたので、PR は全部で 5 本になる（切り替え専用のツール → 研究画面 → Voyager Research Engine → `tools/cloud/` の残り → `src/` の S3 の試行台帳と boto3）。この手順書の「AWS のコードを消す PR 3 本」「3 本とも」は、5 本の全部と読む（D71 の仮決定 189）。
 2. 3 本とも入ったら、作業をするチェックアウトで `git pull` する。
+   **2027-01-02 の注記**: Voyager Research Engine の AWS の部分を消す PR（5 本のうちの 3 本目）は、launchd が実行しているコードを大きく変えるので、この PR だけ、入れる前と後に `status` で確かめる（D71 の仮決定 236）。入れる前: Claude が伝える場所（その PR のコードの checkout）で `uv run python -m tools.ops.research_runner status --repo <ふだんのフォルダ>` を実行し、終了コードが 0 で、「全体」の行に `HUMAN_PAUSE` が出ることを見る。入れた後: ふだんのフォルダで、先に 2 つのログの行数を控える（`wc -l runs/runner/log/launchd.err.log runs/runner/log/launchd.out.log`。ログの行には時刻が無いため）。`git pull` し、10 分ほど待ってから、次の 3 つを見る。進行状況の画面の「最後に動いた時刻」（Voyager Research Engine が状態を保存した時刻）が `git pull` より後である（1 歩が途中で落ちても進むことがあるので、次のログも必ず見る。画面の上の「更新」の時刻は、1 歩が落ちても進むので、見る物にしない）。2 つのログの、控えた行数より後に増えた行に、「ツールの失敗」や例外（`Traceback`）が無い。`uv run python -m tools.ops.research_runner status --repo .` が終了コード 0 で終わり、「全体」の行に `HUMAN_PAUSE` が出る。1 つでも違えば、Claude に伝える。
 3. **7.2 を始める時に残っていたら、待たずに 7.2 へ進む。7.2 から順 8 の終わりまでの間は、この PR も、順 5b の 7 の記録の PR も、merge しない**（写す前の一覧が使えなくなり、2 台のコミットがずれるため）。残りは順 8c で入れる（記録の PR は、順 8b の前に入れる）。
 
 この後は、設定の PR を戻すだけでは S3 を使う形に戻らない（コードを消した PR も戻す。D71 第5.1節）。

@@ -7,10 +7,8 @@
   一巡だけ）。
   `LEDGER_CHECK_FAILED` はカードと全体の両方に足す（D25 §4.6 の注記）。`MERGE_STALLED` は止めた
   PR の種類で決める（D33 の決定 4。カードの PR はカード、実行記録・発想役のカードの PR は全体）。
-  `CLOUD_BUDGET` は「AWS の起動」（AWS の計算機を新しく起こすことだけを止め、ほかは進める。
-  D40 §3.3、H4 (a)・H12 (a)）。理由は全体の並びに入れるが、全体の停止（G1）には数えない。
-  `STAGE_FAILED_TWICE` は「段の起動」（段の比較の段を新しく起動することだけを止める。D45 §22）で、
-  同じく数えない。
+  `STAGE_FAILED_TWICE` は「段の起動」（段の比較の段を新しく起動することだけを止める。D45 §22）。
+  理由は全体の並びに入れるが、全体の停止（G1）には数えない。
 - **回復の型**（D25-16 (a)。決定 188、仮置き 32）: 再試行 1 回の後に停止・待つ・棄却・停止。
 - **問い**（D25 §4.7 の表）: 【何を決めるか】・選択肢（推奨を先頭）・答えの後にすること。
 - **自動で解ける理由**（D25 §4.7 の「自動」）: 答えが無くても毎回の「1 歩」で検査を当てる。
@@ -26,11 +24,8 @@ from typing import Final
 
 __all__ = [
     "BOUNDARY_QUESTION",
-    "HELD_OUTPUT",
-    "HELD_OUTPUT_QUESTION",
     "Action",
     "Option",
-    "REPRO_CONFLICT",
     "REPRO_ENV",
     "Reason",
     "REASONS",
@@ -57,16 +52,12 @@ class Scope(Enum):
     BOTH = "カードと全体"
     #: 止めた PR の種類で決める（`MERGE_STALLED`。D33 の決定 4「PR に合わせる（推奨）」）。
     PR = "PR に合わせる"
-    #: AWS の計算機を新しく起こすことだけを止める（`CLOUD_BUDGET`。D40 §3.3.1、H12 (a) で `place`
-    #: の値に依らない）。理由は全体の並び（`GlobalState.reasons`）に入れたまま、全体の停止の
-    #: 判定（`GlobalState.stop_reasons`）からだけ除く。
-    AWS_LAUNCH = "AWS の起動"
     #: Voyager Research Engine が定型 PR の merge を頼むことだけを止める（`MAIN_CI_FAILED`。
-    #: D33 の決定 18）。「AWS の起動」と同じく、全体の並びに入れたまま、全体の停止の判定からだけ
-    #: 除く。
+    #: D33 の決定 18）。理由は全体の並び（`GlobalState.reasons`）に入れたまま、全体の停止の
+    #: 判定（`GlobalState.stop_reasons`）からだけ除く。
     ROUTINE_MERGE = "定型 PR の merge"
     #: 段の比較の段を新しく起動することだけを止める（`STAGE_FAILED_TWICE`。D45 §22）。止めている間の
-    #: 段は「出せない」にして、カードは分析へ進む。上の 2 つと同じく、全体の停止には数えない。
+    #: 段は「出せない」にして、カードは分析へ進む。上と同じく、全体の停止には数えない。
     STAGE_LAUNCH = "段の起動"
 
 
@@ -104,10 +95,6 @@ class Action(Enum):
     RETRY_MERGE = "確かめ直して merge を頼み直す（時計を 0 から）"
     CLOSE_CARDS_PR = "発想役のカードの PR を閉じて手放す（失敗の数えに足さない）"
     RESUME_WAITING = "その理由を外して起動待ちに戻す（T39 → C3。D38）"
-    REFLECT_HELD = (
-        "残したエージェントの出力を、計画を作り直して反映し直す（エージェントは起動しない）"
-    )
-    TAKE_FIRST_REPRO = "反映を断った 1 回目の再現の結果を採って続ける（計算機は起こさない）"
     RESET_STAGE_FAILURES = "段の失敗の数を 0 に戻し、段の起動を再開する（D45 §22）"
     REDO_REPRO = "元の計算と同じ版のプログラムで、再現をもう一度実行する"
 
@@ -214,40 +201,6 @@ _OTHER_CHANGE_FIRST: Final = Option(
     Action.OTHER_CHANGE,
 )
 
-# --- 保存先の口（D37 §5.3.6、実装 PR 5。人間の決定 2026-12-07）の問い ---------------------------
-#: `VERSION_DIR_CONFLICT` の答えの組の印: エージェントの出力を捨てずに残して止めた（決定 A）。答えに
-#: 「残した出力で反映し直す」を 3 つ目に足す（1・2 の番号は印の無い組と同じ）。
-HELD_OUTPUT: Final = "held_output"
-#: エージェントの出力を残して止めたときの問いの文。
-HELD_OUTPUT_QUESTION: Final = (
-    "エージェントの出力を版のディレクトリの正本に反映する前に、正本が記録した内容から変わっていた"
-    "（エージェントの出力は捨てずに残してある。正本は変えていない。D37 §5.3.3・§5.3.6）。"
-    "止めたまま原因を調べるか"
-)
-_REFLECT_HELD: Final = Option(
-    "残した出力で反映し直す",
-    "原因を調べて正本を直した後に選ぶ。反映の計画を作り直し（いまの正本を記録し直す）、残した"
-    "出力を反映する（エージェントは起動しない。使用量は増えない）。また食い違えば、また止まる",
-    Action.REFLECT_HELD,
-)
-
-# --- 再現の仕事と分析メモの書き込みの競争（D37 §5.3.8、issue #386。人間の決定 2026-12-14）------
-#: `VERSION_DIR_CONFLICT` の答えの組の印: 元の実験の再現の仕事（AWS の外の仕事）の食い違いで
-#: 止めた（D37 §5.3.8 の確認 3。計算・審査・レポートの仕事の食い違いには付けない）。答えに
-#: 「1 回目の再現の結果を採って続ける」を 3 つ目に足す（1・2 の番号は印の無い組と同じ。
-#: 確認 2）。エージェントの出力を残した組（`HELD_OUTPUT`）とは別の組。
-REPRO_CONFLICT: Final = "repro_conflict"
-_TAKE_FIRST_REPRO: Final = Option(
-    # 文は人間に示した文のまま（D37 §5.3.8 の確認 2）。
-    "1 回目の再現の結果を採って続ける（食い違った物の名前を確かめた後に選ぶ。計算機は起こさない）",
-    "1 回目の再現の仕事の記録を確かめ（正常に終わった・時間切れでない・食い違いが版の"
-    "フォルダだけ・終了の値が元の版のロックの拒否でない）、ふつうの再現と同じ読み方で結果を"
-    "記録する（不一致なら再現の不一致、環境の違いなら「再現を走らせられなかった」の止まりに"
-    "なる）。待っている 2 回目の再現は起こさずに終える。確かめに合わないか、コマンドの失敗で"
-    "結果が無ければ当てず、理由をこの issue に書く",
-    Action.TAKE_FIRST_REPRO,
-)
-
 # --- 環境違いの再現のやり直し（D56 §5.5・§6.4） ----------------------------------------------
 #: `REPRO_ENV_MISMATCH` の答えの組の印: 再現のコマンドが環境違いと判定した、答えが 2 つの古い
 #: 止まり（D56 の 1 本目の実装の間に立った物）。Voyager Research Engine が答え 3 を書き足し、
@@ -263,8 +216,8 @@ REPRO_STOPS: Final = frozenset({"REPRO_MISMATCH", "REPRO_ENV_MISMATCH"})
 _REDO_REPRO: Final = Option(
     "元のプログラムで再現をやり直す",
     "元の計算の記録と、価格データなどの入力があるかを名前で確かめてから、止まりを外し、元の計算と"
-    "同じ版のプログラムで再現をもう一度走らせる（出力は新しいフォルダに書き、前の報告は残す。AWS の"
-    "カードは計算機の費用がかかる）。足りない物があれば当てず、理由をこの issue に書く。回数の上限"
+    "同じ版のプログラムで再現をもう一度走らせる（出力は新しいフォルダに書き、前の報告は残す"
+    "）。足りない物があれば当てず、理由をこの issue に書く。回数の上限"
     "は無い。結果が元の計算と違えば、再現の不一致として止まる",
     Action.REDO_REPRO,
 )
@@ -548,6 +501,8 @@ _ROWS: Final = (
         ),
     ),
     Reason(
+        # これと次の 2 つは、AWS の計算機か S3 を使っていた頃の止まり。新しくは立たない。古い状態に
+        # 残っていれば、止めたまま答えを受けられるように表に残す（D71 §7.13）。
         "VERSION_DIR_CONFLICT",
         Scope.CARD,
         Recovery.STOP,
@@ -556,8 +511,7 @@ _ROWS: Final = (
         (_KEEP_INVESTIGATE, _END_CARD),
     ),
     Reason(
-        # Mac のカードの束縛の記録の写し（D37 仮置き 43）の書く側（D37 §5.3.6 の B）。食い違いが
-        # 無くなれば（人間が S3 の物か記録を直せば）次の 1 歩の写しで自動で外れる。
+        # 写しはもう無いので、自動では外れない。人間の答えでだけ外す。
         "BINDING_MIRROR_CONFLICT",
         Scope.GLOBAL,
         Recovery.STOP,
@@ -566,17 +520,16 @@ _ROWS: Final = (
         (
             Option(
                 "止めたまま（推奨）",
-                "人間が S3 の物と手元の記録を見比べて直す"
-                "（食い違いが無くなれば自動で外れて続ける）",
+                "人間が S3 の物と手元の記録を見比べる"
+                "（S3 への写しはもう無いので、自動では外れない）",
                 Action.KEEP,
             ),
             Option(
-                "続ける（直した後）",
-                "この理由を外す。次の 1 歩でもう一度写し、まだ食い違えば新しく止まる",
+                "続ける（確かめた後）",
+                "この理由を外す。S3 への写しはもう無いので、同じ理由では止まらない",
                 Action.RESUME,
             ),
         ),
-        auto=True,
     ),
     Reason(
         "RUN_ARTIFACT_CONFLICT",
@@ -585,32 +538,6 @@ _ROWS: Final = (
         "研究の保存先に同じ run の識別子の完成済みの run の詳細があり、結果のダイジェストが違う"
         "（同じ入力で結果が違う＝決定論の崩れの疑い。保存先の run の詳細は変えていない。D37 §5.6）",
         (_KEEP_INVESTIGATE, _END_CARD),
-    ),
-    Reason(
-        # 範囲は「AWS の起動」（D40 §3.3。問いの形と答えは同じ。H4 (a)・H14 (a)）。問いには、
-        # 起こせずに待っている AWS のカードの一覧を背景の後に足す（D40 の仮置き 7）。
-        "CLOUD_BUDGET",
-        Scope.AWS_LAUNCH,
-        Recovery.STOP,
-        "今月の AWS の費用の数え（使った分 ＋ 実行中の仕事の残りの予約 ＋ 起こす仕事の見込み）が"
-        "上限を超える、または計算機を起こす権限が外されたので、AWS の計算機を新しく起こすこと"
-        "だけを止めた（実行中の仕事は止めていない。Mac のカードの起動・エージェント・発想役は続いて"
-        "いる。取り出しは、設定が place: aws の間は止まり、place: mac なら続き、place: auto なら"
-        "Mac へは続く（AWS へは取り出さない）。D37 §4.6・§5.6、D40 §3.3・§3.1.3）",
-        (
-            Option(
-                "止めたまま（推奨）",
-                "実行中の仕事は最後まで実行される。翌月の 1 日（UTC）に自動で外れる",
-                Action.KEEP,
-            ),
-            Option(
-                "上限を上げた後に続ける（設定の PR の merge の後）",
-                "configs/runner/compute.yaml の上限を上げる PR か、予算の動作の決まりを外した後に"
-                "選ぶ。まだ超えていれば次の起動の前にまた止まる",
-                Action.RESUME,
-            ),
-        ),
-        auto=True,
     ),
     Reason(
         "TOOL_FAILURE",
@@ -859,19 +786,12 @@ def options_for(
     """問いに出す選択肢（推奨を先頭）。
 
     `CONVERSION_STALE` は版 3 なら「別の変更を選ぶ」を出さない（再評価は最大 2 回。決定 103）。
-    `VERSION_DIR_CONFLICT` はエージェントの出力を残して止めた組（`HELD_OUTPUT`）なら 3 つ目に
-    「残した出力で反映し直す」を足す（D37 §5.3.6 の A）。元の実験の再現の仕事の食い違いで止めた組
-    （`REPRO_CONFLICT`）なら 3 つ目に「1 回目の再現の結果を採って続ける」を足す（D37 §5.3.8）。
     再現の止まり（`REPRO_ENV_MISMATCH`・`REPRO_MISMATCH`）は、印 `REPRO_REDO` のある物だけ 3 つ目に
     「元のプログラムで再現をやり直す」を足す（D56 §6.4）。
     `MERGE_STALLED` は答えの組（`variant`）で 3 つ目を決める（D33 の決定 9: 最終検証の台帳・
     実行記録の PR だけなら 2 つ）。組の後ろの印（`:hand`・`:mixed`）は答え 2 の文だけを変える
     （答えの数と動きは変えない。`stall_variant`）。
     """
-    if identifier == "VERSION_DIR_CONFLICT" and variant == HELD_OUTPUT:
-        return (*reason(identifier).options, _REFLECT_HELD)
-    if identifier == "VERSION_DIR_CONFLICT" and variant == REPRO_CONFLICT:
-        return (*reason(identifier).options, _TAKE_FIRST_REPRO)
     if identifier in REPRO_STOPS and variant == REPRO_REDO:
         return (*reason(identifier).options, _REDO_REPRO)
     if identifier == "MERGE_STALLED" and variant is not None:

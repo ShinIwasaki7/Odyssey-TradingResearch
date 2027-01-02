@@ -109,8 +109,7 @@ SYSTEM_PATH: Final = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")
 RUNNER_NAME: Final = "Voyager Research Engine"
 #: 止まりの理由の識別子を画面に出す言葉（D43 §9。`HUMAN_PAUSE` は 2026-12-16 の人間の決定 14、
 #: ほかは決定 16・17）。Voyager Research Engine の理由の表（`tools/ops/research_runner/reasons.py`
-#: の `REASONS`）の識別子を、`CLOUD_BUDGET`（AWS の計算機の起動だけの止まり。画面に出さない。
-#: D71 第7.12節の 183）を除いて全部持ち、言葉は各行の問いの文（D25 §4.7）と「起きたこと」
+#: の `REASONS`）の識別子を全部持ち、言葉は各行の問いの文（D25 §4.7）と「起きたこと」
 #: （D25 §4.6）に合わせて、なぜ止まったかを 1 文で言う（識別子を添えない）。表に無い理由は
 #: 識別子のまま出す（言葉を決めていない理由を推し量って言い換えない）。issue・ログの言葉は変えない
 #: （仮置き 18）。

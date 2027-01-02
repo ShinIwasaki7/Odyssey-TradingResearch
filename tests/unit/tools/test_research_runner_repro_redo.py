@@ -1,5 +1,5 @@
 """環境違いで止まった再現の答え 3「元のプログラムで再現をやり直す」（D56 の 2 本目の実装）を、
-人工の世界で確かめる。本物の run・GitHub・AWS は使わない。値はすべて人工の物。
+人工の世界で確かめる。本物の run・GitHub は使わない。値はすべて人工の物。
 
 - 答え 3 を書き足す止まりと、足さない止まり（D56 §5.5・§6.4）。書き足しより前の「3」は読まない。
 - 答え 3 の後の値（§5.3）と、2 回続けてのやり直し（§5.6・§6.2）。
@@ -10,7 +10,6 @@
 from __future__ import annotations
 
 import shutil
-from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -27,19 +26,14 @@ from tests.fixtures.research_runner import (
     make_rig,
     origin_outcome,
 )
-from tests.unit.tools.test_research_runner_cloud_flow import (
+from tests.unit.tools.test_research_runner_intake_placement import (
     EXPERIMENT_CONFIG,
-    AwsWorld,
-    _aws_card,
-    _done,
-    _launched_jobs,
+    _place_local_data,
 )
-from tests.unit.tools.test_research_runner_intake_placement import _place_local_data
 from tests.unit.tools.test_research_runner_repro_origin import (
     BASE,
     ENV,
     RESULT,
-    _aws,
     _end,
     _option,
     _origin,
@@ -66,10 +60,8 @@ pytestmark = pytest.mark.repo_inputs(
 
 SNAPSHOTS = ("1" * 64, "2" * 64)  # `EXPERIMENT_CONFIG` の人工の識別子
 SWAP = "3" * 64
-RUN = "a" * 64
 V1 = f"runs/experiments/{EXPERIMENT}/v1"
 LABEL = "3. 元のプログラムで再現をやり直す"
-PLACES = ("mac", "aws")
 #: 環境違いの止まりの 3 つの形: 今の形（初めから答え 3 つ）、1 本目の実装の間の形、その前の形
 #: （止まった 5 枚。理由は `REPRO_MISMATCH`）。
 SHAPES = ("now", "pr1", "old")
@@ -77,38 +69,22 @@ SHAPES = ("now", "pr1", "old")
 
 @dataclass
 class Place:
-    """Mac か AWS の、版 1 の再現を待つカード 1 枚の世界（両方のテストで同じ書き方をするため）。"""
+    """版 1 の再現を待つカード 1 枚の世界。"""
 
     rig: Rig
-    aws: AwsWorld | None
 
     def outs(self) -> list[str]:
         """これまでに起動した再現の出力のフォルダ（`BASE` からの相対。起動の順）。"""
-        if self.aws is None:
-            commands = [item["command"] for item in _spawns(self.rig)]
-            root = str(self.rig.world.repo / BASE)
-        else:
-            commands = [
-                [str(part) for part in self.aws.job(job)["argv"]]  # type: ignore[attr-defined]
-                for job in _launched_jobs(self.aws)
-            ]
-            root = f"{{out}}/{BASE}"
+        commands = [item["command"] for item in _spawns(self.rig)]
+        root = str(self.rig.world.repo / BASE)
         return [_option(command, "--out").removeprefix(root) for command in commands]
 
     def end(self, code: int, verdict: str | None) -> None:
         """今実行中の再現を終える（報告はその起動の出力のフォルダに置く）。"""
-        if self.aws is None:
-            _end(self.rig, code, verdict)
-            return
-        if verdict is not None:
-            self.aws.put(f"{BASE}{self.outs()[-1]}/reproduction.json", _report(verdict))
-        _done(self.aws, _launched_jobs(self.aws)[-1], code, timed_out=code == 124)
+        _end(self.rig, code, verdict)
 
     def put(self, name: str, data: bytes = b"{}") -> None:
         """版 1 のフォルダに物を置く。"""
-        if self.aws is not None:
-            self.aws.put(f"{V1}/{name}", data)
-            return
         path = self.rig.paths.version_dir(EXPERIMENT, 1) / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
@@ -117,24 +93,12 @@ class Place:
         """やり直す前の検査（D56 §6.1）が見る物を、名前だけ置く。"""
         self.put(MANIFEST_FILE)
         self.put("search/part.json")
-        if self.aws is None:
-            _place_local_data(
-                self.rig.paths.snapshots, set(SNAPSHOTS), {SWAP}, series=("GBPUSD_1h_bid",)
-            )
-            return
-        for name in SNAPSHOTS:
-            self.aws.put(f"data/snapshots/{name}/manifest.json", b"{}")
-            self.aws.put(f"data/snapshots/{name}/GBPUSD_1h_bid/RESEARCH_HISTORY/a", b"x")
-        for name in ("manifest.json", "table.csv"):
-            self.aws.put(f"data/swap_tables/{SWAP}/{name}", b"x")
-        self.aws.put(f"runs/{RUN}/manifest.json", b"{}")
+        _place_local_data(
+            self.rig.paths.snapshots, set(SNAPSHOTS), {SWAP}, series=("GBPUSD_1h_bid",)
+        )
 
     def drop(self, key: str) -> None:
-        """研究の保存先の物か、手元の物を消す（`key` は両方で同じ相対の名前）。"""
-        if self.aws is not None:
-            for name in [name for name in self.aws.client.objects if name.startswith(key)]:
-                del self.aws.client.objects[name]
-            return
+        """手元の物を消す（`key` はリポジトリからの相対の名前）。"""
         if key.startswith(V1):
             path = self.rig.paths.version_dir(EXPERIMENT, 1) / key.removeprefix(f"{V1}/")
         else:
@@ -162,18 +126,13 @@ class Place:
         return [one.body for one in self.issue.comments if not one.body.strip().isdigit()]
 
 
-def _place(tmp_path: Path, where: str, monkeypatch: pytest.MonkeyPatch) -> Place:
+def _place(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Place:
     """再現が実行されている世界。"""
-    if where == "aws":
-        world = _aws(tmp_path)
-        monkeypatch.setattr(world.rig.evaluation, "run_ids", lambda _: (RUN,))
-        place = Place(world.rig, world)
-    else:
-        rig = make_rig(tmp_path)
-        _wanted(rig)
-        rig.world.put_on_main({experiment_path(EXPERIMENT, 1): EXPERIMENT_CONFIG})
-        rig.step()
-        place = Place(rig, None)
+    rig = make_rig(tmp_path)
+    _wanted(rig)
+    rig.world.put_on_main({experiment_path(EXPERIMENT, 1): EXPERIMENT_CONFIG})
+    rig.step()
+    place = Place(rig)
     assert place.outs() == [""]
     place.inputs()
     return place
@@ -196,11 +155,9 @@ def _reshape(place: Place, shape: str, *, code: int = 6) -> None:
     _set_card(place.rig, reasons=reasons, repro="MISMATCH")
 
 
-def _stopped(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str, shape: str = "now"
-) -> Place:
+def _stopped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shape: str = "now") -> Place:
     """再現が環境違いで止まった世界。"""
-    place = _place(tmp_path, where, monkeypatch)
+    place = _place(tmp_path, monkeypatch)
     place.end(6, ENV)
     place.rig.step()
     assert _reasons(place.rig) == ["REPRO_ENV_MISMATCH"]
@@ -218,11 +175,10 @@ def _variant(place: Place) -> str | None:
 
 
 @pytest.mark.parametrize("shape", SHAPES)
-@pytest.mark.parametrize("where", PLACES)
 def test_the_reproduction_is_redone_twice_in_new_folders(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str, shape: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shape: str
 ) -> None:
-    place = _stopped(tmp_path, monkeypatch, where, shape)
+    place = _stopped(tmp_path, monkeypatch, shape)
     rig = place.rig
     rig.step()  # 前の形には、この 1 歩で答え 3 が書き足される
     # 前の回の数え・待ち・記録が残っている形（答え 3 が消す。待ちが残れば起動しない）。
@@ -254,11 +210,10 @@ def test_the_reproduction_is_redone_twice_in_new_folders(
     assert len(place.outs()) == 3
 
 
-@pytest.mark.parametrize("where", PLACES)
 def test_a_redone_reproduction_runs_the_origin_program(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    place = _stopped(tmp_path, monkeypatch, where, "old")
+    place = _stopped(tmp_path, monkeypatch, "old")
     origin = place.rig.world.main
     place.put(OUTCOME_FILE, origin_outcome(origin))
     place.rig.world.put_on_main({"src/odyssey_fx/new.py": b"x"})
@@ -266,18 +221,14 @@ def test_a_redone_reproduction_runs_the_origin_program(
     place.answer("3")
     place.rig.step()
     assert len(place.outs()) == 2 and place.rig.world.main != origin
-    if place.aws is None:
-        assert set(place.rig.world.repro_trees.values()) == {origin}
-    else:
-        assert place.aws.job(_launched_jobs(place.aws)[-1])["commit"] == origin
+    assert set(place.rig.world.repro_trees.values()) == {origin}
 
 
-@pytest.mark.parametrize("where", PLACES)
 def test_a_real_mismatch_after_the_redo_offers_no_more_redo(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """決定 4: 計算をして結果が違えば、そこで終わる（一致するまで実行し直す道にならない）。"""
-    place = _stopped(tmp_path, monkeypatch, where)
+    place = _stopped(tmp_path, monkeypatch)
     place.answer("3")
     place.rig.step()
     place.end(6, RESULT)
@@ -290,11 +241,10 @@ def test_a_real_mismatch_after_the_redo_offers_no_more_redo(
     assert place.written() == [] and len(place.outs()) == 2
 
 
-@pytest.mark.parametrize("where", PLACES)
 def test_the_redo_gets_its_own_single_automatic_retry(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    place = _stopped(tmp_path, monkeypatch, where)
+    place = _stopped(tmp_path, monkeypatch)
     _set_card(place.rig, retries={**place.card["retries"], "reproduce_lost": 1})
     place.answer("3")
     place.rig.step()
@@ -313,7 +263,7 @@ def test_a_redo_while_the_next_version_runs_keeps_the_run(
 ) -> None:
     """次の版の計算中（C4）に答えても、計算を止めずに再現だけをやり直す。"""
     monkeypatch.setattr(Runner, "_c4_running", lambda *_: None)
-    place = _stopped(tmp_path, monkeypatch, "mac")
+    place = _stopped(tmp_path, monkeypatch)
     run = {"version": 2, "slots": 1, "limit_seconds": 10**9}
     _set_card(place.rig, phase="C4", run=run, return_phase=None)
     place.answer("3")
@@ -326,11 +276,10 @@ def test_a_redo_while_the_next_version_runs_keeps_the_run(
 
 
 @pytest.mark.parametrize("shape", ["pr1", "old"])
-@pytest.mark.parametrize("where", PLACES)
 def test_an_older_environment_stop_is_told_the_third_answer_once(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str, shape: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shape: str
 ) -> None:
-    place = _stopped(tmp_path, monkeypatch, where, shape)
+    place = _stopped(tmp_path, monkeypatch, shape)
     before = place.card
     place.answer("3")  # 書き足しより前の「3」は読まない
     for _ in range(3):
@@ -347,11 +296,10 @@ def test_an_older_environment_stop_is_told_the_third_answer_once(
     assert place.outs() == ["", "/redo-1"]
 
 
-@pytest.mark.parametrize("where", PLACES)
 def test_ending_the_card_written_before_the_addition_is_still_read(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    place = _stopped(tmp_path, monkeypatch, where, "old")
+    place = _stopped(tmp_path, monkeypatch, "old")
     place.answer("2")
     for _ in range(4):
         place.rig.step()
@@ -359,7 +307,6 @@ def test_ending_the_card_written_before_the_addition_is_still_read(
     assert (card["ending"] or card["outcome"]) and len(place.outs()) == 1
 
 
-@pytest.mark.parametrize("where", PLACES)
 @pytest.mark.parametrize(
     ("code", "verdict", "detail"),
     [
@@ -375,12 +322,11 @@ def test_ending_the_card_written_before_the_addition_is_still_read(
 def test_a_stop_that_is_not_an_environment_mismatch_is_not_told(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    where: str,
     code: int,
     verdict: str | None,
     detail: str | None,
 ) -> None:
-    place = _place(tmp_path, where, monkeypatch)
+    place = _place(tmp_path, monkeypatch)
     place.end(code, verdict)
     place.rig.step()
     assert _reasons(place.rig) == ["REPRO_MISMATCH"]
@@ -392,54 +338,27 @@ def test_a_stop_that_is_not_an_environment_mismatch_is_not_told(
     assert place.written() == [] and _variant(place) is None and len(place.outs()) == 1
 
 
-@pytest.mark.parametrize("where", PLACES)
 def test_a_mismatch_already_read_the_new_way_is_not_read_again(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """判定を読んで不一致とした今の形の止まりは、後から報告が変わっても見直さない（仮置き 15）。"""
-    place = _place(tmp_path, where, monkeypatch)
+    place = _place(tmp_path, monkeypatch)
     place.end(6, RESULT)
     place.rig.step()
-    if place.aws is not None:
-        place.aws.client.objects.pop(f"{BASE}/reproduction.json")
-        place.aws.put(f"{BASE}/reproduction.json", _report(ENV))
-    else:
-        (place.rig.world.repo / BASE / "reproduction.json").write_bytes(_report(ENV))
+    (place.rig.world.repo / BASE / "reproduction.json").write_bytes(_report(ENV))
     for _ in range(2):
         place.rig.step()
     assert place.written() == [] and _variant(place) is None
 
 
-@pytest.mark.parametrize("shape", ["now", "old"])
-def test_a_timed_out_reproduction_is_not_told_even_with_an_environment_report(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shape: str
-) -> None:
-    """決定 10: 時間の上限で消した仕事は、報告が残っていても不一致のまま。"""
-    place = _place(tmp_path, "aws", monkeypatch)
-    place.end(124, ENV)
-    place.rig.step()
-    assert _reasons(place.rig) == ["REPRO_MISMATCH"]
-    _reshape(place, shape, code=124)
-    for _ in range(3):
-        place.rig.step()
-    assert place.written() == [] and _variant(place) is None
-
-
-@pytest.mark.parametrize("where", PLACES)
 def test_a_failed_check_before_the_launch_is_never_told(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """起動の前の検査に落ちた止まりには足さない（やり直しても直らない。決定 8）。"""
-    checks = {"repro_wanted": True}
-    if where == "aws":
-        world = _aws_card(tmp_path, "C7", checks=checks, repro=None)
-        world.put(f"{V1}/{OUTCOME_FILE}", origin_outcome(world.rig.world.main, git_dirty=True))
-        place = Place(world.rig, world)
-    else:
-        rig = make_rig(tmp_path)
-        _wanted(rig)
-        _origin(rig, origin_outcome(rig.world.main, git_dirty=True))
-        place = Place(rig, None)
+    rig = make_rig(tmp_path)
+    _wanted(rig)
+    _origin(rig, origin_outcome(rig.world.main, git_dirty=True))
+    place = Place(rig)
     place.rig.step()
     assert _reasons(place.rig) == ["REPRO_ENV_MISMATCH"]
     place.answer("3")
@@ -449,12 +368,11 @@ def test_a_failed_check_before_the_launch_is_never_told(
     assert "\n3. " not in place.issue.body
 
 
-@pytest.mark.parametrize("where", PLACES)
 def test_the_report_of_an_earlier_attempt_does_not_add_the_answer(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """前の回（`v1/`）の報告が環境違いでも、今の回（`redo-1/`）に判定が無ければ足さない。"""
-    place = _stopped(tmp_path, monkeypatch, where)
+    place = _stopped(tmp_path, monkeypatch)
     place.answer("3")
     place.rig.step()
     place.end(6, None)
@@ -468,7 +386,7 @@ def test_the_report_of_an_earlier_attempt_does_not_add_the_answer(
 
 # --- 当てる前の検査（§6.1。テスト 6） -----
 
-#: 欠けた物（消す名前）と、理由の文に出る言葉。`runs/` は AWS だけが要る。
+#: 欠けた物（消す名前）と、理由の文に出る言葉。
 MISSING = {
     "manifest": (f"{V1}/{MANIFEST_FILE}", MANIFEST_FILE),
     "outcome": (f"{V1}/{OUTCOME_FILE}", OUTCOME_FILE),
@@ -476,22 +394,15 @@ MISSING = {
     "snapshot": (f"data/snapshots/{SNAPSHOTS[1]}/manifest.json", SNAPSHOTS[1]),
     "history": (f"data/snapshots/{SNAPSHOTS[0]}/GBPUSD_1h_bid", SNAPSHOTS[0]),
     "swap": (f"data/swap_tables/{SWAP}/table.csv", SWAP),
-    "run": (f"runs/{RUN}", RUN),
 }
 
 
 @pytest.mark.parametrize("missing", MISSING)
-@pytest.mark.parametrize("where", PLACES)
 def test_the_redo_is_not_applied_when_something_is_missing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str, missing: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, missing: str
 ) -> None:
-    place = _stopped(tmp_path, monkeypatch, where)
+    place = _stopped(tmp_path, monkeypatch)
     key, said = MISSING[missing]
-    if missing == "run" and where == "mac":
-        place.answer("3")  # 手元の再現は計算の詳細を読まないので、無くても当てる
-        place.rig.step()
-        assert not (place.rig.world.repo / "runs" / RUN).exists() and len(place.outs()) == 2
-        return
     place.drop(key)
     before = place.card
     place.answer("3")
@@ -511,11 +422,10 @@ def test_the_redo_is_not_applied_when_something_is_missing(
     assert place.outs() == ["", "/redo-1"]
 
 
-@pytest.mark.parametrize("where", PLACES)
 def test_the_redo_applies_the_launch_checks_first(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    place = _stopped(tmp_path, monkeypatch, where)
+    place = _stopped(tmp_path, monkeypatch)
     place.put(OUTCOME_FILE, origin_outcome(place.rig.world.main, git_dirty=True))
     place.answer("3")
     place.rig.step()
@@ -524,27 +434,6 @@ def test_the_redo_applies_the_launch_checks_first(
     place.answer("3")
     place.rig.step()
     assert "確かめられない" in place.written()[1] and len(place.outs()) == 1
-
-
-def test_the_redo_is_not_applied_while_the_store_is_unreachable(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from tools.ops.research_runner.store import S3Store, StoreUnavailable
-
-    place = _stopped(tmp_path, monkeypatch, "aws")
-    original = S3Store.list
-
-    def listed(self: S3Store, prefix: str) -> Any:
-        if prefix.startswith("data/snapshots"):
-            raise StoreUnavailable("偽物: 届かない")
-        return original(self, prefix)
-
-    place.answer("3")
-    with monkeypatch.context() as patch:
-        patch.setattr(S3Store, "list", listed)
-        place.rig.step()
-    assert "確かめられない" in place.written()[0] and len(place.outs()) == 1
-    assert _reasons(place.rig) == ["REPRO_ENV_MISMATCH"]
 
 
 # --- 書く順番ごとの穴（書けない・途中で落ちる・2 回当てる・「終える」と重なる） -----
@@ -559,7 +448,7 @@ def _refuse(*_: Any, **__: Any) -> Any:
 def test_the_addition_waits_until_it_can_be_written(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shape: str, method: str
 ) -> None:
-    place = _stopped(tmp_path, monkeypatch, "mac", shape)
+    place = _stopped(tmp_path, monkeypatch, shape)
     before = _variant(place)
     place.answer("3")
     with monkeypatch.context() as patch:
@@ -583,7 +472,7 @@ def test_an_addition_whose_mark_was_not_saved_is_not_written_twice(
 ) -> None:
     """issue には書けたのに、印を保存できなかった（Voyager Research Engine が止まった・返事が
     届かなかった）。"""
-    place = _stopped(tmp_path, monkeypatch, "mac", shape)
+    place = _stopped(tmp_path, monkeypatch, shape)
     place.answer("3")
     original = FakeGitHub.comment
     if how == "killed":
@@ -687,7 +576,7 @@ def test_an_answer_right_after_an_unconfirmed_addition_is_not_lost(
 ) -> None:
     """書き足しが届いたかを Voyager Research Engine が知らない間に書かれた「3」も、印が付いた 1 歩で
     当たる。"""
-    place = _stopped(tmp_path, monkeypatch, "mac", shape)
+    place = _stopped(tmp_path, monkeypatch, shape)
     issue = place.issue
     place.answer("3")  # 書き足しより前の「3」
     _add_then_answer(place, monkeypatch, how, bodies)
@@ -706,7 +595,7 @@ def test_only_the_earlier_answer_never_starts_after_an_unconfirmed_addition(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str, bodies: tuple[str, ...]
 ) -> None:
     """書き足しより前の「3」しか無ければ、何度やり直しても起動しない。"""
-    place = _stopped(tmp_path, monkeypatch, "mac", "pr1")
+    place = _stopped(tmp_path, monkeypatch, "pr1")
     place.answer("3")
     _add_then_answer(place, monkeypatch, how, bodies)
     for _ in range(4):
@@ -720,7 +609,7 @@ def test_only_the_earlier_answer_never_starts_after_an_unconfirmed_addition(
 def test_ending_the_card_right_after_an_unconfirmed_addition_is_not_lost(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str, bodies: tuple[str, ...]
 ) -> None:
-    place = _stopped(tmp_path, monkeypatch, "mac", "pr1")
+    place = _stopped(tmp_path, monkeypatch, "pr1")
     _add_then_answer(place, monkeypatch, how, bodies)
     for _ in range(4):
         place.rig.step()
@@ -732,7 +621,7 @@ def test_a_consumed_answer_is_not_applied_again_when_the_mark_is_set(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """印が付いた 1 歩で読み戻すのは「3」がある時だけ。もう当てた「1」は当て直さない。"""
-    place = _stopped(tmp_path, monkeypatch, "mac", "pr1")
+    place = _stopped(tmp_path, monkeypatch, "pr1")
     applied: list[object] = []
     original = Runner._apply_card
 
@@ -751,7 +640,7 @@ def test_a_refusal_whose_reply_is_lost_is_not_written_twice(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """当てなかった理由は書けたのに返事が届かない: 重ねて書かず、次の「3」にはまた 1 回書く。"""
-    place = _stopped(tmp_path, monkeypatch, "mac")
+    place = _stopped(tmp_path, monkeypatch)
     place.drop(f"{V1}/search")
     original = FakeGitHub.comment
 
@@ -773,7 +662,7 @@ def test_a_refusal_that_cannot_be_written_is_checked_again(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """当てない理由を書けなければ、答えを読んでいないことに戻す（答えが黙って消えない）。"""
-    place = _stopped(tmp_path, monkeypatch, "mac")
+    place = _stopped(tmp_path, monkeypatch)
     place.drop(f"{V1}/search")
     place.answer("3")
     with monkeypatch.context() as patch:
@@ -787,11 +676,10 @@ def test_a_refusal_that_cannot_be_written_is_checked_again(
 
 
 @pytest.mark.parametrize("shape", SHAPES)
-@pytest.mark.parametrize("where", PLACES)
 def test_an_issue_that_cannot_be_closed_changes_nothing(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str, shape: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shape: str
 ) -> None:
-    place = _stopped(tmp_path, monkeypatch, where, shape)
+    place = _stopped(tmp_path, monkeypatch, shape)
     place.rig.step()
     before = place.card
     place.answer("3")
@@ -808,11 +696,10 @@ def test_an_issue_that_cannot_be_closed_changes_nothing(
     assert place.outs() == ["", "/redo-1"] and _reasons(place.rig) == []
 
 
-@pytest.mark.parametrize("where", PLACES)
 def test_a_crash_between_closing_and_saving_redoes_once(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    place = _stopped(tmp_path, monkeypatch, where)
+    place = _stopped(tmp_path, monkeypatch)
     place.answer("3")
     original = FakeGitHub.close_issue
     with _kill(monkeypatch) as kill:
@@ -830,12 +717,11 @@ def test_a_crash_between_closing_and_saving_redoes_once(
     assert _reasons(place.rig) == [] and place.outs() == ["", "/redo-1"]
 
 
-@pytest.mark.parametrize("where", PLACES)
 def test_a_step_that_fails_after_the_answer_keeps_the_reservation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """答えを当てた後で同じ 1 歩が落ちても、閉じた issue の止まりが残らず、1 回だけ起動する。"""
-    place = _stopped(tmp_path, monkeypatch, where)
+    place = _stopped(tmp_path, monkeypatch)
     place.answer("3")
     with _kill(monkeypatch) as kill:
         monkeypatch.setattr(Runner, "_auto_checks", lambda *_: kill())
@@ -850,11 +736,10 @@ def test_a_step_that_fails_after_the_answer_keeps_the_reservation(
 
 
 @pytest.mark.parametrize("bodies", [("3", "3"), ("1", "3"), ("3", "1"), ("3", "3", "3")])
-@pytest.mark.parametrize("where", PLACES)
 def test_repeated_answers_start_one_reproduction(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str, bodies: tuple[str, ...]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bodies: tuple[str, ...]
 ) -> None:
-    place = _stopped(tmp_path, monkeypatch, where)
+    place = _stopped(tmp_path, monkeypatch)
     for body in bodies:
         place.answer(body)
     for _ in range(4):
@@ -869,7 +754,7 @@ def test_ending_the_card_in_the_same_step_wins_over_the_redo(
 ) -> None:
     """別の止まりへの「このカードを終える」と重なったら、どちらの順でも再現を起動しない。"""
     monkeypatch.setattr(Runner, "_c4_running", lambda *_: None)
-    place = _stopped(tmp_path, monkeypatch, "mac")
+    place = _stopped(tmp_path, monkeypatch)
     _stop(place.rig, "WORKER_FAILED")
     reasons = StateStore(place.rig.paths.state_dir).load_card(CARD_ID).reasons
     order = sorted(reasons, key=lambda one: one.reason.startswith("REPRO_") is (first == "end"))
@@ -889,7 +774,7 @@ def test_ending_the_card_in_the_same_step_wins_over_the_redo(
 def test_another_open_stop_holds_the_redo_until_it_is_answered(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    place = _stopped(tmp_path, monkeypatch, "mac")
+    place = _stopped(tmp_path, monkeypatch)
     _stop(place.rig, "WORKER_FAILED")
     place.answer("3")
     for _ in range(2):
@@ -902,7 +787,7 @@ def test_another_open_stop_holds_the_redo_until_it_is_answered(
 def test_the_third_answer_is_kept_when_the_issue_is_gone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    place = _stopped(tmp_path, monkeypatch, "mac", "old")
+    place = _stopped(tmp_path, monkeypatch, "old")
     place.answer("3")
     place.rig.step()
     place.rig.world.delete_issue(place.issue.number)
@@ -911,59 +796,6 @@ def test_the_third_answer_is_kept_when_the_issue_is_gone(
     place.answer("3")
     place.rig.step()
     assert place.outs() == ["", "/redo-1"]
-
-
-def test_the_first_result_addition_is_not_written_twice(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """D37 の「1 回目の再現の結果を採って続ける」の書き足しも、同じ形で二重に書かない。"""
-    from tests.unit.tools.test_research_runner_repro_conflict import (
-        _conflict_stop,
-        _runner_comments,
-        _strip_mark,
-    )
-
-    world = _conflict_stop(tmp_path)
-    _strip_mark(world)
-    original: Callable[..., None] = FakeGitHub.comment
-
-    def lost(self: FakeGitHub, number: int, body: str) -> None:
-        original(self, number, body)
-        raise ToolFailure("偽物: 返事が無い")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(FakeGitHub, "comment", lost)
-        world.rig.step()
-    world.rig.step()
-    assert len(_runner_comments(world)) == 1
-    reason = world.rig.card(CARD_ID)["reasons"][0]
-    assert reason["variant"] is not None
-
-
-def test_the_first_result_answer_right_after_an_unconfirmed_addition_is_not_lost(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """D37 の「1 回目の再現の結果を採って続ける」の書き足しも、直後の「3」を失わない。"""
-    from tests.unit.tools.test_research_runner_repro_conflict import (
-        _answer,
-        _conflict_stop,
-        _strip_mark,
-    )
-
-    world = _conflict_stop(tmp_path)
-    _strip_mark(world)
-    original: Callable[..., None] = FakeGitHub.comment
-
-    def lost(self: FakeGitHub, number: int, body: str) -> None:
-        original(self, number, body)
-        _answer(world, "3")
-        raise ToolFailure("偽物: 返事が無い")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(FakeGitHub, "comment", lost)
-        world.rig.step()
-    world.rig.step()
-    assert world.rig.card(CARD_ID)["repro"] == "MATCH" and world.reasons() == []
 
 
 # --- 書き足しと答えの順序（どの「3」を読むか。どの答えも 1 回だけ当てる） -----
@@ -976,7 +808,7 @@ MOMENTS = (0, 1, 2, 3)
 #: （`reply` ほか）は、前からあった「3」と区別できないので、すき間の「3」も読まない。
 READ_FROM = {"ok": 1, "reply": 2}
 #: 1 つだけ書く組の全部と、「3」がもう 1 つの答えと並ぶ組の代表（書き足しをまたぐ組と、後に並ぶ
-#: 組）。2 つ書く組の全部（160 組 × 届き方 2 × 当たるか断られるか。D37 の書き足しも）は手元で合格を
+#: 組）。2 つ書く組の全部（160 組 × 届き方 2 × 当たるか断られるか）は手元で合格を
 #: 見た。時間が長いので、分かれ目が同じ組は残していない。
 SINGLES: list[tuple[tuple[int, str], ...]] = [
     ((moment, body),) for moment in MOMENTS for body in ("1", "2", "3", "9")
@@ -1090,7 +922,7 @@ def test_a_three_written_while_the_addition_is_being_posted_is_read(
     2026-12-24「A（前の決定のまま（数秒の間の「3」は読む））」（D56 §0.10・付録 H）。
     不具合ではない。
     """
-    place = _stopped(tmp_path, monkeypatch, "mac", "pr1")
+    place = _stopped(tmp_path, monkeypatch, "pr1")
     issue = place.issue
     _write_around(place.rig, monkeypatch, issue.number, ((1, "3"),), "ok")
     bodies = [one.body for one in issue.comments]
@@ -1107,7 +939,7 @@ def test_each_answer_around_the_addition_is_applied_once(
     refused: bool,
 ) -> None:
     """当てない理由が出る組（`refused`）では、「3」の後も止まりが残り、続きの答えも読む。"""
-    place = _stopped(tmp_path, monkeypatch, "mac", "pr1")
+    place = _stopped(tmp_path, monkeypatch, "pr1")
     if refused:
         place.drop(f"{V1}/search")
     issue, applied = place.issue, _applied(monkeypatch)
@@ -1124,35 +956,11 @@ def test_each_answer_around_the_addition_is_applied_once(
     assert (refusals > 0) is ("3" in numbers and refused) and refusals <= numbers.count("3")
 
 
-@pytest.mark.parametrize("delivery", READ_FROM)
-@pytest.mark.parametrize("writings", SINGLES + PAIRS)
-def test_the_first_result_addition_follows_the_same_order(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    writings: tuple[tuple[int, str], ...],
-    delivery: str,
-) -> None:
-    """D37 の「1 回目の再現の結果を採って続ける」の書き足しも、同じ順序で読む。"""
-    from tests.unit.tools.test_research_runner_repro_conflict import _conflict_stop, _strip_mark
-
-    world = _conflict_stop(tmp_path)
-    _strip_mark(world)
-    issue, applied = world.rig.world.issue_for("VERSION_DIR_CONFLICT"), _applied(monkeypatch)
-    _write_around(world.rig, monkeypatch, issue.number, writings, delivery)
-    for _ in range(3):
-        world.rig.step()
-    numbers = _check_order(
-        issue, applied, Action.TAKE_FIRST_REPRO, writings, delivery, third_moves=True
-    )
-    assert (world.rig.card(CARD_ID)["repro"] == "MATCH") is ("3" in numbers)
-    assert sum(not one.body.isdigit() for one in issue.comments) == 1
-
-
 def test_the_addition_is_recognised_after_a_line_ending_change(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """GitHub が改行を書き換えて返しても、既にある書き足しと読む。"""
-    place = _stopped(tmp_path, monkeypatch, "mac", "pr1")
+    place = _stopped(tmp_path, monkeypatch, "pr1")
     place.rig.step()
     issue = place.issue
     issue.comments = [
@@ -1172,7 +980,7 @@ def test_the_same_text_by_someone_else_is_not_the_addition(
     """持ち主でない書き手（`None` は印の無い行）の同じ文があっても、
     Voyager Research Engine は自分で
     書き足す。"""
-    place = _stopped(tmp_path, monkeypatch, "mac", "pr1")
+    place = _stopped(tmp_path, monkeypatch, "pr1")
     place.rig.step()
     issue = place.issue
     issue.comments = [replace(one, association=mark) for one in issue.comments]
@@ -1188,7 +996,7 @@ def test_the_third_answer_is_read_after_the_marked_comment_was_deleted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """書き足しの後の「3」は、読んだ印のコメントが消えていても、答えとして読む。"""
-    place = _stopped(tmp_path, monkeypatch, "mac", "pr1")
+    place = _stopped(tmp_path, monkeypatch, "pr1")
     place.rig.step()
     issue = place.issue
     place.answer("3")

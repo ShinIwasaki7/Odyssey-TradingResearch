@@ -10,12 +10,12 @@
 4. 失敗と止まり（1 回目は次の取り出しの番で 1 回だけやり直し、2 回目は問う。カードは止めない。
    全体の失敗の連続の数えに入れない）。見積りの 2 倍を超えたら中断として数える。事前登録の PR が
    検査に 2 回落ちたら失敗として数え、PR を閉じる。
-5. 場所はカードと同じ自動（AWS を優先し、月の予算の枠が足りなければ Mac）。予算の数えに入る。
+5. 場所はカードと同じ（`mac`）。
 6. 枠を渡す順は、事前スクリーニング（D46。いまは空）→ 起動待ちのカード → 基準。
 7. Voyager Research Engine の定型 PR（基準の事前登録・実行記録）は CI の段の検査 1〜8 を本物の
    まま通る。
 
-本物の run・GitHub・AWS は使わない（`tests.fixtures.research_runner` の人工の世界）。成績の数値・
+本物の run・GitHub は使わない（`tests.fixtures.research_runner` の人工の世界）。成績の数値・
 判定の値は扱わない（台帳の行・記録はすべて人工）。
 """
 
@@ -42,16 +42,9 @@ from tests.fixtures.evaluation.trial_ledger import (
 )
 from tests.fixtures.hypothesis_cards import REPO_ROOT, card_bytes, card_data, workspace
 from tests.fixtures.research_runner import Rig, make_rig
-from tests.unit.tools.test_research_runner_cloud_flow import FakeMachines
-from tests.unit.tools.test_research_runner_intake_placement import (
-    _auto_yaml,
-    _row_world,
-    _spend_a_lot,
-)
 from tools.ops.baselines import prereg
 from tools.ops.hypothesis_cards.repo import DictView, DirView, OverlayView
 from tools.ops.research_runner.baseline_state import BaselineStore
-from tools.ops.research_runner.cloud import JobStore, job_id_for, month_of, month_spend
 from tools.ops.research_runner.compute import PlaceStore
 from tools.ops.research_runner.runner import Runner, _Context
 from tools.ops.research_runner.state import CardState, GlobalState, StateStore
@@ -528,54 +521,16 @@ def test_a_prereg_pr_failing_its_checks_twice_is_closed_and_counted(rig: Rig) ->
     assert len([item for item in rig.world.routine() if item.branch == pr.branch]) == 2
 
 
-# --- 5. 場所の自動と予算の数え -------------------------------------------------------------------
+# --- 5. 場所 -----------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(("spend", "place"), [(False, "aws"), (True, "mac")])
-def test_the_baseline_goes_where_a_card_would_go(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spend: bool, place: str
-) -> None:
-    """カードと同じ自動の振り分け（AWS を先に。月の予算の枠が足りなければ Mac。人間の決定
-    2026-12-17）。場所の記録の監査の項目もカードと同じ形。"""
-    world, step = _row_world(tmp_path, monkeypatch, _auto_yaml())
-    rig = world.rig
-    rig.world.put_on_main({DEFINITION: DEFINITION_BYTES})
-    if spend:
-        _spend_a_lot(rig)
-    step()
+def test_the_baseline_goes_where_a_card_goes(rig: Rig) -> None:
+    """場所はカードと同じ `mac`（人間の決定 2026-12-17、D71 §3.1）。場所の記録の形も同じ。"""
+    rig.step()
     experiment = _baseline_id(rig)
     record = PlaceStore(rig.paths.cloud_dir).record(experiment)
-    assert record is not None
-    assert record["place"] == place
-    assert record["rule"] == "aws_first"
-    assert _record(rig, experiment)["place"] == place
-    assert "mirror_results" not in record  # 結果の写しの印は付けない（仮置き A2-Q7）
-
-
-def test_an_aws_baseline_is_counted_in_the_monthly_budget(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    world, step = _row_world(tmp_path, monkeypatch, _auto_yaml())
-    rig = world.rig
-    rig.world.put_on_main({DEFINITION: DEFINITION_BYTES})
-    experiment = _baseline_id(rig)
-    machines: FakeMachines = world.machines
-    for _ in range(6):
-        step()
-        if machines.launched:
-            break
-    assert [request.job_id for request in machines.launched] == [
-        job_id_for(experiment, "run", 1, 1)
-    ]
-    jobs = JobStore(rig.paths.cloud_dir).all()
-    assert [record.card_id for record in jobs] == [experiment]
-    spend = month_spend(
-        jobs,
-        month=month_of(rig.clock.now()),
-        now=rig.clock.now(),
-        prices=world.rig.cloud.settings.prices,  # type: ignore[union-attr]
-    )
-    assert spend.reserved > 0  # 起こした基準の仕事の枠の見込みが今月の数えに入る
+    assert record is not None and set(record) == {"card_id", "place", "fixed_at"}
+    assert record["place"] == _record(rig, experiment)["place"] == "mac"
 
 
 # --- 6. 枠を渡す順 -----------------------------------------------------------------------------

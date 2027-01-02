@@ -81,8 +81,6 @@ def test_every_designed_reason_has_a_question_with_the_recommendation_first() ->
     assert REASONS["LEDGER_CHECK_FAILED"].scope is Scope.BOTH
     assert REASONS["HUMAN_PAUSE"].scope is Scope.GLOBAL
     assert REASONS["RUN_FAILED"].scope is Scope.CARD
-    # 予算の止まりは「AWS の起動」だけを止める（D40 §3.3、実装 PR 2 で「全体」から変えた）。
-    assert REASONS["CLOUD_BUDGET"].scope is Scope.AWS_LAUNCH
     # 段の失敗の止まりは「段の起動」だけを止める（D45 §22）。
     assert REASONS["STAGE_FAILED_TWICE"].scope is Scope.STAGE_LAUNCH
     assert {row.scope for row in REASONS.values()} == set(Scope)
@@ -225,6 +223,13 @@ def test_moving_an_attempt_keeps_the_files(tmp_path: Path) -> None:
     assert (tmp_path / "experiment_manifest.json").is_file()  # experiment run の記録は動かさない
     with pytest.raises(FileExistsError):
         move_attempt(tmp_path, 1)
+
+
+def test_a_linked_run_file_is_read(tmp_path: Path) -> None:
+    """包みのファイルは、リンクの先のファイルも読む。"""
+    (tmp_path / "real.txt").write_text("3\n", encoding="utf-8")
+    (tmp_path / "exit_code.txt").symlink_to(tmp_path / "real.txt")
+    assert read_run(tmp_path).exit_code == 3
 
 
 def test_the_step_lock_is_exclusive_and_stale_locks_are_cleared(tmp_path: Path) -> None:

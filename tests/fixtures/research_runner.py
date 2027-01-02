@@ -51,7 +51,6 @@ from tools.ops.research_runner.adapters import (
     checks_from_rollup,
     required_checks_from_rollup,
 )
-from tools.ops.research_runner.cloud import LedgerSource
 from tools.ops.research_runner.compute import COMPUTE_PATH
 from tools.ops.research_runner.github_rows import (
     own_pulls,
@@ -82,12 +81,11 @@ from tools.ops.research_runner.ports import (
     WorkerUnavailable,
     WrapperContract,
 )
-from tools.ops.research_runner.repro import MANIFEST_FILE, OUTCOME_FILE, REPRO_JOB_FLOOR
-from tools.ops.research_runner.runner import CloudPorts, Paths, Ports, Runner
+from tools.ops.research_runner.repro import MANIFEST_FILE, OUTCOME_FILE
+from tools.ops.research_runner.runner import Paths, Ports, Runner
 from tools.ops.research_runner.screening import SCREENING_CONFIG_PATH
 from tools.ops.research_runner.stage_runs import LEDGER_SWITCHES
 from tools.ops.research_runner.state import CardState, GlobalState, StateStore, format_time
-from tools.ops.research_runner.store import VersionStores
 from tools.ops.runner_ci.cli import run_checks
 from tools.ops.runner_ci.model import Change, ChangeStatus, CheckInput, PullRequest, Status
 from tools.ops.runner_ci.regen import REGENERATOR
@@ -239,7 +237,7 @@ def _put_fake_spread_table(workspace_root: Path, tables: Path) -> str:
 
     本物の表の版は使わない（版の記録は値から作った識別子を持つので、架空の中身では本物の識別子に
     合わせられない）。origin/main に見えるのは版の記録（`manifest.json`）だけ。値のファイルは
-    本物と同じく版管理の外なので、AWS か Mac にある世界は、テストの側が `tables` から置く。
+    本物と同じく版管理の外なので、手元にある世界は、テストの側が `tables` から置く。
     """
     ref = write_spread_version(tables, default="0.03")  # ほかのテストの表と別の版にする
     record = workspace_root / "data" / "spread_tables" / ref.version_id / "manifest.json"
@@ -274,8 +272,7 @@ class World:
         # 口ごとの上限の設定（決定 256）は、リポジトリの通しの値を写さず「設定なし」（上限なし。
         # いまの動き）から始める。上限を確かめるテストは `put_on_main` で main に置く。
         (self.workspace / INTAKE_PATH).unlink(missing_ok=True)
-        # 計算の場所の設定（D37 §5.7）は、リポジトリの値を写さず、Mac の形（`MAC_COMPUTE`）に固定
-        # する。AWS のカードを確かめるテストは `put_on_main` で main に AWS の設定を置く。
+        # 計算の場所の設定（D37 §5.7）は、リポジトリの値を写さず、`MAC_COMPUTE` に固定する。
         (self.workspace / COMPUTE_PATH).write_bytes(MAC_COMPUTE)
         # 比較の基準の定義（D45。実装 A-2 で Voyager Research Engine が読む）は、
         # リポジトリの値を写さず「定義なし」（基準を作らない。A-2 の前の動き）から始める。基準を
@@ -323,8 +320,6 @@ class World:
         self.main_runs_broken = False
         #: 規則の評価の記録を読めない（`ToolFailure`）。
         self.rule_results_broken = False
-        #: AWS の再現の仕事が版のフォルダを書き戻していたころ（PR #405 の前）とみなすコミット。
-        self.before_repro_floor: set[str] = set()
         #: 試行台帳の今の版の行を読めないプログラム（切り替えの前）とみなすコミット。
         #: 値は、その中でも含まれる切り替えのコミット。
         self.before_ledger_switch: dict[str, set[str]] = {}
@@ -542,8 +537,6 @@ class FakeGit:
         return found
 
     def is_ancestor(self, ancestor: str, descendant: str) -> bool:
-        if ancestor == REPRO_JOB_FLOOR:
-            return descendant not in self.world.before_repro_floor
         if ancestor in {switch.commit for switch in LEDGER_SWITCHES}:
             old = self.world.before_ledger_switch.get(descendant)
             return old is None or ancestor in old
@@ -872,7 +865,6 @@ class FakeWrapper:
         repo: Path,
         mode: str,
         snapshots: Path | None = None,
-        baseline_root: Path | None = None,
     ) -> int:
         if self.refuse:
             return 2
@@ -900,7 +892,6 @@ class FakeWrapper:
                 "experiment": experiment,
                 "mode": mode,
                 "snapshots": snapshots,
-                "baseline_root": baseline_root,
                 "dir": version_dir,
                 "commit": self.world.exec_head,
                 "pids": (run_pid, launcher),
@@ -978,8 +969,6 @@ class FakeWorkers:
     script: dict[str, list[WorkerPoll]] = field(default_factory=dict)
     launched: list[WorkerRequest] = field(default_factory=list)
     hold: set[str] = field(default_factory=set)
-    #: 反映の計画を捨てた要求（残した出力で反映し直す。D37 §5.3.6 の A）。
-    discarded: list[WorkerRequest] = field(default_factory=list)
 
     def add(self, role: str, output: WorkerOutput | None = None, **kw: Any) -> None:
         status = kw.pop("status", WorkerStatus.DONE)
@@ -1014,9 +1003,6 @@ class FakeWorkers:
             return WorkerPoll(WorkerStatus.RUNNING)
         return queue.pop(0)
 
-    def discard_reflect_plan(self, request: WorkerRequest) -> None:
-        self.discarded.append(request)
-
 
 @dataclass
 class FakeGate:
@@ -1043,11 +1029,6 @@ class Rig:
     workers: FakeWorkers
     gate: FakeGate
     github: FakeGitHub
-    #: 版のディレクトリの保存先の選び方（`None` は手元だけ。D37 §5.3、実装 PR 5）。
-    stores: VersionStores | None = None
-    #: AWS の計算機の口と試行台帳の保存先の口（`None` はいまの動き。D37 §5.1・§5.4.3、実装 PR 6）。
-    cloud: CloudPorts | None = None
-    ledger: LedgerSource | None = None
 
     @property
     def paths(self) -> Paths:
@@ -1074,9 +1055,6 @@ class Rig:
             evaluation=self.evaluation,
             workers=self.workers,
             gate=self.gate,
-            stores=self.stores,
-            cloud=self.cloud,
-            ledger=self.ledger,
         )
         return Runner(self.paths, ports)
 

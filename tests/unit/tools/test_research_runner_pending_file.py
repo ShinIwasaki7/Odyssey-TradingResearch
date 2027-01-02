@@ -13,10 +13,16 @@ from pathlib import Path
 
 import pytest
 
-from tests.fixtures.research_runner import CARD_ID, FakeGitHub, Rig, _inject, make_rig
-from tests.unit.tools.test_research_runner_final_copy import _final_world, _sealed_on_mac
+from tests.fixtures.research_runner import (
+    CARD_ID,
+    EXPERIMENT,
+    FakeGitHub,
+    Rig,
+    _inject,
+    make_rig,
+)
 from tools.ops.hypothesis_cards.repo import ToolFailure
-from tools.ops.research_runner import cli, final_copy
+from tools.ops.research_runner import cli
 from tools.ops.research_runner import runner as runner_module
 from tools.ops.research_runner.pending import (
     DONE,
@@ -150,8 +156,7 @@ def test_the_cli_passes_the_file_in_the_home_folder(
         passed.append(paths)
         raise Stop
 
-    monkeypatch.setattr(cli, "origin_settings", lambda view, worktree: (None, None))
-    monkeypatch.setattr(cli, "cloud_ports", lambda settings, paths: (None, None))
+    monkeypatch.setattr(cli, "require_local_ledger", lambda view, worktree: None)
     monkeypatch.setattr(cli, "Runner", runner)
     with pytest.raises(Stop):
         cli.build_runner(tmp_path / "repo", tmp_path / "exec", tmp_path / "snapshots")
@@ -243,70 +248,28 @@ def test_a_running_final_validation_is_not_touched(rig: Rig) -> None:
     assert _reasons(rig) == set() and not rig.procs.signals
 
 
-def test_an_aws_card_is_stopped_before_the_sealed_copy_is_fetched(tmp_path: Path) -> None:
-    world, sealed, sessions = _final_world(tmp_path)
-    world.rig.pending_file.write_text(_line(PENDING), encoding="utf-8")
-    world.rig.step()
-    assert not _launched(world.rig) and _reasons(world.rig) == {REASON}
-    assert sessions == [] and sealed.operations() == set()
-
-
-@pytest.mark.parametrize("github_down", [False, True])
-@pytest.mark.parametrize("case", ["pending", "missing", "unreadable"])
-def test_a_change_while_the_copy_is_fetched_stops_and_removes_the_copy(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, github_down: bool, case: str
-) -> None:
-    world, _, _ = _final_world(tmp_path)
-    rig = world.rig
-    real = final_copy.open_copy
-
-    def slow(*args: object, **kwargs: object) -> Path:
-        opened: Path = real(*args, **kwargs)  # type: ignore[arg-type]
-        assert _sealed_on_mac(world)
-        if case == "pending":
-            rig.pending_file.write_text(_line(PENDING), encoding="utf-8")
-        elif case == "missing":
-            rig.pending_file.unlink(missing_ok=True)
-        else:
-            rig.pending_file.write_bytes(b"\xff")
-        return opened
-
-    monkeypatch.setattr(runner_module, "open_copy", slow)
-    if github_down:  # 問いを書けない歩でも、封印の写しは残さず、起動もしない
-
-        def down(self: FakeGitHub, *, title: str, body: str, label: str) -> int:
-            raise ToolFailure("偽物: GitHub に届かない")
-
-        with monkeypatch.context() as patch:
-            patch.setattr(FakeGitHub, "create_issue", down)
-            with contextlib.suppress(ToolFailure):
-                rig.step()
-        assert not _launched(rig) and _sealed_on_mac(world) == []
-    rig.step()
-    assert not _launched(rig) and _reasons(rig) == {REASON}
-    assert _sealed_on_mac(world) == [] and _passed(rig) == []
-    assert not (rig.paths.cloud_dir / "final_copy" / f"{CARD_ID}.json").exists()
-
-
 def test_the_trace_has_the_time_of_the_check_not_of_the_step(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """写しを取ってくるのに 40 分かかったら、跡の時刻は取ってきた後の検査の時刻。"""
-    world, _, _ = _final_world(tmp_path)
-    rig = world.rig
-    real = final_copy.open_copy
+    """起動の前の処理に 40 分かかったら、跡の時刻は歩の始まりでなく、検査の時刻。"""
 
-    def slow(*args: object, **kwargs: object) -> Path:
-        opened: Path = real(*args, **kwargs)  # type: ignore[arg-type]
+    def slow(path: Path | None) -> tuple[str, ...]:
         rig.clock.advance(minutes=40)
-        return opened
+        return pending_problems(path)
 
-    monkeypatch.setattr(runner_module, "open_copy", slow)
+    monkeypatch.setattr(runner_module, "pending_problems", slow)
     before = rig.clock.now()
     rig.step(minutes=5)
     assert _launched(rig)
     (passed,) = _passed(rig)
     assert parse_time(str(passed["at"])) == before + timedelta(minutes=45)
+
+
+def test_the_final_validation_reads_the_local_version_dir(rig: Rig) -> None:
+    rig.step()
+    command = rig.procs.by_kind("final-validate")["command"]
+    version = rig.paths.version_dir(EXPERIMENT, int(rig.card(CARD_ID)["version"]))
+    assert command[command.index("--experiment-dir") + 1] == str(version)
 
 
 @pytest.mark.parametrize("fixed", [False, True])

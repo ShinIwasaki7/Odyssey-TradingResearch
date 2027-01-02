@@ -462,7 +462,6 @@ def test_an_unreadable_list_of_main_waits_and_the_step_goes_on(
         patch.setattr(OverlayView, "list", refused)
         ctx = runner_module._Context(state, {HUMAN: card}, rig.clock.now(), rig.world.main)
         runner._tidy(ctx)
-        assert not runner._switch_ready(ctx, card)
     assert detail.exists() and not card.checks.get("deleted_places")
     assert sum("main の done/ の一覧を読めない" in note for note in ctx.notes) == 1
     rig.step()

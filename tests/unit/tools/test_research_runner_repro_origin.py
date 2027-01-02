@@ -1,6 +1,6 @@
 """再現を、元の計算と同じ版のプログラムで行う（D56 の 1 本目の実装）を、人工の世界で確かめる。
 
-本物の run・GitHub・エージェント・AWS は使わない。再現の worktree は偽の git が作るただの
+本物の run・GitHub・エージェントは使わない。再現の worktree は偽の git が作るただの
 フォルダで、本物の `git worktree` のテストは `test_research_runner_adapters.py` にある。
 
 - 元のコミットと起動の前の検査（D56 §4.1・§4.3・§4.4）。
@@ -31,15 +31,7 @@ from tests.fixtures.research_runner import (
     make_rig,
     origin_outcome,
 )
-from tests.fixtures.research_store import MemoryS3
 from tests.unit.evaluation.test_experiment_records import _outcome, _store
-from tests.unit.tools.test_research_runner_cloud_flow import (
-    AwsWorld,
-    _aws_card,
-    _done,
-    _done_bytes,
-    _launched_jobs,
-)
 from tests.unit.tools.test_research_runner_flow import (
     FIRST as FIRST_CHANGE,
 )
@@ -50,16 +42,8 @@ from tests.unit.tools.test_research_runner_flow import (
     _run_version,
     _until,
 )
-from tests.unit.tools.test_research_runner_intake_placement import (
-    _mac_card_for_review,
-    _put_card,
-)
-from tests.unit.tools.test_research_runner_repro_conflict import FIRST as FIRST_JOB
-from tests.unit.tools.test_research_runner_repro_conflict import (
-    _answer,
-    _conflict_stop,
-    _runner_comments,
-)
+from tests.unit.tools.test_research_runner_intake_placement import _put_card
+from tests.unit.tools.test_research_runner_place_unreadable import _mac_card_for_review
 from tools.ops.hypothesis_cards.repo import ToolFailure
 from tools.ops.research_runner.adapters import REQUIRED_CHECKS
 from tools.ops.research_runner.ports import (
@@ -68,7 +52,6 @@ from tools.ops.research_runner.ports import (
     SourceDigests,
 )
 from tools.ops.research_runner.reasons import (
-    REPRO_CONFLICT,
     REPRO_ENV,
     REPRO_REDO,
     Action,
@@ -79,7 +62,6 @@ from tools.ops.research_runner.repro import (
     OUTCOME_FILE,
     EndKind,
     classify_end,
-    job_out,
     latest_out,
     next_out,
     parse_verdict,
@@ -97,7 +79,6 @@ pytestmark = pytest.mark.repo_inputs(
 
 BASE = f"runs/reproductions/{EXPERIMENT}/v1"
 TREE = f"runner-repro-{CARD_ID}"
-SECOND_JOB = f"{CARD_ID}-reproduce-v1-a2"
 #: 起動を待つ、別の Mac のカード。
 OTHER = "h-20261102-other"
 ENV = "ENVIRONMENT_MISMATCH"
@@ -180,14 +161,6 @@ def test_the_output_folder_is_chosen_from_the_names_only() -> None:
     assert latest_out(["reproduction.json", "redo-x", "redo-0"]) == ""
 
 
-def test_the_job_output_folder_comes_from_its_arguments() -> None:
-    assert job_out(["reproduce", "--out", "{out}/runs/reproductions/e/v1/redo-1"]) == (
-        "runs/reproductions/e/v1/redo-1"
-    )
-    assert job_out(["reproduce"]) is None and job_out(["--out"]) is None
-    assert job_out(["--out", "/elsewhere"]) is None
-
-
 @pytest.mark.parametrize(
     "raw",
     [
@@ -240,19 +213,6 @@ def test_a_mac_reproduction_runs_in_a_worktree_of_the_origin_commit(rig: Rig) ->
     assert not _tree(rig).exists()  # 結果を記録した同じ 1 歩で worktree を消す
 
 
-def test_an_aws_reproduction_checks_out_the_origin_commit(tmp_path: Path) -> None:
-    world = _aws_card(tmp_path, "C7", checks={"repro_wanted": True}, repro=None)
-    origin = world.rig.world.main
-    world.put(f"runs/experiments/{EXPERIMENT}/v1/{OUTCOME_FILE}", origin_outcome(origin))
-    world.rig.world.put_on_main({"src/odyssey_fx/new.py": b"x"})
-    world.rig.step()
-    assert _launched_jobs(world) == [FIRST_JOB]
-    assert world.job(FIRST_JOB)["commit"] == origin != world.rig.world.main
-    spec = json.loads(world.client.objects[f"jobs/{FIRST_JOB}/job.json"][0])
-    assert spec["commit"] == origin
-    assert world.rig.world.repro_trees == {}  # AWS のカードは Mac に worktree を作らない
-
-
 FIRST_COMMIT, RERUN_COMMIT = "a" * 40, "b" * 40
 
 
@@ -274,33 +234,19 @@ def test_a_rerun_leaves_its_program_only_in_the_outcome_record(tmp_path: Path) -
     assert origin.lock_digest == outcome.lock_digest.digest.hex
 
 
-@pytest.mark.parametrize("where", ["mac", "aws"])
-def test_a_rerun_version_is_reproduced_with_the_program_of_the_rerun(
-    tmp_path: Path, where: str
-) -> None:
+def test_a_rerun_version_is_reproduced_with_the_program_of_the_rerun(rig: Rig) -> None:
     """最初の起動の後に main が変わり、実行し直した版 1（D65 §5.2）。記録票の古いコミットで実行し
     ると、再現のコマンドが必ず環境違いにする。"""
-    if where == "mac":
-        rig = make_rig(tmp_path)
-        _wanted(rig)
-    else:
-        world = _aws_card(tmp_path, "C7", checks={"repro_wanted": True}, repro=None)
-        rig = world.rig
+    _wanted(rig)
     first = rig.world.main
     rig.world.sources[first] = SourceDigests("e" * 64, "f" * 64)
     old = origin_outcome(first, code_digest="e" * 64, lock_digest="f" * 64)  # 項目の名前は同じ
     rerun = rig.world.put_on_main({"src/odyssey_fx/new.py": b"x"})
     assert rerun != first
-    if where == "mac":
-        (rig.paths.version_dir(EXPERIMENT, 1) / MANIFEST_FILE).write_bytes(old)
-        _origin(rig, origin_outcome(rerun))
-        rig.step()
-        assert rig.world.repro_trees == {TREE: rerun} and len(_spawns(rig)) == 1
-    else:
-        world.put(f"runs/experiments/{EXPERIMENT}/v1/{MANIFEST_FILE}", old)
-        world.put(f"runs/experiments/{EXPERIMENT}/v1/{OUTCOME_FILE}", origin_outcome(rerun))
-        rig.step()
-        assert world.job(FIRST_JOB)["commit"] == rerun
+    (rig.paths.version_dir(EXPERIMENT, 1) / MANIFEST_FILE).write_bytes(old)
+    _origin(rig, origin_outcome(rerun))
+    rig.step()
+    assert rig.world.repro_trees == {TREE: rerun} and len(_spawns(rig)) == 1
     assert _reasons(rig) == []
 
 
@@ -347,24 +293,6 @@ def test_a_failed_check_before_launch_stops_without_running(rig: Rig, how: str) 
     assert said in body and "\n2. " in body and "\n3. " not in body
 
 
-@pytest.mark.parametrize("how", ["dirty", "not-on-main", "code", "floor"])
-def test_a_failed_check_starts_no_machine(tmp_path: Path, how: str) -> None:
-    world = _aws_card(tmp_path, "C7", checks={"repro_wanted": True}, repro=None)
-    main = world.rig.world.main
-    if how == "floor":  # 係が版のフォルダを書き戻していたころのコミット（D56 §4.4、仮置き 12）
-        world.rig.world.before_repro_floor.add(main)
-        raw, said = origin_outcome(main), "PR #405"
-    else:
-        raw, said = _break_origin(world.rig, how)
-    world.put(f"runs/experiments/{EXPERIMENT}/v1/{OUTCOME_FILE}", raw)
-    for _ in range(3):
-        world.rig.step()
-    card = world.rig.card(CARD_ID)
-    assert world.reasons() == ["REPRO_ENV_MISMATCH"] and said in card["reasons"][0]["detail"]
-    assert card["repro"] is None and card["reasons"][0]["variant"] is None
-    assert _launched_jobs(world) == [] and "reproduce" not in card["reservations"]
-
-
 # --- 起動の用意ができない（行 13） -----
 
 
@@ -383,15 +311,6 @@ def test_a_launch_that_cannot_be_prepared_is_retried_once(rig: Rig, how: str) ->
     card = rig.card(CARD_ID)
     assert _reasons(rig) == ["TOOL_FAILURE"] and card["repro"] is None
     assert card["reservations"] == [] and not _spawns(rig)
-
-
-def test_an_aws_card_without_an_origin_record_is_retried_once(tmp_path: Path) -> None:
-    world = _aws_card(tmp_path, "C7", checks={"repro_wanted": True}, repro=None)
-    world.put(f"runs/experiments/{EXPERIMENT}/v1/{OUTCOME_FILE}", b"{")
-    world.rig.step()
-    assert world.reasons() == []
-    world.rig.step()
-    assert world.reasons() == ["TOOL_FAILURE"] and _launched_jobs(world) == []
 
 
 def test_a_launch_works_after_one_failed_preparation(rig: Rig) -> None:
@@ -547,144 +466,6 @@ def test_the_stop_is_asked_again_with_the_same_detail_when_its_issue_is_gone(rig
     rig.world.delete_issue(rig.world.issue_for("REPRO_ENV_MISMATCH").number)
     rig.step()
     assert ENV in rig.world.issue_for("REPRO_ENV_MISMATCH").body
-
-
-# --- 進行中の AWS のカードの終わり方 -----
-
-
-def _aws(tmp_path: Path) -> AwsWorld:
-    world = _aws_card(tmp_path, "C7", checks={"repro_wanted": True}, repro=None)
-    world.rig.step()
-    assert _launched_jobs(world) == [FIRST_JOB]
-    return world
-
-
-def _aws_end(world: AwsWorld, how: str, verdict: str | None, job: str = FIRST_JOB) -> None:
-    if verdict is not None:
-        out = "" if job == FIRST_JOB else "/redo-1"
-        world.put(f"{BASE}{out}/reproduction.json", _report(verdict))
-    if how == "lost":  # 計算機が消えた（終了コードなし）
-        world.machines.gone(job)
-    elif how == "failed":  # 計算機の係の失敗
-        _done(world, job, status="failed", failures=("incomplete_run",))
-    else:
-        _done(world, job, int(how), timed_out=how == "124")
-
-
-@pytest.mark.parametrize("how", ["6", "1", "2", "lost", "failed"])
-@pytest.mark.parametrize("verdict", [ENV, RESULT, "MANIFEST_TAMPERED", "RUN_ID_MISMATCH"])
-def test_a_verdict_in_the_store_stops_the_aws_card_without_a_retry(
-    tmp_path: Path, how: str, verdict: str
-) -> None:
-    """行 3〜5・8a・9・11。"""
-    world = _aws(tmp_path)
-    _aws_end(world, how, verdict)
-    for _ in range(3):
-        world.rig.step()
-    card = world.rig.card(CARD_ID)
-    reason = "REPRO_ENV_MISMATCH" if verdict == ENV else "REPRO_MISMATCH"
-    assert world.reasons() == [reason]
-    assert card["repro"] == (None if verdict == ENV else "MISMATCH")
-    assert card["reasons"][0]["variant"] == (REPRO_REDO if verdict == ENV else None)
-    assert _launched_jobs(world) == [FIRST_JOB] and card["reservations"] == []
-    body = world.rig.world.issue_for(reason).body
-    assert verdict in body and f"{BASE}/reproduction.json" in body
-    assert ("\n3. " in body) is (verdict == ENV)
-
-
-@pytest.mark.parametrize("how", ["1", "lost", "failed"])
-@pytest.mark.parametrize("verdict", UNREADABLE)
-def test_an_aws_end_without_a_result_is_retried_once(
-    tmp_path: Path, how: str, verdict: str | None
-) -> None:
-    """行 8b・10・11。やり直しは、前の報告が残っていれば新しいフォルダに書く。"""
-    world = _aws(tmp_path)
-    _aws_end(world, how, verdict)
-    for _ in range(2):
-        world.rig.step()
-    assert _launched_jobs(world) == [FIRST_JOB, SECOND_JOB] and world.reasons() == []
-    argv = [str(part) for part in world.job(SECOND_JOB)["argv"]]  # type: ignore[attr-defined]
-    out = _option(argv, "--out")
-    assert out == (f"{{out}}/{BASE}" if verdict is None else f"{{out}}/{BASE}/redo-1")
-    if verdict is None:
-        _aws_end(world, how, None, SECOND_JOB)
-    else:
-        _aws_end(world, how, verdict, SECOND_JOB)
-    for _ in range(3):
-        world.rig.step()
-    assert world.reasons() == ["TOOL_FAILURE"] and world.rig.card(CARD_ID)["repro"] is None
-    assert _launched_jobs(world) == [FIRST_JOB, SECOND_JOB]
-
-
-@pytest.mark.parametrize("verdict", UNREADABLE)
-def test_an_aws_exit_code_six_without_a_verdict_is_a_mismatch(
-    tmp_path: Path, verdict: str | None
-) -> None:
-    world = _aws(tmp_path)
-    _aws_end(world, "6", verdict)
-    world.rig.step()
-    assert world.rig.card(CARD_ID)["repro"] == "MISMATCH"
-    assert world.reasons() == ["REPRO_MISMATCH"]
-
-
-def test_a_timed_out_aws_reproduction_is_a_mismatch_without_reading_the_report(
-    tmp_path: Path,
-) -> None:
-    """行 7（決定 10）: 環境違いの報告が残っていても読まない。"""
-    world = _aws(tmp_path)
-    _aws_end(world, "124", ENV)
-    world.rig.step()
-    assert world.rig.card(CARD_ID)["repro"] == "MISMATCH"
-    assert world.reasons() == ["REPRO_MISMATCH"]
-    assert "時間の上限" in world.rig.world.issue_for("REPRO_MISMATCH").body
-
-
-def test_an_aws_lock_refusal_waits(tmp_path: Path) -> None:
-    world = _aws(tmp_path)
-    _aws_end(world, "10", RESULT)  # 残った報告は読まない
-    world.rig.step()
-    card = world.rig.card(CARD_ID)
-    assert card["repro"] is None and world.reasons() == []
-    assert card["reservations"] == ["reproduce"] and card["checks"]["repro_retry_after"]
-
-
-def test_a_place_conflict_does_not_read_the_report(tmp_path: Path) -> None:
-    """行 14: 置き先の食い違いの止まりは今のまま。残った報告の不一致を重ねない。"""
-    world = _aws(tmp_path)
-    world.put(f"{BASE}/reproduction.json", _report(RESULT))
-    world.put(
-        f"jobs/{FIRST_JOB}/done.json",
-        _done_bytes(FIRST_JOB, 6, False, ("RUN_ARTIFACT_CONFLICT",)),
-    )
-    world.machines.gone(FIRST_JOB)
-    world.rig.step()
-    assert world.reasons() == ["RUN_ARTIFACT_CONFLICT"]
-    assert world.rig.card(CARD_ID)["repro"] is None
-
-
-def test_an_unreachable_store_keeps_the_running_mark(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """報告を読み終えるまで「実行中」の印を消さず、不一致とも数えない（D56 §5.3）。"""
-    from tools.ops.research_runner.store import S3Store, StoreUnavailable
-
-    world = _aws(tmp_path)
-    _aws_end(world, "6", ENV)
-    original = S3Store.read
-
-    def read(self: S3Store, key: str) -> bytes | None:
-        if key.endswith("reproduction.json"):
-            raise StoreUnavailable("偽物: 届かない")
-        return original(self, key)
-
-    with monkeypatch.context() as patch:
-        patch.setattr(S3Store, "read", read)
-        for _ in range(2):
-            world.rig.step()
-        card = world.rig.card(CARD_ID)
-        assert "reproduce" in card["procs"] and card["repro"] is None and world.reasons() == []
-    world.rig.step()
-    assert world.reasons() == ["REPRO_ENV_MISMATCH"]
 
 
 # --- 止まりの問いの issue を書けないとき（行 3〜13。起動し直さず、書けるまで待つ） -----
@@ -862,156 +643,6 @@ def test_an_unwritten_stop_keeps_the_mac_slots(rig: Rig, monkeypatch: pytest.Mon
     _steps_without_issues(rig, monkeypatch, 3, waiting)
     rig.step()
     assert [key for key in rig.procs.spawned if key.startswith("review:")]
-
-
-#: AWS の行 3〜7・8a・9・11 の終わり方。
-AWS_STOPPED_ENDS = [
-    ("6", ENV, "REPRO_ENV_MISMATCH", None),
-    ("6", RESULT, "REPRO_MISMATCH", "MISMATCH"),
-    ("6", "MANIFEST_TAMPERED", "REPRO_MISMATCH", "MISMATCH"),
-    ("6", None, "REPRO_MISMATCH", "MISMATCH"),
-    ("124", None, "REPRO_MISMATCH", "MISMATCH"),
-    ("1", ENV, "REPRO_ENV_MISMATCH", None),
-    ("1", RESULT, "REPRO_MISMATCH", "MISMATCH"),
-    ("lost", ENV, "REPRO_ENV_MISMATCH", None),
-    ("lost", RESULT, "REPRO_MISMATCH", "MISMATCH"),
-    ("failed", ENV, "REPRO_ENV_MISMATCH", None),
-    ("failed", RESULT, "REPRO_MISMATCH", "MISMATCH"),
-]
-
-
-@pytest.mark.parametrize("steps", [1, 2, 4])
-@pytest.mark.parametrize(("how", "verdict", "reason", "repro"), AWS_STOPPED_ENDS)
-def test_an_aws_stop_waits_for_its_issue_without_a_relaunch(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    how: str,
-    verdict: str | None,
-    reason: str,
-    repro: str | None,
-    steps: int,
-) -> None:
-    world = _aws(tmp_path)
-    _aws_end(world, how, verdict)
-
-    def waiting() -> None:
-        card = world.rig.card(CARD_ID)
-        assert "reproduce" in card["procs"] and card["reservations"] == []
-        assert card["repro"] is None and card["reasons"] == []
-        assert _launched_jobs(world) == [FIRST_JOB]
-        assert world.job(FIRST_JOB)["state"] == "J5"  # 待つ間、計算機の台数には数えない
-
-    _steps_without_issues(world.rig, monkeypatch, steps, waiting)
-    _asked_once(world.rig, reason, repro)
-    assert _launched_jobs(world) == [FIRST_JOB]
-    if how == "failed":
-        assert "計算機の係が結果を上げきれずに" in world.rig.world.issue_for(reason).body
-
-
-@pytest.mark.parametrize("steps", [1, 2, 4])
-@pytest.mark.parametrize("how", ["1", "lost", "failed"])
-def test_a_second_lost_aws_reproduction_waits_for_its_issue(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str, steps: int
-) -> None:
-    """行 8b・10・11 の 2 回目。"""
-    world = _aws(tmp_path)
-    _aws_end(world, how, None)
-    for _ in range(2):
-        world.rig.step()
-    assert _launched_jobs(world) == [FIRST_JOB, SECOND_JOB]
-    _aws_end(world, how, None, SECOND_JOB)
-
-    def waiting() -> None:
-        card = world.rig.card(CARD_ID)
-        assert "reproduce" in card["procs"] and card["reservations"] == []
-        assert card["reasons"] == [] and world.job(SECOND_JOB)["state"] == "J5"
-
-    _steps_without_issues(world.rig, monkeypatch, steps, waiting)
-    _asked_once(world.rig, "TOOL_FAILURE", None)
-    assert _launched_jobs(world) == [FIRST_JOB, SECOND_JOB]
-
-
-@pytest.mark.parametrize("steps", [1, 2, 4])
-@pytest.mark.parametrize("how", ["dirty", "floor", "broken"])
-def test_an_aws_stop_before_the_launch_waits_for_its_issue(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str, steps: int
-) -> None:
-    """行 12・13（13 は 2 回目）。計算機は起こさない。"""
-    world = _aws_card(tmp_path, "C7", checks={"repro_wanted": True}, repro=None)
-    main = world.rig.world.main
-    if how == "floor":
-        world.rig.world.before_repro_floor.add(main)
-    raw = {"dirty": origin_outcome(main, git_dirty=True), "floor": origin_outcome(main)}
-    world.put(f"runs/experiments/{EXPERIMENT}/v1/{OUTCOME_FILE}", raw.get(how, b"{"))
-    if how == "broken":
-        world.rig.step()  # 1 回目はやり直し
-
-    def waiting() -> None:
-        card = world.rig.card(CARD_ID)
-        assert card["reservations"] == ["reproduce"] and card["reasons"] == []
-        assert _launched_jobs(world) == []
-
-    _steps_without_issues(world.rig, monkeypatch, steps, waiting)
-    _asked_once(world.rig, "TOOL_FAILURE" if how == "broken" else "REPRO_ENV_MISMATCH", None)
-    assert _launched_jobs(world) == []
-
-
-@pytest.mark.parametrize("steps", [1, 2])
-@pytest.mark.parametrize(
-    ("verdict", "reason", "repro"),
-    [(ENV, "REPRO_ENV_MISMATCH", None), (RESULT, "REPRO_MISMATCH", "MISMATCH")],
-)
-def test_taking_the_first_result_is_redone_when_its_issue_cannot_be_written(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    verdict: str,
-    reason: str,
-    repro: str | None,
-    steps: int,
-) -> None:
-    """答え 3: 新しい問いを書けなければ、その 1 歩は状態を保存せずに終わり、次の 1 歩で同じ答えを
-    当て直す（今のまま）。"""
-    world = _conflict_stop(tmp_path, exit_code=6)
-    world.put(f"{BASE}/reproduction.json", _report(verdict))
-    _answer(world, "3")
-    before = world.rig.card(CARD_ID)
-
-    def refuse(self: FakeGitHub, **_: Any) -> int:
-        raise ToolFailure("偽物: 作れない")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(FakeGitHub, "create_issue", refuse)
-        for _ in range(steps):
-            with pytest.raises(ToolFailure):
-                world.rig.step()
-            assert world.rig.card(CARD_ID) == before
-    for _ in range(3):
-        world.rig.step()
-    card = world.rig.card(CARD_ID)
-    assert world.reasons() == [reason] and card["repro"] == repro
-    assert "repro_wanted" not in card["checks"] and card["reservations"] == []
-    assert _launched_jobs(world) == [FIRST_JOB] and len(world.rig.world.open_issues()) == 1
-
-
-@pytest.mark.parametrize("steps", [1, 2])
-def test_a_failed_report_job_waits_for_its_issue(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, steps: int
-) -> None:
-    """関門のレポートの係の失敗（2 回目）も、問いを書けるまで仕事を起こし直さない。"""
-    world = _aws_card(tmp_path, "C9")
-    world.rig.step()
-    first = f"{CARD_ID}-report-v1-a1"
-    _done(world, first, status="failed", failures=("incomplete_run",))
-    for _ in range(2):
-        world.rig.step()
-    second = f"{CARD_ID}-report-v1-a2"
-    launched = _launched_jobs(world)
-    assert second in launched and world.reasons() == []
-    _done(world, second, status="failed", failures=("incomplete_run",))
-    _steps_without_issues(world.rig, monkeypatch, 1, lambda: None)
-    for _ in range(steps):
-        world.rig.step()
-    assert world.reasons() == ["TOOL_FAILURE"] and _launched_jobs(world) == launched
 
 
 # --- 終わった Mac のカード（決定 11） -----
@@ -1559,7 +1190,7 @@ def test_ending_a_card_in_progress_is_unchanged(
     assert _notices(rig) == [] and len(_spawns(rig)) == 1
 
 
-# --- 書き込みの失敗の表（カードの形 × 場所 × 終わり方 × 「終える」 × 失敗の回数） -----
+# --- 書き込みの失敗の表（カードの形 × 終わり方 × 「終える」 × 失敗の回数） -----
 
 #: カードの形。進行中の 3 つと、終わりの 3 つ（`C13-…` は別の理由で停止中で、右が戻り先）。
 IN_PROGRESS = ("C7", "C4", "C13-C7")
@@ -1579,13 +1210,12 @@ ROW_REASONS = {
 CAN_END = ("C4", "C13-C7", "C13-C14")
 #: 書き込みの失敗の回数。どの 1 歩も、保存した状態のファイルから Voyager Research Engine を
 #: 起こし直す（`Rig.step`）
-#: ので、失敗の間の起こし直しはすべての組に入っている。0・1 回は代表の行だけで見る（396 組の全部は
-#: 手元で合格を見た。残した行と読み方の分かれ目が同じで、時間が長いため）。
+#: ので、失敗の間の起こし直しはすべての組に入っている。0・1 回は代表の行だけで見る（ほかの行も、
+#: 読み方の分かれ目が同じ）。
 FAILURES = {"4": (0, 1, 2), "8b": (0, 1, 2), "12": (0, 1, 2)}
 WRITE_TABLE = [
-    (shape, place, row, ending, failures)
+    (shape, row, ending, failures)
     for shape in (*IN_PROGRESS, *FINISHED)
-    for place in ("mac", "aws")
     for row in ROW_REASONS
     for ending in ((None, "before", "after") if shape in CAN_END else (None,))
     for failures in FAILURES.get(row, (2,))
@@ -1601,29 +1231,21 @@ def _set_card(rig: Rig, **fields: Any) -> None:
     store.save_card(card)
 
 
-@pytest.mark.parametrize(("shape", "place", "row", "ending", "failures"), WRITE_TABLE)
+@pytest.mark.parametrize(("shape", "row", "ending", "failures"), WRITE_TABLE)
 def test_an_end_of_the_reproduction_survives_failed_writes(
-    tmp_path: Path,
+    rig: Rig,
     monkeypatch: pytest.MonkeyPatch,
     shape: str,
-    place: str,
     row: str,
     ending: str | None,
     failures: int,
 ) -> None:
     """どの組も: (a) 答えの前に起動し直さない、(b) 終わりが、値も問いも知らせも無く消えない、
     (c) 書けた後に問いか知らせが 1 つだけ立つ、(d) 書けた後に「終える」・段・終わりの PR が進む。"""
-    aws, going, launched = place == "aws", shape in IN_PROGRESS, row in ROW_ENDS
+    going, launched = shape in IN_PROGRESS, row in ROW_ENDS
     phase = "C7" if going else "C14"
     fields: dict[str, Any] = {"retries": {"reproduce_lost": 1}} if going else {}
-    if aws:
-        if not going:
-            fields |= {"outcome": "GATE_FAILED", "reservations": ["reproduce"]}
-        world = _aws_card(tmp_path, phase, checks={"repro_wanted": True}, repro=None, **fields)
-        rig = world.rig
-    else:
-        rig = make_rig(tmp_path)
-        _wanted(rig, phase, **fields)
+    _wanted(rig, phase, **fields)
     # 版 2 の計算の終わりはこの表の外なので、計算中の段の中身だけを止めておく。
     monkeypatch.setattr(Runner, "_c4_running", lambda *_: None)
 
@@ -1632,10 +1254,7 @@ def test_an_end_of_the_reproduction_survives_failed_writes(
     else:
         main = rig.world.main
         raw = origin_outcome(main, git_dirty=True) if row == "12" else b"{"
-        if aws:
-            world.put(f"runs/experiments/{EXPERIMENT}/v1/{OUTCOME_FILE}", raw)
-        else:
-            _origin(rig, raw)
+        _origin(rig, raw)
         _set_card(rig, reservations=["reproduce"])
     number = None
     if shape == "C4":
@@ -1651,13 +1270,10 @@ def test_an_end_of_the_reproduction_survives_failed_writes(
         _stop(rig, "WORKER_FAILED")
     if launched:
         code, verdict = ROW_ENDS[row]
-        if aws:
-            _aws_end(world, "lost" if code is None else str(code), verdict)
-        else:
-            _end(rig, code, verdict)
+        _end(rig, code, verdict)
 
     def launches() -> int:
-        return len(_launched_jobs(world)) if aws else len(_spawns(rig))
+        return len(_spawns(rig))
 
     def answer() -> None:
         rig.world.answer(rig.world.issue_for("WORKER_FAILED").number, "2")
@@ -1689,16 +1305,9 @@ def test_an_end_of_the_reproduction_survives_failed_writes(
     if number is not None:
         _pass_checks(rig, number)  # (d) 終わりの PR
 
-    # 何も書かないのが設計どおりの組（理由つき）。
-    silent = (
-        # 終わった AWS のカードの再現の終わりは拾わない（D56 §5.7 の表の下の文、実装の要決定 2）。
-        (aws and not going and launched)
-        # 起動の前に「終える」と答えた: 予約が外れ、検査も再現もしていない。
-        or (not launched and ending is not None)
-        # AWS の仕事が実行されている（と Voyager Research Engine が見ている）間の「終える」が、
-        # 結果を残さず止めた。
-        or (aws and going and launched and ending == "before" and row in {"8b", "10"} and failures)
-    )
+    # 何も書かないのが設計どおりの組: 起動の前に「終える」と答えた（予約が外れ、検査も再現も
+    # していない）。
+    silent = not launched and ending is not None
     card = rig.card(CARD_ID)
     asked = [
         item
@@ -1724,195 +1333,10 @@ def test_an_end_of_the_reproduction_survives_failed_writes(
         assert card["phase"] == ("C13" if stopped else "C14") and card["ending"] is None
     else:
         assert card["phase"] == ("C4" if shape == "C4" else "C13")
-    picked = launched and not (aws and not going and ending is None)
-    assert ("reproduce" in card["procs"]) is (launched and not picked)
-    assert card["reservations"] == []
+    assert "reproduce" not in card["procs"] and card["reservations"] == []
 
 
-# --- 終わった AWS のカード（D56 §5.7 の表の下の文） -----
-
-
-def _finished_aws(tmp_path: Path) -> AwsWorld:
-    """棄却で終わり、再現の予約が残った AWS のカード。"""
-    return _aws_card(
-        tmp_path,
-        "C14",
-        outcome="GATE_FAILED",
-        checks={"repro_wanted": True},
-        reservations=["reproduce"],
-        repro=None,
-    )
-
-
-@pytest.mark.parametrize("during", ["alone", "done-pr", "stopped"])
-@pytest.mark.parametrize("how", ["0", "10", "6", "124", "1", "lost", "failed", "conflict"])
-@pytest.mark.parametrize("verdict", [ENV, RESULT, None])
-def test_the_end_of_a_finished_aws_cards_reproduction_is_not_picked_up(
-    tmp_path: Path, how: str, verdict: str | None, during: str
-) -> None:
-    """どの行でも、Voyager Research Engine は終わりを拾わず、
-    値を変えない（止めない・やり直さない・知らせない）。
-    終わりの PR が開いている間も、別の理由で止まっている間も同じ。"""
-    world = _finished_aws(tmp_path)
-    world.rig.step()
-    assert _launched_jobs(world) == [FIRST_JOB]
-    number = None if during == "alone" else _done_pr(world.rig)
-    marks = _stop(world.rig) if during == "stopped" else None
-    if how == "conflict":
-        world.put(
-            f"jobs/{FIRST_JOB}/done.json",
-            _done_bytes(FIRST_JOB, 6, False, ("RUN_ARTIFACT_CONFLICT",)),
-        )
-        world.machines.gone(FIRST_JOB)
-    else:
-        _aws_end(world, how, verdict)
-    for _ in range(3):
-        world.rig.step()
-    if marks is not None:
-        assert _stop_marks(world.rig) == marks  # 最初の問いだけが残る
-        world.rig.world.answer(world.rig.world.issue_for("TOOL_FAILURE").number, "1")
-        world.rig.step()
-    if number is not None:
-        _pass_checks(world.rig, number)
-    card = world.rig.card(CARD_ID)
-    assert card["repro"] is None and card["phase"] == "C14" and world.reasons() == []
-    assert "reproduce" in card["procs"] and card["reservations"] == []
-    assert _launched_jobs(world) == [FIRST_JOB] and _notices(world.rig) == []
-
-
-@pytest.mark.parametrize("how", ["0", "10", "6", "1", "lost", "running"])
-def test_the_answer_to_end_a_finished_aws_card_picks_up_nothing(tmp_path: Path, how: str) -> None:
-    """「このカードを終える」と重なっても、AWS の再現の終わりは拾わない（今のまま）。"""
-    world = _finished_aws(tmp_path)
-    world.rig.step()
-    _stop(world.rig)
-    if how != "running":
-        _aws_end(world, how, RESULT)
-    _answer_end(world.rig)
-    for _ in range(4):
-        world.rig.step()
-    card = world.rig.card(CARD_ID)
-    assert card["phase"] == "C14" and card["ending"] is None and card["repro"] is None
-    assert card["procs"] == {} and _reasons(world.rig) == [] and _notices(world.rig) == []
-    assert _launched_jobs(world) == [FIRST_JOB]
-
-
-@pytest.mark.parametrize("done_pr", [False, True])
-@pytest.mark.parametrize("how", [*CHECKS, "floor", "missing", "broken"])
-def test_a_finished_aws_cards_reproduction_that_does_not_launch_is_noticed(
-    tmp_path: Path, how: str, done_pr: bool
-) -> None:
-    """行 12・13: Mac と同じく、計算機を起こさず、止めて問わず、予約を外して知らせる。"""
-    world = _finished_aws(tmp_path)
-    key = f"runs/experiments/{EXPERIMENT}/v1/{OUTCOME_FILE}"
-    if how == "missing":
-        del world.client.objects[key]
-    elif how == "floor":
-        world.rig.world.before_repro_floor.add(world.rig.world.main)
-        world.put(key, origin_outcome(world.rig.world.main))
-    else:
-        world.put(key, b"{" if how == "broken" else _break_origin(world.rig, how)[0])
-    number = _done_pr(world.rig) if done_pr else None
-    for _ in range(3):
-        world.rig.step()
-    card = world.rig.card(CARD_ID)
-    assert card["repro"] is None and card["phase"] == "C14" and world.reasons() == []
-    assert card["reservations"] == [] and "reproduce" not in card["procs"]
-    assert _launched_jobs(world) == []
-    (issue,) = _notices(world.rig)
-    assert "起動の前に止まり、実行しなかった（未記録のまま）" in issue.body and not issue.comments
-    if number is not None:
-        _pass_checks(world.rig, number)
-
-
-# --- 「1 回目の再現の結果を採って続ける」（決定 12、仮置き 17） -----
-
-
-@pytest.mark.parametrize(
-    ("code", "verdict", "reasons", "repro"),
-    [
-        (6, ENV, ["REPRO_ENV_MISMATCH"], None),
-        (1, ENV, ["REPRO_ENV_MISMATCH"], None),
-        (6, RESULT, ["REPRO_MISMATCH"], "MISMATCH"),
-        (6, "RUN_ID_MISMATCH", ["REPRO_MISMATCH"], "MISMATCH"),
-        (2, RESULT, ["REPRO_MISMATCH"], "MISMATCH"),
-        (6, None, ["REPRO_MISMATCH"], "MISMATCH"),
-        (0, "REPRODUCED", [], "MATCH"),
-    ],
-)
-def test_taking_the_first_result_reads_it_like_any_other(
-    tmp_path: Path, code: int, verdict: str | None, reasons: list[str], repro: str | None
-) -> None:
-    world = _conflict_stop(tmp_path, exit_code=code)
-    if verdict is not None:
-        world.put(f"{BASE}/reproduction.json", _report(verdict))
-    _answer(world, "3")
-    for _ in range(2):
-        world.rig.step()
-    card = world.rig.card(CARD_ID)
-    assert world.reasons() == reasons and card["repro"] == repro
-    if reasons == ["REPRO_ENV_MISMATCH"]:
-        assert card["reasons"][0]["variant"] == REPRO_REDO
-    assert "repro_wanted" not in card["checks"] and card["reservations"] == []
-    assert _launched_jobs(world) == [FIRST_JOB]
-
-
-@pytest.mark.parametrize("verdict", UNREADABLE)
-def test_a_first_result_of_a_failed_command_is_not_taken(
-    tmp_path: Path, verdict: str | None
-) -> None:
-    world = _conflict_stop(tmp_path, exit_code=1)
-    if verdict is not None:
-        world.put(f"{BASE}/reproduction.json", _report(verdict))
-    _answer(world, "3")
-    for _ in range(3):
-        world.rig.step()
-    card = world.rig.card(CARD_ID)
-    assert world.reasons() == ["VERSION_DIR_CONFLICT"] and card["repro"] is None
-    (written,) = _runner_comments(world)  # 理由は 1 回だけ書く
-    assert "コマンドの失敗で、採れる結果が無い" in written
-
-
-def test_a_first_result_whose_report_cannot_be_reached_is_not_taken(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """報告に届かなければ、当てずに理由を書く。人間がもう一度「3」と書けば当たる。"""
-    from tools.ops.research_runner.store import S3Store, StoreUnavailable
-
-    world = _conflict_stop(tmp_path, exit_code=6)
-    world.put(f"{BASE}/reproduction.json", _report(ENV))
-    original = S3Store.read
-
-    def read(self: S3Store, key: str) -> bytes | None:
-        if key.endswith("reproduction.json"):
-            raise StoreUnavailable("偽物: 届かない")
-        return original(self, key)
-
-    _answer(world, "3")
-    with monkeypatch.context() as patch:
-        patch.setattr(S3Store, "read", read)
-        world.rig.step()
-    assert world.reasons() == ["VERSION_DIR_CONFLICT"]
-    assert "研究の保存先の報告を読めない" in _runner_comments(world)[0]
-    _answer(world, "3")
-    world.rig.step()
-    assert world.reasons() == ["REPRO_ENV_MISMATCH"]
-
-
-def test_the_new_explanation_is_used_only_for_new_issues(tmp_path: Path) -> None:
-    option = options_for("VERSION_DIR_CONFLICT", variant=REPRO_CONFLICT)[2]
-    assert option.action is Action.TAKE_FIRST_REPRO
-    assert option.label == (
-        "1 回目の再現の結果を採って続ける"
-        "（食い違った物の名前を確かめた後に選ぶ。計算機は起こさない）"
-    )
-    assert "ふつうの再現と同じ読み方で結果を記録する" in option.impact
-    assert "コマンドの失敗で結果が無ければ当てず" in option.impact
-    world = _conflict_stop(tmp_path)
-    body = world.rig.world.issue_for("VERSION_DIR_CONFLICT").body
-    assert option.impact in body
-    world.rig.step()
-    assert _runner_comments(world) == []  # 開いている issue には書き足さない
+# --- 答えの組 -----
 
 
 def test_only_the_redo_mark_adds_the_third_answer() -> None:
@@ -2007,23 +1431,3 @@ def test_a_match_clears_the_copies_of_every_attempt_on_the_mac(rig: Rig) -> None
     assert card["repro"] == "MATCH" and "repro:v1" in card["checks"]["deleted_places"]
     assert not [path for path in copies if path.exists()]
     assert all(path.exists() for path in (*kept, out / "reproduction.json"))
-
-
-def test_a_match_clears_the_copies_of_every_attempt_in_the_store(tmp_path: Path) -> None:
-    world = _aws_card(tmp_path, "C7", checks={"repro_wanted": True}, repro=None)
-    client: MemoryS3 = world.client
-    copies = [f"{BASE}/runs/a/x", f"{BASE}/redo-1/runs/b/x", f"{BASE}/redo-2/runs/c/x"]
-    kept = [f"{BASE}/reproduction.json", f"{BASE}/redo-1/reproduction.json", f"{BASE}/redo-1/n"]
-    for key in (*copies[:2], *kept):
-        world.put(key, _report(ENV))
-    world.rig.step()
-    argv = [str(part) for part in world.job(FIRST_JOB)["argv"]]  # type: ignore[attr-defined]
-    assert _option(argv, "--out") == f"{{out}}/{BASE}/redo-2"
-    world.put(copies[2], b"x")
-    _done(world, FIRST_JOB)
-    for _ in range(4):
-        world.rig.step()
-    card = world.rig.card(CARD_ID)
-    assert card["repro"] == "MATCH" and "repro:v1" in card["checks"]["deleted_places"]
-    assert not [key for key in copies if key in client.objects]
-    assert all(key in client.objects for key in kept)

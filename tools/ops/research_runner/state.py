@@ -7,8 +7,7 @@
   入った後・分析中 C7 の前。段ごとの状態は `stage_runs` が別のファイルに持つ）。
   `return_phase` は停止（C13）の前の状態、`reasons` は未解除の理由の集合（理由の識別子と issue の
   番号の組。D25 §4.3）。
-- **全体の状態**（表 2-2 の行）: G0 稼働（理由の集合が空。範囲「AWS の起動」の理由だけなら G0。
-  D40 §3.3.1）・G1 全体の停止中（それ以外の理由がある）・
+- **全体の状態**（表 2-2 の行）: G0 稼働（全体の停止に数える理由が無い）・G1 全体の停止中（ある）・
   G2 動いていない（前回の「1 歩」の後に再起動した。最初の「1 歩」で G0 か G1 へ戻し、各カードに
   e17 を当てる）。
 - **保存先**（仮置き 23）: `runs/runner/state/global.json` と
@@ -45,6 +44,7 @@ __all__ = [
     "MAIN_CI_PASS",
     "MAIN_CI_WAIT",
     "OpenReason",
+    "RETIRED_REASONS",
     "SCHEMA_VERSION",
     "StateStore",
     "format_time",
@@ -60,6 +60,9 @@ FAIL_LEDGER: Final = "ledger"
 #: 発想役のカードの定型 PR の CI の落ち（D25 §5.3 の 5）。
 FAIL_CI: Final = "ci"
 FAILURE_KINDS: Final = (FAIL_PREREG, FAIL_RUN, FAIL_LEDGER, FAIL_CI)
+#: AWS をやめて無くなった、全体の並びの止まりの理由（AWS の費用の上限。AWS の計算機の起動だけを
+#: 止めていた）。古い状態に残っていても、全体の停止に数えず、次の 1 歩が外す（D71 §7.13）。
+RETIRED_REASONS: Final = frozenset({"CLOUD_BUDGET"})
 #: 比較の基準の試みの状態の識別子の頭（`tools.ops.baselines.prereg.EXPERIMENT_PREFIX` と同じ値。
 #: 状態の保存先のツールが基準のツールに依らないよう、値を写して持つ。テストが同じ値を確かめる）。
 BASELINE_STATE_PREFIX: Final = "baseline_"
@@ -321,7 +324,7 @@ class GlobalState:
     @property
     def phase(self) -> GlobalPhase:
         """G1 は全体の停止に数える理由が 1 つでもある状態、G0 は無い状態（D25 §4.3 と、その
-        D40・D33 第14節の注記: 範囲「AWS の起動」「定型 PR の merge」の理由だけがある間は G0 の
+        D33 第14節・D45 §22 の注記: 範囲「定型 PR の merge」「段の起動」の理由だけがある間は G0 の
         まま）。"""
         return GlobalPhase.G1 if self.stop_reasons() else GlobalPhase.G0
 
@@ -329,15 +332,15 @@ class GlobalState:
         return {item.reason for item in self.reasons}
 
     def stop_reasons(self) -> list[OpenReason]:
-        """全体の停止に数える理由: 並びから範囲「AWS の起動」（D40 §3.3.1 の作り方 3）・
-        「定型 PR の merge」（D33 の決定 18）・「段の起動」（D45 §22）の理由を除いた残り。
+        """全体の停止に数える理由: 並びから範囲「定型 PR の merge」（D33 の決定 18）・「段の起動」
+        （D45 §22）の理由と、AWS をやめて無くなった理由（`RETIRED_REASONS`）を除いた残り。
         範囲「全体」だけでなく「カードと全体」「PR に合わせる」の全体の側の理由も
-        残す。理由の表に無い識別子も残す（止める側に倒す）。"""
-        return [item for item in self.reasons if _scope(item.reason) not in _PARTIAL_SCOPES]
-
-    def aws_launch_reasons(self) -> list[OpenReason]:
-        """範囲「AWS の起動」の理由（いまは `CLOUD_BUDGET` だけ。D40 §3.3.1）。"""
-        return [item for item in self.reasons if _scope(item.reason) is Scope.AWS_LAUNCH]
+        残す。ほかの、理由の表に無い識別子も残す（止める側に倒す）。"""
+        return [
+            item
+            for item in self.reasons
+            if item.reason not in RETIRED_REASONS and _scope(item.reason) not in _PARTIAL_SCOPES
+        ]
 
     def stage_launch_reasons(self) -> list[OpenReason]:
         """範囲「段の起動」の理由（いまは `STAGE_FAILED_TWICE` だけ。D45 §22）。"""
@@ -381,11 +384,11 @@ class GlobalState:
 
 
 #: 全体の停止に数えない範囲。
-_PARTIAL_SCOPES: Final = frozenset({Scope.AWS_LAUNCH, Scope.ROUTINE_MERGE, Scope.STAGE_LAUNCH})
+_PARTIAL_SCOPES: Final = frozenset({Scope.ROUTINE_MERGE, Scope.STAGE_LAUNCH})
 
 
 def _scope(identifier: str) -> Scope | None:
-    """理由の表の範囲（範囲は表で 1 つに決まるので状態に項目を足さない。D40 §3.3.1 の作り方 1）。
+    """理由の表の範囲（範囲は表で 1 つに決まるので状態に項目を足さない）。
     表に無い識別子は `None`。"""
     row = REASONS.get(identifier)
     return None if row is None else row.scope

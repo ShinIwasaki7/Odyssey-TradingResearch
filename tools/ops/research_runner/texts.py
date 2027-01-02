@@ -32,7 +32,6 @@ __all__ = [
     "MAIN_CI_WAIT_TITLE",
     "NOTICE_LABEL",
     "NOTICE_TITLE",
-    "MIRROR_TITLE",
     "PLACE_NOTICE_INTRO",
     "PLACE_NOTICE_TITLE",
     "REPRO_NOTICE_COMMAND",
@@ -64,7 +63,6 @@ __all__ = [
     "storage_notice_line",
     "storage_timeout_line",
     "step_failed_body",
-    "STRAY_TITLE",
     "PR_KIND_NAMES",
     "PullText",
     "REASON_HEADING",
@@ -90,14 +88,10 @@ __all__ = [
     "main_ci_wait_body",
     "main_ci_wait_failed",
     "merge_hold_text",
-    "mirror_body",
-    "mirror_line",
     "conversion_question",
     "missing_component_lines",
     "notice_body",
     "notice_line",
-    "stray_body",
-    "stray_line",
     "parse_answer",
     "place_label",
     "place_notice_line",
@@ -105,8 +99,6 @@ __all__ = [
     "screening_notice_line",
     "repro_redo_added",
     "repro_redo_refused",
-    "repro_take_added",
-    "repro_take_refused",
     "prereg_pull",
     "question_body",
     "question_title",
@@ -122,12 +114,6 @@ WEEKLY_TITLE: Final = "[runner] 週の要約"
 #: 答えを求めない知らせの issue（D33 の決定 11・仮置き 15）。止まりの issue とは別のラベル。
 NOTICE_LABEL: Final = "runner-notice"
 NOTICE_TITLE: Final = "[runner] 知らせ: 迂回か確かめられなかった merge"
-#: Voyager Research Engine の記録に無い目印の AWS の計算機の知らせ（D37 §5.6・仮置き 28。
-#: 答えを求めない。ラベルは `NOTICE_LABEL`）。
-STRAY_TITLE: Final = "[runner] 知らせ: 実行器の記録に無い AWS の計算機"
-#: Mac の結果の写しの食い違いの知らせ（D40 §4.6、H9 (a)。答えを求めない。ラベルは
-#: `NOTICE_LABEL`）。
-MIRROR_TITLE: Final = "[runner] 知らせ: Mac の結果の写しを止めたカード"
 #: 終わったカードの再現が失敗で終わった知らせ（D40 §0.5.12 の人間の決定「仮置き 2 は a」。答えを
 #: 求めない。ラベルは `NOTICE_LABEL`）。
 REPRO_NOTICE_TITLE: Final = "[runner] 知らせ: 終わったカードの再現が失敗で終わった"
@@ -139,9 +125,8 @@ REPRO_NOTICE_INTRO: Final = (
     "プログラムか環境が違って実行できなかった・コマンドが失敗した・途中で消えた（終了コードを"
     "書かずに処理が無くなった）・起動の前に止まったときは、結果を比べていないので記録しない"
     "（未記録のまま）。どれも、再現の予約と「実行中」の印を消した。"
-    "カードの段・判定・台帳は動かさず、やり直さない。印が消えたので、Mac の結果の保存先の正本を"
-    "研究の保存先（S3）に切り替える待ちは外れる。答えは要らない（Voyager Research Engine はこの "
-    "issue のコメントを読まない）。開いている間は同じ issue に追記し、閉じた後に新しく起きたら"
+    "カードの段・判定・台帳は動かさず、やり直さない。答えは要らない（Voyager Research Engine は"
+    "この issue のコメントを読まない）。開いている間は同じ issue に追記し、閉じた後に新しく起きたら"
     "新しい issue を作る。成績の数値・判定の値は書かない。"
 )
 #: 場所の記録を読めないカードの知らせ（D40 §8.7 の DA4。人間の決定 2026-12-13「確認 4 は 1」。
@@ -149,11 +134,10 @@ REPRO_NOTICE_INTRO: Final = (
 PLACE_NOTICE_TITLE: Final = "[runner] 知らせ: 場所の記録を読めないカード"
 #: その知らせの issue の本文の書き出し（行の前に置く）。
 PLACE_NOTICE_INTRO: Final = (
-    "カードの場所の記録（runs/runner/state/cloud/places/<カード>.json。Mac か AWS かを固定した"
+    "カードの場所の記録（runs/runner/state/cloud/places/<カード>.json。計算した場所を固定した"
     "ファイル）を読めないカードの知らせ（設計書 D40 の第0.5.13節・第8.7節の DA0〜DA9）。読めない"
-    "間、Voyager Research Engine はそのカードを Mac の枠にも AWS の台数にも 1 つ使っていると数え、"
-    "起動せず、片づけでも消さない（1 歩は止めない）。そのカードの実行記録が送りの待ち行列の"
-    "先頭にあると、送りが詰まり、Mac のカードの新しい起動も待つ。場所の記録を直すと、"
+    "間、Voyager Research Engine はそのカードを Mac の枠を 1 つ使っていると数え、"
+    "起動せず、片づけでも消さない（1 歩は止めない）。場所の記録を直すと、"
     "次の 1 歩から元の扱いに戻る。答えは要らない（Voyager Research Engine はこの issue のコメントを"
     "読まない）。同じカードは、読める記録に直った後にまた読めなくなるまで書き足さない。"
     "開いている間は同じ issue に追記し、閉じた後に新しく起きたら新しい issue を作る。"
@@ -571,30 +555,6 @@ def baseline_question_body(
     return "\n".join(lines) + "\n"
 
 
-def repro_take_added(*, job: str, options: Sequence[Option]) -> str:
-    """再現の仕事の食い違いの止まり（印の無いまま立った止まり）に、答え 3「1 回目の再現の結果を
-    採って続ける」を足したと書く追記（D37 §5.3.8 の確認 4。1 回だけ書く）。"""
-    lines = [
-        "追記: この止まりは元の実験の再現の仕事（外の仕事 "
-        f"{job}）の版のフォルダの食い違いなので、答えを 1 つ足す（D37 §5.3.8）。"
-        "答えの番号を次のとおりに改める（1・2 は変えない）:",
-        *(f"{index}. {option.label} — {option.impact}" for index, option in enumerate(options, 1)),
-        "3 を選ぶ前に、食い違った物の名前（done.json の食い違いの欄）が分析メモだけかを確かめる"
-        "（実行器は名前を読まない）。",
-    ]
-    return "\n".join(lines)
-
-
-def repro_take_refused(*, job: str, problems: Sequence[str]) -> str:
-    """答え 3「1 回目の再現の結果を採って続ける」を当てなかった理由（D37 §5.3.8 の確認 5。答え
-    1 つにつき 1 回書く。文末の次に取れる答えは仮置き 5 の人間の決定 2026-12-14）。"""
-    return (
-        f"答え 3（1 回目の再現の結果を採って続ける）は当てなかった。止まりは残る。"
-        f"1 回目の再現の仕事 {job} の記録: {'；'.join(problems)}。"
-        "答え 1・2 は今のまま使える。もう一度 3 と書けば確かめ直す"
-    )
-
-
 def repro_redo_added(*, options: Sequence[Option]) -> str:
     """環境違いで止まった再現の、答えが 2 つの古い止まりに、答え 3「元のプログラムで再現をやり直す」
     を足したと書く追記（D56 §6.4。1 回だけ書く）。"""
@@ -708,18 +668,6 @@ def notice_line(*, pr: int, commit: str, at: str, why: str) -> str:
     return f"- PR #{pr}・merge のコミット {commit[:7]}・{at}・{why}"
 
 
-def stray_line(*, instance: str, state: str, job: str | None, at: str) -> str:
-    """取り残しの知らせの 1 行（計算機の識別子・状態・仕事の識別子のタグ・見つけた時刻）。"""
-    return f"- 計算機 {instance}・状態 {state}・仕事の識別子のタグ {job or '（無い）'}・{at}"
-
-
-def mirror_line(*, card: str, count: int, at: str) -> str:
-    """写しの食い違いの知らせの 1 行（カードの名前・食い違った物の数・時刻だけ。人間の確認 5 の
-    1。物の名前は Voyager Research Engine の状態の下の層 2 の記録 `mirrored_results/<カード>.json`
-    の `conflict`）。"""
-    return f"- カード {card}・食い違った物 {count} 個・{at}"
-
-
 #: 事前スクリーニングの設定（`configs/runner/screening.yaml`）の形が違うので、カードを
 #: 取り出していない知らせ（答えを求めない。ラベルは `NOTICE_LABEL`）。
 SCREENING_CONFIG_NOTICE_TITLE: Final = (
@@ -805,45 +753,13 @@ REPRO_NOTICE_NOT_LAUNCHED: Final = "起動の前に止まり、実行しなか�
 
 def repro_notice_line(*, card: str, what: str, at: str) -> str:
     """終わったカードの再現の知らせの 1 行（カードの名前・何が起きたか（上の `REPRO_NOTICE_*`）・
-    時刻だけ。形は写しの食い違いの知らせの行 `mirror_line` にそろえる。終了コードの値は
-    書かない）。"""
+    時刻だけ。終了コードの値は書かない）。"""
     return f"- カード {card}・{what}・{at}"
 
 
 def place_notice_line(*, card: str, at: str) -> str:
-    """場所の記録を読めないカードの知らせの 1 行（カードの名前・読めないこと・時刻だけ。形は写しの
-    食い違いの知らせの行 `mirror_line` にそろえる）。"""
+    """場所の記録を読めないカードの知らせの 1 行（カードの名前・読めないこと・時刻だけ）。"""
     return f"- カード {card}・場所の記録を読めない・{at}"
-
-
-def mirror_body(lines: Sequence[str]) -> str:
-    """写しの食い違いの知らせの issue の本文（答えを求めない。D40 §4.6、H9 (a)）。"""
-    return (
-        "Mac のカードの結果のファイル（版のディレクトリ）を研究の保存先（S3）に写す途中で、"
-        "Voyager Research Engine が自分で写していない別の中身の物が S3 にあったので、そのカードの"
-        "写しだけを止めた知らせ（設計書 D40 の第4.6節）。カードは進み、結果は手元に残る（手元が"
-        "正本のまま。S3 を正本に切り替えない）。試行と台帳の行を結ぶ記録（束縛の記録）の写しは"
-        "止めていない。Voyager Research Engine は S3 の物を書き換えも消しもしない。人間が S3 の物と"
-        "手元を、名前と中身の指紋（SHA-256。中身から計算する値で、同じ中身なら同じ値）で見比べ、"
-        "S3 の物を消すか手元と同じ中身にすれば、次の 1 歩で写しが続く。"
-        "答えは要らない（Voyager Research Engine はこの issue のコメントを読まない）。"
-        "開いている間は同じ issue に追記し、閉じた後に新しく止めたら"
-        "新しい issue を作る。成績の数値・判定の値は書かない。\n\n" + "\n".join(lines) + "\n"
-    )
-
-
-def stray_body(lines: Sequence[str]) -> str:
-    """取り残しの知らせの issue の本文（答えを求めない。D37 §5.6・仮置き 28）。"""
-    return (
-        "目印（Project=odyssey-compute）のある AWS の計算機のうち、Voyager Research Engine の外の"
-        "仕事の記録（runs/runner/state/cloud/jobs/）に無いものの知らせ（D37 §5.6・§7、仮置き 28）。"
-        "Voyager Research Engine は消さず、止まらずに進んでいる。人間が手で出した仕事（手で "
-        "1 本出すツール）や AWS の上の検証なら、そのままでよい。心当たりが無ければ、AWS の画面で"
-        "確かめて人間が消す。どの計算機も自分の電源を切る予約で消える（D37 の仮置き 27）。"
-        "答えは要らない（Voyager Research Engine はこの issue のコメントを読まない）。"
-        "開いている間は同じ issue に追記し、閉じた後に新しく見つけたら新しい issue を作る。"
-        "成績の数値・判定の値は書かない。\n\n" + "\n".join(lines) + "\n"
-    )
 
 
 def notice_body(line: str) -> str:
@@ -1023,9 +939,6 @@ class WeeklyCounts:
     review_deferred: int = 0
     stops_new: Mapping[str, int] | None = None
     stops_waiting: int = 0
-    #: 答え待ちのうち、AWS の起動だけを止めている理由の数（`CLOUD_BUDGET`。全体の停止ではない。
-    #: D40 §3.3.1）。0 なら行の文はいまのまま。
-    stops_waiting_aws_launch: int = 0
     ideator_runs: int = 0
     cards_written: int = 0
     cards_discarded: int = 0
@@ -1057,16 +970,6 @@ class WeeklyCounts:
     main_ci_waited: int = 0
     merge_hold: str | None = None
     launch_waits_record: bool = False
-    #: AWS の月の費用の数え（D37 §12 の順 7。Voyager Research Engine に AWS の口があるときだけ。
-    #: ドル）。`None` なら行を出さない（いまの動き）。
-    cloud_month: str | None = None
-    cloud_used_usd: float = 0.0
-    cloud_reserved_usd: float = 0.0
-    cloud_storage_usd: float = 0.0
-    cloud_budget_usd: float = 0.0
-    #: その週に研究の保存先（S3）で自動で消した物の数と大きさ（D37 の仮置き 33）。
-    s3_deleted_files: int = 0
-    s3_deleted_gb: float = 0.0
 
 
 _DISCARD_ORDER: Final = {reason: index for index, reason in enumerate(DISCARD_REASONS)}
@@ -1120,11 +1023,6 @@ def weekly_body(*, start: str, end: str, counts: WeeklyCounts) -> str:
     stops = counts.stops_new or {}
     stop_items = "、".join(f"{key} {value}" for key, value in sorted(stops.items())) or "なし"
     waiting = f"答え待ち {counts.stops_waiting}"
-    if counts.stops_waiting_aws_launch:
-        waiting += (
-            f"（うち AWS の起動だけの止まり {counts.stops_waiting_aws_launch}。"
-            "全体の停止ではなく、Mac のカード・エージェント・発想役は続く）"
-        )
     taken = counts.taken_human + counts.taken_ai
     places = ""
     if counts.taken_places:
@@ -1161,16 +1059,6 @@ def weekly_body(*, start: str, end: str, counts: WeeklyCounts) -> str:
         f"ディスク: 空き {counts.disk_free_gb:.1f} GB、自動で消した {counts.deleted_files}・"
         f"{counts.deleted_gb:.1f} GB",
     ]
-    if counts.cloud_month is not None:
-        total = counts.cloud_used_usd + counts.cloud_reserved_usd + counts.cloud_storage_usd
-        lines.append(
-            f"AWS: 月の費用の数え（{counts.cloud_month}。UTC。Voyager Research Engine の数え）"
-            f"{total:.2f} ドル／上限 {counts.cloud_budget_usd:g} ドル（使った分 "
-            f"{counts.cloud_used_usd:.2f}・実行中の仕事の残りの"
-            f"予約 {counts.cloud_reserved_usd:.2f}・保存先の"
-            f"見込み {counts.cloud_storage_usd:.2f}）、S3 で自動で"
-            f"消した {counts.s3_deleted_files}・{counts.s3_deleted_gb:.1f} GB"
-        )
     if counts.needs_declaration:
         lines.append(f"申告の撤去を待つ審査: {counts.needs_declaration}")
     if counts.merges_bypassed or counts.merges_unverified:

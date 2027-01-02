@@ -31,10 +31,8 @@ from tools.ops.hypothesis_cards.repo import ToolFailure
 from tools.ops.research_runner.baseline_state import BaselineStore
 from tools.ops.research_runner.cli import EXEC_WORKTREE
 from tools.ops.research_runner.compute import (
-    COMPUTE_PATH,
     PLACE_AWS,
     PlaceStore,
-    load_compute,
 )
 from tools.ops.research_runner.disk import BYTES_PER_TRIAL
 from tools.ops.research_runner.resources import (
@@ -233,12 +231,12 @@ def ledger_root(repo: Path) -> Path:
 # --- 始める前の検査（決定 D46-N14） --------------------------------------------------------
 
 
-def _heavy(card: CardState, places: PlaceStore, *, store: bool) -> bool:
+def _heavy(card: CardState, places: PlaceStore) -> bool:
     """Voyager Research Engine の `_used` と同じ数え方で、このカードが Mac で
     重い計算をしているか。"""
     run = card.run or {}
     try:
-        place = places.working_place(card.card_id, store=store)
+        place = places.working_place(card.card_id)
     except ToolFailure:
         place = None  # 場所を読めないカードは Mac の側に数える（Voyager Research Engine と同じ）
     running = card.phase_enum in {CardPhase.C4, CardPhase.C5} or (
@@ -249,21 +247,11 @@ def _heavy(card: CardState, places: PlaceStore, *, store: bool) -> bool:
     return any(int(proc.get("slots", 0) or 0) > 0 for proc in card.procs.values())
 
 
-def _has_research_store(state_dir: Path) -> bool:
-    """研究の保存先の設定があるか（`state_dir` は `<リポジトリ>/runs/runner/state`）。設定を
-    読めなければ、あると読む（場所の記録のとおりに数える、いままでの動き）。"""
-    try:
-        return load_compute(state_dir.parents[2] / COMPUTE_PATH).research_bucket is not None
-    except (ToolFailure, OSError, ValueError, IndexError):
-        return True
-
-
 def runner_heavy(state_dir: Path) -> bool:
     """Voyager Research Engine が Mac で重い計算をしているか。状態が無い・読めなければ
     `RunnerUnreadable`。"""
     store = StateStore(state_dir)
     places = PlaceStore(state_dir / "cloud")
-    remote = _has_research_store(state_dir)
     try:
         state = store.load_global()
         if state is None:
@@ -274,7 +262,7 @@ def runner_heavy(state_dir: Path) -> bool:
         for item in BaselineStore(state_dir / "baselines").all():
             if store.card_path(item.experiment_id).is_file():
                 cards.append(store.load_card(item.experiment_id))
-        return any(_heavy(card, places, store=remote) for card in cards)
+        return any(_heavy(card, places) for card in cards)
     except (OSError, ValueError, LookupError, TypeError, AttributeError, RecursionError) as exc:
         raise RunnerUnreadable("Voyager Research Engine の状態を読めない") from exc
 

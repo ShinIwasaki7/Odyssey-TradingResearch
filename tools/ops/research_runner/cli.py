@@ -56,30 +56,15 @@ from tools.ops.research_runner.adapters import (
     SystemClock,
 )
 from tools.ops.research_runner.baseline_state import BaselineStore
-from tools.ops.research_runner.cloud import Ec2Machines, LedgerSource, S3LedgerSource
 from tools.ops.research_runner.commands import ALLOWED_PROGRAMS
-from tools.ops.research_runner.compute import (
-    COMPUTE_PATH,
-    PLACE_AWS,
-    ComputeSettings,
-    PlaceStore,
-    compute_from_view,
-    load_compute,
-)
+from tools.ops.research_runner.compute import PlaceStore
 from tools.ops.research_runner.figure_store import FigureStore, reset_figure
-from tools.ops.research_runner.final_copy import S3Downloader, final_reader
 from tools.ops.research_runner.gate import LocalGate
 from tools.ops.research_runner.pending import default_pending_file
-from tools.ops.research_runner.runner import CloudPorts, Paths, Ports, Runner
+from tools.ops.research_runner.runner import Paths, Ports, Runner
 from tools.ops.research_runner.runs import WrapperProcess
 from tools.ops.research_runner.state import FAILURE_KINDS, StateStore
 from tools.ops.research_runner.step_failure import StepFailures
-from tools.ops.research_runner.store import (
-    LocalStore,
-    S3Store,
-    VersionStores,
-    research_store_client,
-)
 from tools.ops.research_runner.streaks import reset_streaks
 from tools.ops.research_runner.texts import merge_hold_text, place_label
 from tools.ops.research_runner.workers import ClaudeWorkers
@@ -88,11 +73,10 @@ __all__ = [
     "RUNNER_TOOLS",
     "SYSTEM_PATH",
     "build_runner",
-    "cloud_ports",
-    "origin_settings",
     "launchd_path",
     "main",
     "plist_text",
+    "require_local_ledger",
 ]
 
 EXEC_WORKTREE = Path(".claude/worktrees/runner-exec")
@@ -107,78 +91,36 @@ RUNNER_TOOLS: Final = (UV, *sorted(ALLOWED_PROGRAMS))
 SYSTEM_PATH: Final = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")
 
 
-def cloud_ports(
-    settings: ComputeSettings, paths: Paths
-) -> tuple[VersionStores | None, CloudPorts | None]:
-    """研究の保存先と AWS の口（`configs/runner/compute.yaml` に研究の保存先の名前があるときだけ。
-    D37 §5.3.1・§5.7、実装 PR 5 の仮置き 1）。無ければ両方 `None`（いまの動き: 手元の `runs/`
-    だけ）。口を作るだけで AWS は呼ばない。"""
-    aws = settings.aws
-    if aws is None or aws.research_bucket is None:
-        return None, None
-    places = PlaceStore(paths.cloud_dir)
-    profile = aws.profile
-    bucket = aws.research_bucket
-    remote = S3Store(
-        bucket=bucket,
-        client_factory=lambda: research_store_client(profile=profile),
-    )
-    stores = VersionStores(
-        local=LocalStore(paths.repo),
-        remote=remote,
-        is_remote=lambda card_id: places.place_of(card_id) == PLACE_AWS,
-        workcopy_root=aws.workcopy_root,
-        # 正本を S3 に切り替えた Mac のカード（D40 §4.2、実装 PR 4）も研究の保存先から読む。
-        results_remote=places.results_on_s3,
-    )
-    return stores, CloudPorts(
-        settings=aws,
-        machines=Ec2Machines.for_profile(profile),
-        # 最終検証の作業用の写し（D37 §5.3.4、実装 PR 8）: run の詳細は Voyager Research Engine
-        # 専用の利用者の名乗りで、封印のデータは最終検証の読み手の役割の一時の名乗りで取ってくる
-        # （どちらも作るだけでは AWS を呼ばない）。
-        research_reader=S3Downloader(
-            bucket=bucket, client_factory=lambda: research_store_client(profile=profile)
-        ),
-        final_reader=lambda name: final_reader(bucket, profile, name),
-    )
+def require_local_ledger(view: Callable[[], RepoView], exec_worktree: Path) -> None:
+    """試行台帳の保存先の宣言が手元であることを確かめる（`origin/main` の時点。読めなければ
+    実行用の worktree のファイル）。手元でなければ `ToolFailure` で、1 歩を始めない。
 
-
-def ledger_source(root: Path) -> LedgerSource | None:
-    """試行台帳の保存先の宣言（`root` の下の宣言のファイル）が S3 なら、その正本を読む口
-    （D37 §5.4.3）。手元のファイルなら `None`。"""
+    評価のコマンドは宣言のとおりに台帳へ書くので、宣言が S3 のまま進むと、書いた行を手元に写す
+    コードがもう無く、行が失われたように見える（D71 §7.13）。
+    """
     from odyssey_fx.app.config.trial_ledger_store import (
+        TRIAL_LEDGER_STORE_PATH,
         TrialLedgerStoreKind,
         load_trial_ledger_store,
     )
 
-    declaration = load_trial_ledger_store(root)
-    if declaration.kind is not TrialLedgerStoreKind.S3 or declaration.s3 is None:
-        return None
-    return S3LedgerSource.for_declaration(declaration.s3.bucket, declaration.s3.profile)
-
-
-def origin_settings(
-    view: Callable[[], RepoView], exec_worktree: Path
-) -> tuple[ComputeSettings, LedgerSource | None]:
-    """実行の場所の設定と台帳の保存先の宣言を `origin/main` の時点から読む（取り出しと同じ参照。
-    設定の PR の merge だけで切り替わる。D37 §5.7・§5.4.5、Codex 7 巡目の指摘）。`origin/main` を
-    読めなければ実行用の worktree のファイルから読む。"""
-    from odyssey_fx.app.config.trial_ledger_store import TRIAL_LEDGER_STORE_PATH
-
     try:
-        origin = view()
-        settings = compute_from_view(origin)
-        declaration = origin.read(TRIAL_LEDGER_STORE_PATH.as_posix())
+        declared = view().read(TRIAL_LEDGER_STORE_PATH.as_posix())
     except ToolFailure:
-        return load_compute(exec_worktree / COMPUTE_PATH), ledger_source(exec_worktree)
-    with tempfile.TemporaryDirectory() as folder:
-        root = Path(folder)
-        if declaration is not None:
-            target = root / TRIAL_LEDGER_STORE_PATH
-            target.parent.mkdir(parents=True)
-            target.write_bytes(declaration)
-        return settings, ledger_source(root)
+        kind = load_trial_ledger_store(exec_worktree).kind
+    else:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            if declared is not None:
+                target = root / TRIAL_LEDGER_STORE_PATH
+                target.parent.mkdir(parents=True)
+                target.write_bytes(declared)
+            kind = load_trial_ledger_store(root).kind
+    if kind is not TrialLedgerStoreKind.LOCAL:
+        raise ToolFailure(
+            f"試行台帳の宣言（{TRIAL_LEDGER_STORE_PATH.as_posix()}）が手元でない。AWS を使う部分は"
+            "消したので、store: local に戻すまで進めない"
+        )
 
 
 def build_runner(repo: Path, exec_worktree: Path, snapshots: Path) -> Runner:
@@ -197,10 +139,7 @@ def build_runner(repo: Path, exec_worktree: Path, snapshots: Path) -> Runner:
         # （worktree の汚れを写さない）。
         return git.snapshot(git.origin_main())
 
-    # 実行の場所の設定と台帳の保存先の宣言は `origin/main` から読む（D37 §5.7・§5.4）。
-    settings, ledger = origin_settings(view, exec_worktree)
-    stores, cloud = cloud_ports(settings, paths)
-
+    require_local_ledger(view, exec_worktree)
     ports = Ports(
         clock=clock,
         git=git,
@@ -209,19 +148,13 @@ def build_runner(repo: Path, exec_worktree: Path, snapshots: Path) -> Runner:
         system=LocalSystem(),
         wrapper=WrapperProcess(),
         evaluation=LocalEvaluation(snapshots),
-        # エージェント入力用ディレクトリと分析役の出力も、AWS のカードは保存先の口で読み書きする
-        # （D37 §5.3.4）。
-        workers=ClaudeWorkers(repo=repo, view=view, procs=procs, clock=clock, stores=stores),
+        workers=ClaudeWorkers(repo=repo, view=view, procs=procs, clock=clock),
         gate=LocalGate(
             repo=repo,
             exec_worktree=exec_worktree,
             view=view,
             is_ancestor=git.is_ancestor_checked,
-            stores=stores,
         ),
-        stores=stores,
-        cloud=cloud,
-        ledger=ledger,
     )
     return Runner(paths, ports)
 
@@ -304,17 +237,10 @@ def _status(repo: Path) -> int:
         return 0
     reasons = ", ".join(sorted({item.reason for item in state.stop_reasons()})) or "なし"
     line = f"全体: {state.phase.value}（未解除の理由: {reasons}）"
-    aws_launch = sorted({item.reason for item in state.aws_launch_reasons()})
-    if aws_launch:
-        # 範囲「AWS の起動」の理由は全体の停止に数えないので、「全体」の行の中に分けて書く
-        # （D40 §3.5・仮置き 6）。
-        line += (
-            f"／AWS の起動だけ止まっている（未解除の理由: {', '.join(aws_launch)}。"
-            "Mac のカード・エージェント・発想役は続く）"
-        )
     stage_launch = sorted({item.reason for item in state.stage_launch_reasons()})
     if stage_launch:
-        # 範囲「段の起動」も全体の停止に数えない（D45 §22）。
+        # 範囲「段の起動」の理由は全体の停止に数えないので、「全体」の行の中に分けて書く
+        # （D45 §22）。
         line += (
             f"／段の比較の段の起動だけ止まっている（未解除の理由: {', '.join(stage_launch)}。"
             "カードは進む）"
