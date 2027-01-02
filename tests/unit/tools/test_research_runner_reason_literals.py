@@ -30,6 +30,8 @@ _UPPER = re.compile(r"[A-Z_]{5,}")
 #: 止まり理由でない大文字の文字列（着手時の main c93dbb6 で数えた 53 個。値の意味ごとに並べた）。
 NON_REASON_LITERALS = frozenset(
     {
+        # AWS をやめて無くなった理由（古い状態から外すための一覧 `RETIRED_REASONS`。D71 §7.13）。
+        "CLOUD_BUDGET",
         # 審査・候補の結果（試行台帳・審査台帳の値と、カードの `review`）。
         "PROCEED",
         "DO_NOT_PROCEED",

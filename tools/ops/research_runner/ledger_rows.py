@@ -18,7 +18,6 @@ from typing import Any, Final
 __all__ = [
     "REVIEW_RESULTS",
     "LedgerLineage",
-    "executed_versions",
     "finished_verdict",
     "has_candidate_row",
     "has_consumption_row",
@@ -29,7 +28,6 @@ __all__ = [
     "review_row_count",
     "screening_experiments",
     "stage_experiments",
-    "start_row_count",
 ]
 
 REVIEW_RESULTS: Final = frozenset({"PROCEED", "DO_NOT_PROCEED", "DEFERRED"})
@@ -158,32 +156,6 @@ def finished_verdict(data: bytes | None, experiment_id: str, execution: int) -> 
     return found
 
 
-def executed_versions(data: bytes) -> tuple[set[tuple[str, int]], int]:
-    """試行台帳に行がある、実験の名前と版の組と、読めない行の数。
-
-    研究の保存先からの持ち帰り（D71 §3.3）が、実行した版のディレクトリの欠けを見つけるために使った。
-    持ち帰りのツールは消したので、今は使う所が無い（D71 §7.9 の 161）。
-    読むのは実験の名前と版だけ（結果は読まない）。空の行は数えない。
-    """
-    found: set[tuple[str, int]] = set()
-    broken = 0
-    for line in data.splitlines():
-        if not line.strip():
-            continue
-        try:
-            item = json.loads(line)
-        except (ValueError, RecursionError):
-            broken += 1
-            continue
-        body = _body(item) if isinstance(item, dict) else {}
-        name, version = body.get("experiment_name"), body.get("experiment_version")
-        if isinstance(name, str) and type(version) is int:
-            found.add((name, version))
-        else:
-            broken += 1
-    return found, broken
-
-
 def latest_verdicts(data: bytes) -> tuple[dict[tuple[str, int], str | None], int]:
     """試行台帳の、実験の名前と版ごとの最新の結末の行の判定の語彙と、読めない行の数。
 
@@ -233,19 +205,6 @@ def screening_experiments(data: bytes) -> tuple[str, ...]:
 def stage_experiments(data: bytes) -> tuple[str, ...]:
     """段の行の、カードの実験の名前（D45 §21）。"""
     return _experiments_of(data, STAGE_KIND, STAGE_PREFIX)
-
-
-def start_row_count(data: bytes | None, experiment_name: str, experiment_version: int) -> int:
-    """試行台帳のうち、この実験の名前と版の開始の行（`event` = `STARTED`）の数（D37 §5.8 の e9。
-    外の仕事が消えたとき「この実行の開始の行があるか」を、起こす前の数と比べて見る）。識別子と
-    行の種類のほかは読まない。"""
-    return sum(
-        1
-        for row in _rows(data or b"")
-        if (body := _body(row)).get("event") == "STARTED"
-        and body.get("experiment_name") == experiment_name
-        and str(body.get("experiment_version")) == str(experiment_version)
-    )
 
 
 def has_consumption_row(data: bytes | None, experiment_id: str, execution: int) -> bool:

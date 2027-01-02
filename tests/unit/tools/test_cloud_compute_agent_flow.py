@@ -37,7 +37,6 @@ from tools.cloud.compute_agent.job import (
 )
 from tools.cloud.compute_agent.store import StoreError, file_sha256
 from tools.cloud.compute_agent.upload import upload_other_outputs, upload_runs
-from tools.ops.research_runner.cloud import marks_of
 from tools.ops.run_experiment import EXIT_TIMED_OUT
 
 JOB = "card-run-v1-a1"
@@ -734,11 +733,15 @@ def test_the_plan_carries_the_same_result_as_the_done_mark(tmp_path: Path, mode:
     s.agent(mode="ok" if mode == "conflict" else mode).run()
     done = s.done()
     result = json.loads(s.store.text(f"jobs/{JOB}/reflect_plan.json"))["result"]
-    marks = marks_of(result, "計画")
-    assert marks == marks_of(done, "done.json")
-    assert (marks.status == "failed") is (mode in {"incomplete", "link_run"})
-    assert marks.timed_out is (mode == "sleep")
-    assert marks.conflicts == (("RUN_ARTIFACT_CONFLICT",) if mode == "conflict" else ())
+
+    def marks(data: dict[str, Any]) -> tuple[Any, ...]:
+        kinds = [sorted({item["kind"] for item in data[key]}) for key in ("failures", "conflicts")]
+        return (data["status"], data["exit_code"], data["timed_out"], *kinds)
+
+    assert marks(result) == marks(done)
+    assert (done["status"] == "failed") is (mode in {"incomplete", "link_run"})
+    assert done["timed_out"] is (mode == "sleep")
+    assert marks(done)[-1] == (["RUN_ARTIFACT_CONFLICT"] if mode == "conflict" else [])
     # 種類だけを書く（場所と説明は書かない）。
     assert all(set(item) == {"kind"} for item in [*result["failures"], *result["conflicts"]])
 

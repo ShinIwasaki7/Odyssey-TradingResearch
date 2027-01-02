@@ -1,5 +1,5 @@
 """換算が原因で失敗した期間のある版を、分析・報告の前に止めて問う（D25 §4.6・§4.7 の
-`CONVERSION_STALE`）。人工の世界で確かめる。AWS を呼ばない。
+`CONVERSION_STALE`）。人工の世界で確かめる。
 
 - 読むのは、期間ごとの状態と、失敗した run の記録票の理由の種類だけ。問いに出すのは、理由の種類と
   期間の数だけ（run の識別子・日付・値は出さない）。
@@ -20,7 +20,6 @@ from odyssey_fx.backtest.trace.result import RunStatus
 from odyssey_fx.evaluation.adapters.fs_store import CONVERSION_REASON_PREFIX, OTHER_REASON_KIND
 from tests.fixtures.hypothesis_cards import card_bytes, card_data
 from tests.fixtures.research_runner import Rig, make_rig
-from tests.unit.tools import test_research_runner_cloud_flow as cloud_flow
 from tests.unit.tools.test_research_runner_flow import (
     CARD_ID,
     EXPERIMENT,
@@ -254,28 +253,6 @@ def test_a_yen_pair_is_not_checked(rig: Rig, monkeypatch: pytest.MonkeyPatch) ->
     _run_version(rig, 1)
     _until(rig, "C2")
     assert rig.evaluation.period_reads == 0
-
-
-def test_an_aws_card_reads_the_manifest_from_the_research_store(tmp_path: Path) -> None:
-    """AWS のカードは、失敗した run の記録票だけを研究の保存先から読む（一覧はしない）。"""
-    world = cloud_flow._aws_world(tmp_path)
-    cloud_flow._to_c4(world)
-    world.rig.evaluation.periods = (FailedPeriod("standard/fold0/TRAIN", RUNS[0]),)
-    world.put(f"runs/{RUNS[0]}/manifest.json", json.dumps({"reason_kind": STALE}).encode())
-    world.put(f"runs/{RUNS[1]}/manifest.json", json.dumps({"reason_kind": STALE}).encode())
-    world.finish()
-    for _ in range(6):
-        world.rig.step()
-        if "CONVERSION_STALE" in world.reasons():
-            break
-    assert world.reasons() == ["CONVERSION_STALE"]
-    keys = [
-        (name, kwargs.get("Key") or kwargs.get("Prefix"))
-        for name, kwargs in world.client.calls
-        if str(kwargs.get("Key") or kwargs.get("Prefix")).startswith((f"runs/{RUNS[0]}", "runs/b"))
-        and name != "put_object"
-    ]
-    assert keys == [("get_object", f"runs/{RUNS[0]}/manifest.json")]
 
 
 # --- 期間ごとの状態の記録の読み（実物の口） ----------------------------------------------------

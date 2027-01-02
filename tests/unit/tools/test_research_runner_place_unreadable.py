@@ -2,13 +2,12 @@
 人間の決定 2026-12-13「問い 1
 は a 両方」）。
 
-場所の記録（`runs/runner/state/cloud/places/<カード>.json`）を読めないカードは、Mac の枠にも AWS の
-台数にも 1 つ使っていると多めに数え、片づけでは消さず、起動もしない。1 枚の読めない記録で 1 歩の段
+場所の記録（`runs/runner/state/cloud/places/<カード>.json`）を読めないカードは、Mac の枠を 1 つ
+使っていると多めに数え、片づけでは消さず、起動もしない。1 枚の読めない記録で 1 歩の段
 （片づけ・起動・取り出し）をツールの失敗にせず、ディスクが下限を割っていればディスク不足の止まり
 （`DISK_LOW`）が立ち、ほかのカードの起動と取り出しは続く。読める記録の動きは変えない。
 
-データはすべて人工（成績・判定の値を読まない・書かない）。AWS を呼ばない（計算機・保存先の口は
-偽物）。
+データはすべて人工（成績・判定の値を読まない・書かない）。
 """
 
 from __future__ import annotations
@@ -19,22 +18,14 @@ from typing import Any
 
 import pytest
 
-from tests.fixtures.research_runner import CARD_ID, START, FakeIssue, Rig, make_rig
-from tests.fixtures.research_store import MemoryS3, memory_store
-from tests.unit.tools.test_research_runner_cloud_flow import _aws_world
+from tests.fixtures.research_runner import CARD_ID, QUEUE, RAW, START, FakeIssue, Rig, make_rig
 from tests.unit.tools.test_research_runner_disk import GB, _card, _hex, _runs_of, _save
-from tests.unit.tools.test_research_runner_intake_placement import (
-    _assembled,
-    _auto_yaml,
-    _mac_card_for_review,
-    _place_yaml,
-    _put_card,
-    _record,
-)
+from tests.unit.tools.test_research_runner_intake_placement import _put_card
+from tools.ops.hypothesis_cards.generate import experiment_path
 from tools.ops.hypothesis_cards.repo import ToolFailure
 from tools.ops.research_runner import runner as runner_module
 from tools.ops.research_runner.compute import PlaceStore
-from tools.ops.research_runner.runner import Runner, _Context
+from tools.ops.research_runner.runner import _Context
 from tools.ops.research_runner.state import (
     CardState,
     OpenReason,
@@ -42,7 +33,6 @@ from tools.ops.research_runner.state import (
     format_time,
     write_json,
 )
-from tools.ops.research_runner.store import LocalStore, StoreUnavailable, VersionStores
 from tools.ops.research_runner.texts import NOTICE_LABEL, PLACE_NOTICE_INTRO, PLACE_NOTICE_TITLE
 
 pytestmark = pytest.mark.repo_inputs(
@@ -157,7 +147,7 @@ def test_the_disk_low_stop_is_released_by_the_check_with_an_unreadable_record(
 
 def test_other_cards_still_launch_and_the_unreadable_card_does_not(tmp_path: Path) -> None:
     """読めない記録のカードが起動待ち（C3）にいても、その後ろのカードの審査は起動する。読めない
-    カード自身は Mac にも AWS にも起動しない。"""
+    カード自身は起動しない。"""
     rig = make_rig(tmp_path)
     broken = _card(BROKEN, EXP_BROKEN, 1, phase="C3", review=None, gate=False, repro=None)
     _save(rig, broken, _waiting_review())
@@ -170,58 +160,37 @@ def test_other_cards_still_launch_and_the_unreadable_card_does_not(tmp_path: Pat
     assert _unread_notes(notes)
 
 
-def test_the_intake_continues_with_an_unreadable_record_under_auto(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """`place: auto`（組み立てた Voyager Research Engine を通す）: 読めない記録のカードがあっても
-    取り出しは続き、
-    振り分けの入力で AWS の進行中にも Mac の使っている枠にも 1 つと数える。"""
-    world = _aws_world(tmp_path)
-    rig = world.rig
-    step = _assembled(world, monkeypatch, _auto_yaml())
-    _put_card(rig, BROKEN, "C13", None)
-    _break(rig)
-    notes = step()
-    assert _failures(notes) == []
-    assert CARD_ID in rig.state()["cards"]
-    record = _record(rig, CARD_ID)
-    assert record["inputs"]["aws_cards"] == 1
-    assert record["inputs"]["mac_used_slots"] == 1
-    assert record["place"] == "aws"
+def _mac_card_for_review(rig: Rig, card_id: str) -> None:
+    """Mac のカード（場所の記録なし）を審査の起動を待つ段に置く（同じ 1 歩の起動の順で審査が
+    Mac の枠 1 つで起動する）。"""
+    experiment = f"c_{card_id.replace('-', '_')}_gbpusd"
+    rig.world.put_on_main(
+        {experiment_path(experiment, version): b"snapshots: {}\n" for version in (1, 2)}
+    )
+    _put_card(
+        rig,
+        card_id,
+        "C10",
+        None,
+        version=2,
+        executions={"2": {"experiment_id": "a" * 64, "execution": 1}},
+        repro="MATCH",
+        reservations=["review"],
+        checks={"gate_passed": True},
+    )
 
 
-def test_an_unreadable_record_fills_the_last_aws_machine(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """AWS の進行中 2 枚（上限 3）＋ 読めない記録 1 枚: 台数に空きが無いと読み、Mac に回す（理由
-    `machines`）。"""
-    world = _aws_world(tmp_path)
-    rig = world.rig
-    step = _assembled(world, monkeypatch, _auto_yaml())
-    for number in range(2):
-        _put_card(rig, f"h-2026110{number + 1}-aws-{number}", "C13", "aws")
-    _put_card(rig, BROKEN, "C13", None)
-    _break(rig)
-    step()
-    record = _record(rig, CARD_ID)
-    assert (record["place"], record["reason"]) == ("mac", "machines")
-    assert record["inputs"]["aws_cards"] == 3
-
-
-def test_an_unreadable_record_fills_the_last_mac_slot_under_place_mac(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """`place: mac`: 審査が Mac の枠 1 つを使い、読めない記録がもう 1 つと数えられて枠が埋まる
+def test_an_unreadable_record_fills_the_last_mac_slot(tmp_path: Path) -> None:
+    """審査が Mac の枠 1 つを使い、読めない記録がもう 1 つと数えられて枠が埋まる
     （取り出さない）。読めない記録が無ければ取り出す。"""
     for broken in (True, False):
-        world = _aws_world(tmp_path / str(broken))
-        rig = world.rig
-        step = _assembled(world, monkeypatch, _place_yaml("mac"))
+        rig = make_rig(tmp_path / str(broken))
+        rig.world.put_on_main({QUEUE: RAW})
         _mac_card_for_review(rig, "h-20261102-mac-review")
         _put_card(rig, BROKEN, "C13", None)
         if broken:
             _break(rig)
-        notes = step()
+        notes = rig.step()
         assert _failures(notes) == []
         assert "review" in rig.card("h-20261102-mac-review")["procs"]
         assert (CARD_ID in rig.state()["cards"]) is (not broken)
@@ -286,24 +255,6 @@ def test_an_unreadable_record_is_never_cleaned(tmp_path: Path) -> None:
     assert runner._cleanable(ctx, card, low_disk=False) == []
     assert runner._cleanable(ctx, card, low_disk=True) == []
     assert len(_unread_notes(tuple(ctx.notes))) == 1
-
-
-def test_the_budget_list_marks_an_unreadable_card(tmp_path: Path) -> None:
-    """予算の止まりの問いの「起こせずに待っている AWS のカード」の一覧は、読めない記録のカードも
-    AWS の側に数えて載せ、「場所の記録を読めない」と添える（一覧を作るために失敗しない）。"""
-    rig = make_rig(tmp_path)
-    trigger = _card(WAITING, EXP_WAITING, 1, phase="C3", review=None, gate=False, repro=None)
-    broken = _card(BROKEN, EXP_BROKEN, 1, phase="C3", review=None, gate=False, repro=None)
-    mac = _card("h-20261125-mac", "c_mac", 1, phase="C3", review=None, gate=False, repro=None)
-    _save(rig, trigger, broken, mac)
-    PlaceStore(rig.paths.cloud_dir).fix(WAITING, "aws", format_time(START))
-    _break(rig)
-    ctx = _ctx(rig)
-    lines = rig.runner()._budget_waiting(ctx, ctx.cards[WAITING])
-    assert lines[1:] == [
-        f"- {WAITING}（C3 起動待ち）",
-        f"- {BROKEN}（C3 起動待ち・場所の記録を読めない）",
-    ]
 
 
 # --- 人間の答え: 読めない記録のカードに「終える」「実行し直す」を当てない ----------------------
@@ -373,80 +324,17 @@ def test_the_launch_check_applies_the_mac_diff_check_to_an_unreadable_run(tmp_pa
     assert runner._exec_ready(_ctx(rig)) is True
 
 
-def test_an_unreachable_error_on_an_unreadable_card_is_a_mac_tool_failure(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """S3・EC2 に届かない例外の受け手（`_advance`）: 読めない記録のカードは、いまの Mac のカード
-    と同じツールの失敗にする（受け手の中で失敗しない。AWS の 6 時間の待ちにしない）。"""
+def test_an_unreadable_card_is_never_read_as_a_mac_card_in_its_own_step(tmp_path: Path) -> None:
+    """カード自身の段: 場所の記録を読めない間は、起動の印の照合も run の見張りもせず、そのカードの
+    ツールの失敗にする（D40 §8.7 の D2 a）。"""
     rig = make_rig(tmp_path)
-    _save(rig, _card(BROKEN, EXP_BROKEN, 1, phase="C3", review=None, gate=False, repro=None))
+    _running_broken(rig)
     _break(rig)
-    runner = rig.runner()
-    calls: list[str] = []
-
-    def unreachable(self: Runner, ctx: _Context, card: CardState) -> None:
-        raise StoreUnavailable("試験: 届かない")
-
-    def tool(self: Runner, ctx: _Context, card: CardState, detail: str) -> None:
-        calls.append("tool")
-
-    def cloud(self: Runner, ctx: _Context, card: CardState, detail: str) -> None:
-        calls.append("cloud")
-
-    monkeypatch.setattr(Runner, "_cloud_poll_procs", unreachable)
-    monkeypatch.setattr(Runner, "_tool_failure", tool)
-    monkeypatch.setattr(Runner, "_cloud_unreachable", cloud)
-    ctx = _ctx(rig)
-    runner._advance(ctx, ctx.cards[BROKEN])
-    assert calls == ["tool"]
-
-
-# --- 確認 9（DA9）: 実行記録の送りが詰まる場面（この PR の前からある動きを事実として固定） ---
-
-
-@pytest.mark.parametrize(
-    ("stuck", "low_disk"),
-    [(False, False), (True, False), (True, True)],
-    ids=["no-record-waiting", "stuck", "stuck-low-disk"],
-)
-def test_a_stuck_record_of_an_unreadable_card_holds_mac_launches_but_disk_low_still_rises(
-    tmp_path: Path, stuck: bool, low_disk: bool
-) -> None:
-    """読めない記録のカードの実行記録が送りのキューの先頭にあると、送り（`_exec_flow` →
-    `_commit_exec`）は版のディレクトリの保存先を選べずに段のツールの失敗になり続け、台帳の行は
-    未コミットのまま残る。その間、起動の前の検査（`_exec_ready`）が偽なので、Mac のカードの
-    新しい起動（ここでは審査）も待つ。ディスク不足の止まりは立つ（人間の決定 2026-12-13 の
-    確認 9「このまま認め、設計書と PR に正しく書く」。実行記録の順は変えない）。"""
-    rig = make_rig(tmp_path)
-    # 研究の保存先のある Voyager Research Engine と同じく、
-    # 版のディレクトリの保存先を場所の記録で選ぶ（保存先は
-    # 偽物。試行台帳は手元のまま）。
-    places = PlaceStore(rig.paths.cloud_dir)
-    rig.stores = VersionStores(
-        local=LocalStore(rig.world.repo),
-        remote=memory_store(MemoryS3()),
-        is_remote=lambda card_id: places.place_of(card_id) == "aws",
-        workcopy_root=tmp_path / "workcopy",
-    )
-    step = rig.step
-    _mac_card_for_review(rig, "h-20261102-mac-review")
-    run = {"version": 1, "version_dir": str(rig.paths.version_dir(EXP_BROKEN, 1))}
-    requests = [{"version": 1, "purpose": "run"}] if stuck else []
-    _put_card(rig, BROKEN, "C13", None, run=run, exec_requests=requests)
-    _break(rig)
-    if stuck:
-        rig.wrapper.append_lines(1)  # 読めないカードの run が書いた、未コミットの人工の台帳の行
-    rig.system.disk = 10 * GB if low_disk else rig.system.disk
-    notes = step()
-    launched = "review" in rig.card("h-20261102-mac-review")["procs"]
-    if low_disk:
-        assert rig.world.issue_for("DISK_LOW") and not launched
-        return
-    assert launched is (not stuck)  # 詰まりが無ければ起動する。詰まると起動も待つ
-    stuck_notes = [note for note in notes if note.startswith("ツールの失敗") and "読めない" in note]
-    assert bool(stuck_notes) is stuck
-    if stuck:
-        assert rig.state()["exec_queue"][0]["card"] == BROKEN
+    runner, ctx = rig.runner(), _ctx(rig)
+    card = ctx.cards[BROKEN]
+    runner._advance(ctx, card)
+    assert card.phase == "C4" and card.retries["TOOL_FAILURE"] == 1
+    assert any("ツールの失敗（やり直す）" in note for note in ctx.notes)
 
 
 # --- 確認 4（DA4）: 知らせの issue にも 1 行出す ------------------------------------------------

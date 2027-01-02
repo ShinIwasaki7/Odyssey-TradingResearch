@@ -59,7 +59,7 @@ def run_stage_command(
     card_id: str, number: int, *, snapshots: str, out: str, ledger_root: str | None = None
 ) -> list[str]:
     """段 1 つを実行する固定の形（段の worktree のルートディレクトリで実行する）。`ledger_root` は
-    試行台帳の保存先が手元のときの実行用の worktree。S3 のときは `None`（引数を付けない）。"""
+    実行用の worktree（試行台帳の正本がある場所）。`None` なら引数を付けない。"""
     return [
         *PYTHON,
         *CARD_TOOL,

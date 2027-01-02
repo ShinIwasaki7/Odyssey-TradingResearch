@@ -422,13 +422,9 @@ class Wrapper(Protocol):
         repo: Path,
         snapshots: Path,
         mode: str,
-        baseline_root: Path | None = None,
     ) -> int:
         """`run_experiment` で 1 本を切り離して起動する（包みの終了コードを返す。0 = 起動した）。
-        `snapshots` は審査・再現・最終検証と同じ snapshot の基点（包みの `--snapshots`）。
-        `baseline_root` は基準との比べで基準の実験を探すルートディレクトリ（包みの
-        `--baseline-root`。`None` なら付けない。AWS で実行した基準の使い捨ての写し。D45 第18節の
-        仮置き 9）。"""
+        `snapshots` は審査・再現・最終検証と同じ snapshot の基点（包みの `--snapshots`）。"""
         ...
 
 
@@ -636,12 +632,6 @@ class Workers(Protocol):
 
     def poll(self, request: WorkerRequest) -> WorkerPoll: ...
 
-    def discard_reflect_plan(self, request: WorkerRequest) -> None:
-        """その起動の出力の反映の計画（残っていれば）を捨てる。次の `poll` は、いまの正本を
-        記録し直して計画を作り直す（残した出力で反映し直すとき。D37 §5.3.6 の A）。
-        エージェント入力用ディレクトリと出力は消さない。"""
-        ...
-
 
 @dataclass(frozen=True, slots=True)
 class GateResult:
@@ -668,10 +658,6 @@ class GateInputs:
     executions: Mapping[str, Mapping[str, object]] = field(default_factory=dict)
     #: 元の実験の再現の結果（`MATCH`・`MISMATCH`・`None`）。
     repro: str | None = None
-    #: 項目 3（レポートの作り直し）を外の計算機で済ませた終了コード（版 → 終了コード。AWS の
-    #: カードだけ。D37 の仮置き 25）。`None` なら関門のツールが手元でコマンドを実行する
-    #: （いまの動き）。
-    report_codes: Mapping[str, int] | None = None
 
 
 class GateCheck(Protocol):

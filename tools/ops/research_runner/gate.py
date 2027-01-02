@@ -15,10 +15,6 @@ D22 の関門 X1〜X3・X5 の形のうち、見た成績の範囲の項目を�
 4. 元の実験の再現が一致する（決定 107）。Voyager Research Engine の状態の再現の結果。
 5. 改善の版のレポートに「独立した確認ではない」の注記が出ている（決まった注記の文の有無だけ）。
 
-項目 1・5 の記録票とレポートは、版のディレクトリの保存先の口（`store.VersionDir`）で読む（D37
-§5.3.4。Mac のカードは手元のディレクトリで、いまと同じ。項目 3 は AWS のカードでは外の計算機の
-仕事になる。実装 PR 6）。
-
 出力は合否（`GateResult`）だけ。読めない・無いものはその項目の不合格にする（安全側）。項目 3 の
 コマンドは、起動の前に許可の一覧（`commands.unlisted_command`）に当て、無ければ起動せずに
 `CommandNotAllowed`（`COST_RISK`）。
@@ -43,13 +39,7 @@ from tools.ops.research_runner.ports import (
     GateInputs,
     GateResult,
 )
-from tools.ops.research_runner.store import (
-    LocalStore,
-    StoreUnavailable,
-    VersionDir,
-    VersionStores,
-    version_prefix,
-)
+from tools.ops.research_runner.store import LocalStore, StoreUnavailable, VersionDir
 
 __all__ = ["NOT_INDEPENDENT_NOTE", "REPORT_TIMEOUT_SECONDS", "LocalGate", "run_quietly"]
 
@@ -82,18 +72,11 @@ def run_quietly(command: Sequence[str], cwd: Path) -> int:
 
 
 def _read(version_dir: VersionDir, name: str) -> bytes | None:
-    """普通のファイルの中身（無い・リンク・読めないは `None`。項目の不合格の側）。
-
-    S3 などの保存先に届かないときは不合格にせず `StoreUnavailable` を上げる（届かないのは項目の
-    中身の不合格ではない。Voyager Research Engine はツールの失敗として次の 1 歩でやり直す。
-    D37 §5.3.5）。
-    """
+    """普通のファイルの中身（無い・リンク・読めないは `None`。項目の不合格の側）。"""
     try:
         return version_dir.read(name)
     except StoreUnavailable:
-        if version_dir.local_path() is not None:
-            return None
-        raise
+        return None
 
 
 @dataclass
@@ -112,16 +95,12 @@ class LocalGate:
     #: 許可の一覧の `odyssey-fx` の頭（Voyager Research Engine の `Ports.odyssey` と同じ。
     #: 検査はこちらに当てる）。
     listed_odyssey: tuple[str, ...] = ODYSSEY
-    #: 版のディレクトリの保存先の選び方（`None` は `repo` の手元のディレクトリだけ。D37 §5.3）。
-    stores: VersionStores | None = None
 
     def _version_dir(self, experiment: str, version: int) -> Path:
         return self.repo / "runs" / "experiments" / experiment / f"v{version}"
 
-    def _stored(self, card_id: str, experiment: str, version: int) -> VersionDir:
-        if self.stores is not None:
-            return self.stores.version_dir(card_id, experiment, version)
-        return VersionDir(LocalStore(self.repo), version_prefix(experiment, version))
+    def _stored(self, experiment: str, version: int) -> VersionDir:
+        return LocalStore(self.repo).version_dir(experiment, version)
 
     def check(self, inputs: GateInputs) -> GateResult:
         versions = tuple(inputs.versions)
@@ -131,13 +110,7 @@ class LocalGate:
             if unlisted is not None:
                 raise CommandNotAllowed(unlisted)
         ledger = self.view().read(TRIAL_LEDGER)
-        codes = inputs.report_codes
-        if codes is not None:
-            # AWS のカード: 外の計算機の仕事の終了コードで決める（D37 の仮置き 25。手元では実行し
-            # ない）。無い版は不合格（安全側）。
-            item3 = bool(versions) and all(codes.get(str(v)) == 0 for v in versions)
-        else:
-            item3 = bool(versions) and all(self.run(c, self.exec_worktree) == 0 for c in commands)
+        item3 = bool(versions) and all(self.run(c, self.exec_worktree) == 0 for c in commands)
         items = (
             (1, bool(versions) and all(self._item1(inputs, v) for v in versions)),
             (2, bool(versions) and self._item2(inputs, ledger)),
@@ -162,9 +135,7 @@ class LocalGate:
         prereg = inputs.prereg_commits.get(str(version))
         if not prereg:
             return False
-        manifest = _read(
-            self._stored(inputs.card_id, inputs.experiment, version), "experiment_manifest.json"
-        )
+        manifest = _read(self._stored(inputs.experiment, version), "experiment_manifest.json")
         if manifest is None:
             return False
         try:
@@ -205,7 +176,7 @@ class LocalGate:
         return True
 
     def _item5(self, inputs: GateInputs, version: int) -> bool:
-        report = _read(self._stored(inputs.card_id, inputs.experiment, version), "report.md")
+        report = _read(self._stored(inputs.experiment, version), "report.md")
         if report is None:
             return False
         try:

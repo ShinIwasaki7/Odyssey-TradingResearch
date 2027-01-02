@@ -58,19 +58,6 @@ EVENT_KINDS: Final = frozenset(
         "merge_verified",
         "merge_bypassed",
         "merge_unverified",
-        # AWS の計算機を起こした・外の仕事の状態×出来事表の起きない組に当たった（D37 §5.8。
-        # 週の要約の月の費用の行は実装 PR 7）。
-        "cloud_launched",
-        "cloud_invalid",
-        # 研究の保存先（S3）の run の詳細・再現の出力を消した（物の数と大きさ。D37 の仮置き 33）、
-        # 取り残しの計算機を消した・知らせた（D37 の仮置き 28）。D37 の実装 PR 7。
-        "s3_deleted",
-        "cloud_stray_terminated",
-        "cloud_stray_noticed",
-        # Mac の結果の写し（D40 §4、実装 PR 4）: カードの写しを食い違いで止めて知らせた（H9 (a)）・
-        # 版のディレクトリの正本を S3 に切り替えた（§4.2）。カードの識別子と物の数だけ。
-        "results_mirror_stopped",
-        "results_switched",
         # 図の書き手（D41 §4.8 の表 2-4）: 起動した・台本を置いた・失敗した（結果の識別子と試みの
         # 番号）。人間のコマンド `figures-reset` が台本と記録を消した（仮置き 28。1 歩は書かない）。
         "figure_run",

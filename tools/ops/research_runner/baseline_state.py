@@ -6,7 +6,7 @@
 - B1 実行中: 事前登録の生成から、run の記録の PR が入るまで（試み 1 つ）。試みの段
   （登録 PR 待ち・起動待ち・実行中・記録 PR 待ち）は、カードと同じ形の状態（`CardState`。口は
   `baseline`）で持ち、Voyager Research Engine のカードと同じ段の道（事前登録の定型 PR・空きの
-  渡し方・Mac と AWS の起動・実行記録の定型 PR）を通す。その状態のファイルは
+  渡し方・起動・実行記録の定型 PR）を通す。その状態のファイルは
   `runs/runner/state/baselines/cards/<識別子>.json`（`state.StateStore.card_path`。全体の状態の
   カードの並びには入れない。研究の画面はカードの並びだけを読む）。
 - B2 ある: 記録の PR が入った（基準を使う）。
@@ -75,9 +75,8 @@ class BaselineRecord:
     failures: list[dict[str, Any]] = field(default_factory=list)
     started_at: str = ""
     finished_at: str | None = None
-    #: 実行した場所（`mac`・`aws`。最初の試みのときに固定し、やり直しでも変えない。ただし、研究の
-    #: 保存先の設定が無くなった後に、手元に持ち帰った AWS の基準をやり直すときは `mac` になる。
-    #: D71 §3.3 の 7）。
+    #: 実行した場所（`mac`・`aws`。最初の試みのときに固定し、やり直しでも変えない。ただし、
+    #: 手元に持ち帰った AWS の基準をやり直すときは `mac` になる。D71 §3.3 の 7）。
     place: str | None = None
     #: 事前登録を生成した時点の `origin/main`（基準を作ったコードの版。D45 §5.2）。
     code_commit: str | None = None

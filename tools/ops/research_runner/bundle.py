@@ -684,17 +684,14 @@ def plan_bundle(
     runs: Path,
     policy_path: str,
     catalog: bytes | None = None,
-    more_runs: Sequence[Path] = (),
     rejected: tuple[bytes, str] | None = None,
 ) -> BundlePlan:
     """役ごとの写す一覧（D25 §5.2 の表）。中身は開かない（README と設計書の節の切り出しを除く）。
 
     `view` は版管理のファイル（`origin/main` の時点）、`runs` は版管理の外の `runs/` の
     ルートディレクトリ、`policy_path` は研究ポリシーの現行の版のファイル（登録簿で選んだもの）。
-    `more_runs` は発想役のエージェント入力用ディレクトリで足す `runs/` のルートディレクトリ（研究の
-    保存先の作業用の写し。D37 §5.3.4）で、`runs` に無い実験だけをそこから写す（同じ実験は先の
-    ルートディレクトリが正。写す名前・検査は同じ）。カードのエージェント入力用ディレクトリで実験名が
-    字種に合わないときは、`runs/` の外に届きうるので `BundleOutOfScope`（写す前）。
+    カードのエージェント入力用ディレクトリで実験名が字種に合わないときは、`runs/` の外に届きうる
+    ので `BundleOutOfScope`（写す前）。
     `rejected` は、退けた変更の提案と止まった理由の識別子（起動し直す段 5 の分析役だけ）。
     """
     if scope.role not in ROLE_PLACES:
@@ -722,14 +719,6 @@ def plan_bundle(
     ended = (lambda: _ended_experiments(view)) if scope.role == "ideator" else None
     found_runs, skipped = _runs_entries(runs, experiments, places, versions, ended)
     entries.extend(found_runs)
-    if scope.role == "ideator":
-        seen = set(experiments)
-        for extra in more_runs:
-            others = [name for name in _experiments(extra) if name not in seen]
-            seen.update(others)
-            more, more_skipped = _runs_entries(extra, others, places, versions, ended)
-            entries.extend(more)
-            skipped.extend(more_skipped)
     if scope.role == "verifier" and scope.versions:
         last = max(scope.versions)
         relative = f"experiments/{scope.experiment}/v{last}/{ANALYSIS_DIR}/{REPORT_TEXT}"

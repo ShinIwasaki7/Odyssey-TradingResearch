@@ -1,4 +1,5 @@
-"""研究画面（`tools/viewer/`）が、AWS を使うコードを import しないこと（D71 第3.11.5節の (2)）。
+"""研究画面（`tools/viewer/`）と運用のツール（`tools/ops/`。Voyager Research Engine を含む）が、
+AWS を使うコードを import しないこと（D71 第3.11.5節の (2)）。
 
 import の契約（`lint-imports`）は `src/` の中だけを見るので、`tools/` はここで見る。import の文を
 構文木で読む（関数の中の import も見る。別のモジュールを通した import は見ない）。
@@ -12,7 +13,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-VIEWER = ROOT / "tools" / "viewer"
+FOLDERS = (ROOT / "tools" / "viewer", ROOT / "tools" / "ops")
 FORBIDDEN = ("boto3", "botocore", "tools.cloud", "tools.ops.research_runner.cloud")
 
 
@@ -36,9 +37,15 @@ def _forbidden(names: set[str]) -> set[str]:
     return {name for name in names for top in FORBIDDEN if f"{name}.".startswith(f"{top}.")}
 
 
-def test_the_viewer_does_not_import_aws_code() -> None:
-    files = sorted(VIEWER.rglob("*.py"))
-    assert VIEWER / "progress_page.py" in files
+@pytest.mark.parametrize("folder", FOLDERS, ids=["viewer", "ops"])
+def test_the_tools_do_not_import_aws_code(folder: Path) -> None:
+    files = sorted(folder.rglob("*.py"))
+    names = {path.relative_to(folder).as_posix() for path in files}
+    expected = {
+        "viewer": {"progress_page.py"},
+        "ops": {"research_runner/runner.py", "baselines/prereg.py"},
+    }
+    assert expected[folder.name] <= names
     found = {
         path.relative_to(ROOT).as_posix(): bad
         for path in files

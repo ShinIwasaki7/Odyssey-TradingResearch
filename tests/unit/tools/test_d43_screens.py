@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from tools.ops.research_runner.reasons import REASONS, Scope
+from tools.ops.research_runner.reasons import REASONS
 from tools.viewer import demo_screens, names, progress_page, research_viewer, style
 from tools.viewer.names import (
     StrategyName,
@@ -240,9 +240,7 @@ def test_every_runner_reason_has_screen_words_without_identifiers() -> None:
     設計書の番号・「実行器」を入れない。`HUMAN_PAUSE` は人間の決定 14 の言葉のまま。
     """
     words = progress_page._REASON_WORDS
-    # AWS の計算機の起動だけの止まりは、画面に出さない（D71 第7.12節の 183）。
-    hidden = {name for name, reason in REASONS.items() if reason.scope is Scope.AWS_LAUNCH}
-    assert set(words) == set(REASONS) - hidden
+    assert set(words) == set(REASONS)
     assert words["HUMAN_PAUSE"] == "人間が止めています"
     for identifier, word in words.items():
         assert word and not _IDENTIFIER_LIKE.search(word), (identifier, word)

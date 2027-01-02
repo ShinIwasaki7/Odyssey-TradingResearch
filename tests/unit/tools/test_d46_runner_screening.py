@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import shutil
 import signal
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -54,7 +53,6 @@ from odyssey_fx.evaluation.domain.search import (
 from tests.fixtures.evaluation.trial_ledger import chain, screening_started, stage_started
 from tests.fixtures.hypothesis_cards import card_bytes, card_data
 from tests.fixtures.research_runner import (
-    CARD_ID,
     TRIAL,
     FakeGit,
     FakeIssue,
@@ -62,12 +60,6 @@ from tests.fixtures.research_runner import (
     Rig,
     make_rig,
     open_global_reasons,
-)
-from tests.fixtures.research_store import memory_store
-from tests.unit.tools.test_research_runner_cloud_flow import (
-    AwsWorld,
-    FakeLedger,
-    _aws_world,
 )
 from tools.ops.hypothesis_cards.generate import experiment_path
 from tools.ops.hypothesis_cards.repo import ToolFailure
@@ -505,27 +497,6 @@ def test_rows_that_are_not_screenings_are_not_sent_by_this_path(
         rig.step()
         rig.step()
     assert _exec_pulls(rig) == []
-
-
-def test_rows_in_the_s3_ledger_reach_main_through_the_worktree(rig: Rig) -> None:
-    """S3 の台帳に書かれた行が、worktree への写し → 定型の PR → main と進む通し（人工の保存先）。"""
-    path = rig.world.exec_dir / TRIAL
-    ledger = FakeLedger(data=path.read_bytes())
-    rig.ledger = ledger
-    _until(rig, "CS2")
-    assert ledger.data is not None
-    # 事前スクリーニングのコマンドは S3 にだけ書く（手元の台帳は触らない）。
-    ledger.data = _with_screening_rows(ledger.data, str(rig.card(A)["experiment"]), finish=True)
-    assert path.read_bytes() != ledger.data
-    _finish(rig)
-    rig.step()
-    assert path.read_bytes() == ledger.data
-    assert _phase(rig) == "C3" and rig.wrapper.launched == []
-    (pull,) = _exec_pulls(rig)
-    assert pull.ci_ok, pull.ci_messages
-    _until(rig, "C4")
-    assert rig.world.files(rig.world.main)[TRIAL] == ledger.data
-    assert rig.state()["reasons"] == []
 
 
 def test_rows_wait_while_a_heavy_process_is_running(rig: Rig) -> None:
@@ -1028,28 +999,6 @@ def test_a_result_that_cannot_be_copied_stops_only_that_card(rig: Rig) -> None:
     assert len(_screen_commands(rig)) == 1 and blocked.is_file()
 
 
-def test_a_plan_that_cannot_be_written_stops_only_the_aws_card(tmp_path: Path) -> None:
-    """AWS の結果を送る前の計画を手元に書けない: 同じく 2 回目でカードを止めて問う。"""
-    world = _aws_screening(tmp_path)
-    rig = world.rig
-    plans = rig.paths.cloud_dir / "reflect"
-    if plans.exists():
-        shutil.rmtree(plans)
-    plans.parent.mkdir(parents=True, exist_ok=True)
-    plans.write_bytes(b"")
-    _finish(rig, card=CARD_ID, directory=_aws_attempt(world))
-    rig.step()
-    assert world.phase() == "CS2" and world.reasons() == []
-    rig.step()
-    assert world.phase() == "C13" and world.reasons() == ["TOOL_FAILURE"]
-    assert memory_store(world.client).read(f"{_s3_screening(world)}/screening.json") is None
-    plans.unlink()
-    rig.world.answer(_stop_question(rig).number, "1")
-    rig.step()
-    assert world.phase() in {"C3", "C4"} and world.reasons() == []
-    assert memory_store(world.client).read(f"{_s3_screening(world)}/screening.json") is not None
-
-
 def _broken_git(*_: Any) -> tuple[str, ...]:
     raise ToolFailure("git status が失敗した: 試験の文")
 
@@ -1340,104 +1289,4 @@ def test_a_mac_card_screens_in_its_version_dir_and_not_in_the_runner_place(rig: 
     assert _phase(rig) == "C4" and len(rig.wrapper.launched) == 1
     assert json.loads((base / "screening.json").read_text(encoding="utf-8"))["attempt"] == 1
     assert (base / "screening.md").is_file()
-    assert not rig.paths.screening_dir(A).exists()
     assert not (rig.paths.runner_dir / "screening").exists()
-
-
-def _aws_screening(tmp_path: Path) -> AwsWorld:
-    """AWS で版 1 を実行するカード（研究の保存先は記憶の中の S3。人工）を事前スクリーニング中まで
-    進める。"""
-    world = _aws_world(tmp_path)
-    world.rig.world.put_on_main({SCREENING_CONFIG_PATH: CONFIG})
-    _until(world.rig, "CS2", card=CARD_ID)
-    return world
-
-
-def _aws_attempt(world: AwsWorld, attempt: int = 1) -> Path:
-    return world.rig.paths.screening_dir(CARD_ID) / "attempts" / str(attempt)
-
-
-def _s3_screening(world: AwsWorld) -> str:
-    experiment = str(world.rig.card(CARD_ID)["experiment"])
-    return f"runs/experiments/{experiment}/v1/screening"
-
-
-def test_an_aws_card_keeps_attempts_on_the_mac_and_puts_the_result_in_s3(
-    tmp_path: Path,
-) -> None:
-    """AWS のカード（決定 D46-M1 = A）: 試みごとの保存先は Mac の Voyager Research Engine の
-    保存先、正常に終わった試みの成果物は研究の保存先の版の保存先（反映の規則）。手元に版の
-    ディレクトリを作らない。"""
-    world = _aws_screening(tmp_path)
-    rig = world.rig
-    directory = _aws_attempt(world)
-    assert Path(rig.card(CARD_ID)["procs"]["screening"]["state_dir"]) == directory
-    _finish(rig, card=CARD_ID, directory=directory)
-    rig.step()
-    assert world.phase() in {"C3", "C4"} and world.reasons() == []
-    store = memory_store(world.client)
-    prefix = _s3_screening(world)
-    assert store.read(f"{prefix}/screening.json") == (directory / "screening.json").read_bytes()
-    assert store.read(f"{prefix}/screening.md") == (directory / "screening.md").read_bytes()
-    experiment = str(rig.card(CARD_ID)["experiment"])
-    assert not rig.paths.version_dir(experiment, 1).exists()
-    assert not (rig.paths.screening_dir(CARD_ID) / "screening.json").exists()
-    assert rig.card(CARD_ID)["screening"]["result"]["attempt"] == 1
-    assert not (rig.paths.cloud_dir / "reflect" / f"{CARD_ID}--screening.json").exists()
-
-
-def test_an_unreachable_store_keeps_screening_and_stops_after_six_hours(
-    tmp_path: Path,
-) -> None:
-    """S3 に届かない（決定 D46-M2 = A）: 事前スクリーニング中のまま 1 歩ごとに書き直し、
-    事前スクリーニングは実行し直さない。6 時間を超えたらツールの失敗でカードを止める。
-    答えの後は同じ試みの成果物を書く。"""
-    world = _aws_screening(tmp_path)
-    rig = world.rig
-    _finish(rig, card=CARD_ID, directory=_aws_attempt(world))
-    world.client.fail("put_object", times=1000)
-    notes = rig.step()
-    assert any("6 時間まで変化なし" in note for note in notes), notes
-    card = rig.card(CARD_ID)
-    assert card["phase"] == "CS2" and card["reasons"] == []
-    assert "result" not in card["screening"] and card["screening"]["failures"] == []
-    rig.step(minutes=60 * 5)
-    assert world.phase() == "CS2" and world.reasons() == []
-    rig.step(minutes=61)
-    card = rig.card(CARD_ID)
-    assert card["phase"] == "C13" and card["return_phase"] == "CS2"
-    assert [item["reason"] for item in card["reasons"]] == ["TOOL_FAILURE"]
-    assert len(_screen_commands(rig)) == 1  # 事前スクリーニングは 1 回だけ起動した
-    assert memory_store(world.client).read(f"{_s3_screening(world)}/screening.json") is None
-
-
-def test_a_different_object_in_s3_stops_the_card_without_writing(tmp_path: Path) -> None:
-    """S3 の同じ名前に別の中身がある（決定 D46-M2 = A）: 何も書かずに `VERSION_DIR_CONFLICT`
-    でカードを止める（事前スクリーニングを止まりの前の段に残し、実行し直さない）。"""
-    world = _aws_screening(tmp_path)
-    rig = world.rig
-    prefix = _s3_screening(world)
-    world.put(f"{prefix}/screening.json", b'{"other": true}')
-    _finish(rig, card=CARD_ID, directory=_aws_attempt(world))
-    rig.step()
-    card = rig.card(CARD_ID)
-    assert card["phase"] == "C13" and card["return_phase"] == "CS2"
-    assert [item["reason"] for item in card["reasons"]] == ["VERSION_DIR_CONFLICT"]
-    store = memory_store(world.client)
-    assert store.read(f"{prefix}/screening.json") == b'{"other": true}'
-    assert store.read(f"{prefix}/screening.md") is None
-    assert len(_screen_commands(rig)) == 1
-
-
-def test_the_same_content_already_in_s3_is_not_a_conflict(tmp_path: Path) -> None:
-    """前の 1 歩で途中まで書いた（同じ中身が既にある）なら食い違いにせず、残りを書いて進む。"""
-    world = _aws_screening(tmp_path)
-    rig = world.rig
-    directory = _aws_attempt(world)
-    _finish(rig, card=CARD_ID, directory=directory)
-    prefix = _s3_screening(world)
-    world.put(f"{prefix}/screening.json", (directory / "screening.json").read_bytes())
-    rig.step()
-    assert world.reasons() == [] and world.phase() in {"C3", "C4"}
-    store = memory_store(world.client)
-    assert store.read(f"{prefix}/screening.md") == (directory / "screening.md").read_bytes()

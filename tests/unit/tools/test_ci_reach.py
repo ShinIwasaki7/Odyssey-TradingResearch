@@ -312,14 +312,14 @@ def test_a_test_that_reads_the_runner_as_text_reaches_all_of_it(real: ReachGraph
 
 def test_the_runner_tools_of_the_repository(real: ReachGraph) -> None:
     tools = real.runner_tools()
-    assert _tool("§/cloud/compute_agent/agent.py") in tools  # 直に import する物
-    assert _tool("§/viewer/names.py") in tools  # その先の部品
+    assert _tool("§/viewer/names.py") in tools
     assert _tool("§/cards/figure_script.py") in tools  # 関数の中の import
-    assert _tool("§/cloud/compute_agent/__init__.py") in tools
+    assert _tool("§/cards/__init__.py") in tools
     # 別のプログラムとして起動するだけのツールは足さない（D52 の決定 31）。
     assert _tool("§/cards/figures.py") not in tools
     assert _tool("§/viewer/research_viewer.py") not in tools
-    assert _tool("§/cloud/compute_agent/__main__.py") not in tools
+    # AWS のツールは、Voyager Research Engine から使わない（D71 第3.11.5節）。
+    assert not any(path.startswith(_tool("§/cloud/")) for path in tools)
 
 
 def test_unrelated_tests_are_left_out(real: ReachGraph) -> None:
