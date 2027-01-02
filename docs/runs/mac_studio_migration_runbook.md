@@ -214,7 +214,7 @@ uv run python -m tools.ops.ledger_return compare --s3-file ~/odyssey_ledger_retu
 順 5b の 5 と 6 が合格で終わってから行う（D71 第3.11.1節）。S3 の物と資源は、まだ何も消さない。
 
 1. AWS の画面に管理者でサインインし、IAM → ユーザー → `odyssey-runner` →「セキュリティ認証情報」→ 鍵の「アクション」→「無効化」を押す。**「削除」は押さない**（消すのは順 8b）。
-2. `odyssey-migrator-user` にも鍵が残っていれば、同じに無効にする（D71 の仮決定 147）。
+2. `odyssey-migrator-user` にも鍵が残っていれば、同じに無効にする（D71 の仮決定 147）。順 5b をやり直すときは、要れば有効に戻し、終わったらまた無効にする。
 3. **`odyssey-mt5-probe-operator` の鍵には触らない**（封印の取得用。残すと決めた。131 = A）。
 
 順 4 の設定を S3 に戻す必要が出たら、先に `odyssey-runner` の鍵を「有効化」する。
