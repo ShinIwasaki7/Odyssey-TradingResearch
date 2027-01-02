@@ -104,6 +104,7 @@ CLOUD_FILES: dict[str, Any] = {
     },
     f"reflect/{AWS}--attempt-1.json": {"schema_version": 1, "steps": []},
     f"reflect/{AWS}--screening.json": {"schema_version": 1, "steps": []},
+    f"reflect/{AWS}--final.json": {"schema_version": 1, "steps": []},
 }
 #: 出来事の記録の、今は書かない種類。
 OLD_EVENTS: tuple[dict[str, Any], ...] = (
