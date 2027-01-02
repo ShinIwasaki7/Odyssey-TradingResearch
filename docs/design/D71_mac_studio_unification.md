@@ -1060,7 +1060,7 @@ B の形は、答えの後にコードを調べて決めた【事実（コード
 **手順書と違う形で行った所**（2027-01-02。順 1〜5b）:
 
 - 順 1 の 2: ツールが出す、バケットの全部の一覧の命令と、全部を下ろす命令は、Voyager Research Engine 用のプロファイル（`odyssey-runner`）では `AccessDenied` になった（このプロファイルが一覧できるのは、`data/`・`runs/`・`jobs/` の中だけ）。一覧は、人間が管理者の AWS CloudShell で同じ命令を実行して持ち帰った。下ろすのは、`data/`・`runs/`・`jobs/` を `odyssey-runner` で、`migration/` を移行用のプロファイル（`odyssey-migrator`）で、フォルダごとに行った。管理者の鍵は、Mac に置いていない。
-- 順 2: `restore` の下見が、AWS で実行したカード 1 枚の分析メモ 1 件（手元と S3 で中身が違う）で止まった。人間が「S3 の物を残す」と決めた。手元の古い物は、消さずに `~/odyssey_s3_return/set_aside/` に移した。
+- 順 2: `restore` の下見が、S3 が正本だったカード 1 枚（`restore` が場所の記録に書いた 19 枚の 1 つ）の分析メモ 1 件（手元と S3 で中身が違う）で止まった。人間が「S3 の物を残す」と決めた。手元の古い物は、消さずに `~/odyssey_s3_return/set_aside/` に移した。
 - 順 2〜順 4: Claude は、自分の worktree（origin/main）からツールを実行し、`--repo` にふだんのフォルダを渡した。launchd が 300 秒ごとに起動する Voyager Research Engine の 1 歩（人間の停止中も起動する）と重なって、`restore` が 2 回「1 歩が実行中」で止まり、やり直した。
 - 順 4 の 4: 計算の場所の PR への main の取り込みは、Claude が自分の worktree で行った。
 - 順 5b: 実行したのは人間。S3 の `sealed/` の一覧は、`odyssey-migrator` で保存した。順 5b の 3 の「開く」は、1 回目に、ファイルの名前の入力の欠けで失敗し、やり直した。
